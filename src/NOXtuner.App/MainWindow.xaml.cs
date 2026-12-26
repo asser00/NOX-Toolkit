@@ -213,6 +213,7 @@ public partial class MainWindow : Window
         RefreshHealthUi();
         RefreshThermalGuardUi();
         RefreshScheduleUi();
+        AttachButtonTooltips();
         RefreshBenchmarkListUi();
         RefreshTopRamUi();
         RefreshAutoRamUi();
@@ -4867,6 +4868,147 @@ public partial class MainWindow : Window
             {
                 ComboAnchor.SelectedItem = item;
                 break;
+            }
+        }
+    }
+
+    private void AttachButtonTooltips()
+    {
+        var byContent = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            // Header & Sidebar Navigation
+            ["Hide OSD"] = "Show or hide the anti-cheat-safe Borderless OSD overlay (Hotkey: Ctrl + Shift + O).",
+            ["Show OSD"] = "Show or hide the anti-cheat-safe Borderless OSD overlay (Hotkey: Ctrl + Shift + O).",
+            ["Restart as Admin"] = "Relaunch NOX Toolkit with Administrator rights to unlock ETW FPS, Per-App Network, Firewall, and GPU/CPU tuning.",
+            ["Dashboard"] = "Live FPS, CPU/GPU telemetry, System RAM & VRAM strip, frame-time graph, and CSV benchmark comparison.",
+            ["Network"] = "Live hardware-NIC speed, Per-App ETW usage, Initiator & Forensic Inspector, Cut Net, Firewall Block, and Period History.",
+            ["OSD Layout"] = "Customize every line, metric, color, font, layout mode, and refresh rate of your in-game OSD overlay.",
+            ["Game Booster"] = "Universal Auto Game Booster & Level-2 Gaming Focus — gives games maximum CPU/GPU/RAM priority and restores everything on exit.",
+            ["Set My PC"] = "9 one-click PC mode presets (Gaming, Work, Programming, Movie, Battery, etc.) that configure Power, CPU %, Brightness & OSD.",
+            ["CPU Performance"] = "Lock CPU Max % (30%–100%), apply kernel Hard CPU Caps + Core Affinity, and configure the Bill2-style Auto CPU-Hog Guard.",
+            ["GPU Tuning"] = "Adjust GPU Core/Memory clock offsets, strict undervolt cap (≤ 975 mV), Power/Temp limits, and Custom Fan Curve.",
+            ["Display & Power"] = "Multi-Screen Display Studio (WMI + DDC/CI brightness, OLED/IPS modes, Day/Night schedule), Windows Power Plans, Hardware Health & Thermal Guard.",
+            ["PC Care"] = "RAM Care & SwapGuard (pagefile.sys), Per-Process RAM Caps, Dry-Run PC Cleaner, Safe Reversible Tweaks, Startup Apps & Bloatware removal.",
+            ["Profiles"] = "Save, activate, and auto-switch named OSD/Tuning/Display profiles per game or app, and export/import full .json config bundles.",
+
+            // Dashboard & Benchmarks
+            ["Game Booster →"] = "Jump to the Game Booster tab to customize automatic game detection, presets, and Level-2 Gaming Focus.",
+            ["Start Recording"] = "Start recording per-second FPS, 1% Low, Frame Time, Temp, and Power metrics into a CSV benchmark file.",
+            ["Compare"] = "Compare two recorded CSV benchmark runs side-by-side to see exact FPS, 1% Low, Temperature, and Power deltas.",
+
+            // Game Booster
+            ["Restore Normal"] = "Immediately end the active game boost and restore all background app priorities, power plan, timer, and paused services.",
+            ["Max FPS"] = "Applies aggressive gaming optimizations: High priority, background Eco throttling, RAM trim, fastest power plan, and 1 ms timer.",
+            ["Stream Safe"] = "Boosts your game while keeping streaming & voice apps (OBS, Discord, Voicemeeter) completely unthrottled.",
+            ["Light Boost"] = "Gentle boost that prioritizes your game with minimal background changes for multitasking.",
+            ["+ Add Game"] = "Add the selected running app permanently to your Extra Custom Games list so it auto-boosts whenever launched.",
+            ["Boost Selected"] = "Immediately boost the selected running app right now without waiting for auto-detection.",
+
+            // Network
+            ["Units: MB/s"] = "Switch live network speed display between Megabytes per second (MB/s) and Megabits per second (Mbps) using Decimal SI (1 MB = 1,000 KB).",
+            ["Reset Session"] = "Reset the current session's downloaded/uploaded traffic counter back to zero (does not erase Today, Monthly, or All-Time history).",
+            ["Reset Today"] = "Reset today's cumulative traffic counter back to zero.",
+            ["Export CSV"] = "Export the current Per-App internet usage table (speeds, totals, initiator, and service details) to a CSV spreadsheet.",
+            ["Clear List"] = "Clear inactive rows from the Per-App internet usage list and start a fresh view.",
+            ["Throttle"] = "Lower the selected app to BelowNormal priority + Windows Efficiency Mode (EcoQoS) so it stops competing with foreground work.",
+            ["Freeze App"] = "Suspend or resume the selected app's threads so it temporarily stops using CPU and network without closing it.",
+            ["Open Folder"] = "Open Windows File Explorer directly to the selected process's executable folder.",
+            ["Per Hour"] = "Show hourly Download, Upload, Total traffic, and active TCP connection counts (last 168 hours).",
+            ["Per Day"] = "Show daily Download, Upload, Total traffic, and active TCP connection counts (last 365 days).",
+            ["Per Week"] = "Show weekly aggregated Download, Upload, Total traffic, and active TCP connection counts.",
+            ["Per Month"] = "Show monthly Download, Upload, Total traffic, and active TCP connection counts (last 24 months).",
+
+            // Set My PC
+            ["Apply Mode"] = "Immediately apply the selected PC mode preset (Power Plan, CPU Max %, Turbo Boost, Brightness, and OSD).",
+            ["Save Mode"] = "Save your customized CPU %, Brightness, and option toggles back into the selected PC mode preset.",
+
+            // CPU Performance
+            ["30% Eco"] = "Quick preset: cap CPU maximum state to 30% with Turbo disabled for maximum battery life and silent fans.",
+            ["50% Silent"] = "Quick preset: cap CPU maximum state to 50% for whisper-quiet browsing, reading, and video playback.",
+            ["80% Work"] = "Quick preset: cap CPU maximum state to 80% for cool, responsive everyday work and coding.",
+            ["100% Max"] = "Quick preset: unlock 100% CPU performance with Aggressive Turbo Boost for gaming and heavy workloads.",
+            ["Apply CPU Lock"] = "Apply the selected CPU Max % cap and Turbo Boost policy to the active Windows Power Plan.",
+            ["Reset to 100% + Boost"] = "Restore CPU Max % back to 100% and re-enable Aggressive Turbo Boost immediately.",
+            ["Force Hard Cap"] = "Enforce a kernel-level Windows Job Object CPU cap and Core Affinity mask on the selected app (works even if power plans are ignored).",
+            ["Release Force Cap"] = "Remove all active kernel Hard CPU Caps and restore full core affinity to every capped process.",
+            ["+ Add Rule"] = "Save a permanent per-app CPU Priority, Max Core Affinity, and Eco Mode rule for the specified executable.",
+            ["− Remove Selected"] = "Delete the selected permanent per-app CPU rule from your saved rules list.",
+
+            // OSD Layout
+            ["All"] = "Load the full OSD preset showing all major CPU, GPU, VRAM, RAM, FPS, and process metrics.",
+            ["Default"] = "Load the balanced default multi-line OSD layout.",
+            ["Compact"] = "Load a tight, low-footprint OSD layout that takes minimal screen space.",
+            ["Minimal"] = "Load an ultra-minimal FPS-focused OSD layout.",
+            ["+ Line"] = "Add a new custom row to your OSD overlay.",
+            ["Remove"] = "Remove the selected item or line from your OSD overlay.",
+            ["+ Add Item"] = "Append the chosen live hardware or network metric to the currently selected OSD line.",
+            ["Save Current Layout & Style to Profile"] = "Save your current OSD lines, colors, fonts, and style settings into the active profile.",
+
+            // GPU Tuning
+            ["Apply Tuning"] = "Apply your GPU Core/Memory clock offsets, Temp/Power limits, and strict undervolt cap (≤ 975 mV) safely via NVAPI.",
+            ["Reset to Defaults"] = "Restore stock GPU clocks, clear any voltage cap, and return GPU fans to automatic control.",
+            ["Reset Curve"] = "Reset the custom GPU fan curve nodes back to the safe default curve (30% floor, 100% override ≥ 88°C).",
+
+            // Display & Power
+            ["Detect Screens"] = "Re-scan all connected internal laptop panels (WMI) and external monitors (DDC/CI) after plugging or unplugging a display.",
+            ["Configure as OLED"] = "Apply rich true-black tone and balanced contrast tuned for OLED displays.",
+            ["Enhance Color"] = "Apply a photographic S-curve color vibrancy boost to the selected screen.",
+            ["Apply Profile"] = "Apply the selected Display Profile (brightness, contrast, warmth, gamma, RGB, and black floor) to the target screen.",
+            ["Save / Update"] = "Save your current screen sliders as a new named Display Profile or update the existing one.",
+            ["Delete"] = "Delete the selected custom profile (built-in presets and Default are protected).",
+            ["Night 25%"] = "Set target screen brightness immediately to 25% for dark rooms.",
+            ["Work 55%"] = "Set target screen brightness immediately to 55% for comfortable office lighting.",
+            ["Game 85%"] = "Set target screen brightness immediately to 85% for vivid gameplay.",
+            ["Max 100%"] = "Set target screen brightness immediately to 100% maximum brightness.",
+            ["Save Current Screen Settings"] = "Persist the current per-screen calibration so it can be restored automatically on Windows startup.",
+            ["Reset Screen to Stock"] = "Reset brightness, contrast, warmth, gamma, and RGB color LUTs back to factory neutral stock values.",
+            ["Apply Power Plan"] = "Switch Windows immediately to the selected Power Plan.",
+            ["Trim Background RAM"] = "Gently trim working sets of idle background apps while skipping critical Windows processes and your active game.",
+            ["Trim App RAM"] = "Compact and trim NOX Toolkit's own working memory (GC + LOH compact).",
+
+            // PC Care & SwapGuard
+            ["Refresh"] = "Refresh this live list with up-to-date readings from Windows.",
+            ["Trim Selected"] = "Trim the physical working set of only the selected process.",
+            ["Trim All Idle"] = "Trim all idle non-system background processes and report only those that actually freed ≥ 0.25 MB.",
+            ["Cap Selected"] = "Apply the configured Soft Working-Set Cap (or Hard Job Cap if checked) to the selected process.",
+            ["Release All Caps"] = "Release all active per-process RAM caps immediately.",
+            ["Flush DNS"] = "Clear the Windows DNS resolver cache (ipconfig /flushdns) to fix stale domain lookups.",
+            ["Scan"] = "Dry-run scan all selected temp/cache folders and preview exact reclaimable space without deleting anything yet.",
+            ["Clean Selected"] = "Safely delete files in the checked cleanup targets (protects junctions/symlinks and active system files).",
+            ["Apply Cap"] = "Configure a fixed Windows C:\\pagefile.sys min/max size cap in the registry (requires Admin; reboot to apply).",
+            ["System Managed"] = "Reset Windows pagefile.sys back to automatic System Managed sizing (reboot to apply).",
+            ["Create Restore Point"] = "Create a Windows System Restore Point so you can safely roll back system changes anytime.",
+            ["Toggle On/Off"] = "Enable or disable the selected Windows startup entry (HKCU / HKLM).",
+            ["Scan Apps"] = "Scan installed optional Windows Store bloatware apps from the safe list (never touches Store, Defender, or Update).",
+            ["Remove Selected"] = "Uninstall the selected optional bloatware package safely for the current user.",
+
+            // Profiles
+            ["Activate"] = "Switch immediately to the selected saved profile (OSD layout, GPU tuning, display, and CPU rules).",
+            ["Save Current OSD & Tuning to Profile"] = "Save your current OSD layout, GPU tuning, and auto-switch rules into the named profile.",
+            ["Open Config & Benchmarks Folder"] = "Open the %AppData%\\NOXtuner folder containing your profiles, network stats, and CSV benchmarks.",
+            ["Export Bundle (.json)"] = "Export all profiles, OSD layouts, 9 mode presets, and settings into one portable .json file for backup or another PC.",
+            ["Import Bundle (.json)"] = "Import a previously exported NOX Toolkit .json configuration bundle."
+        };
+
+        ApplyTooltipsRecursive(this, byContent);
+    }
+
+    private static void ApplyTooltipsRecursive(DependencyObject root, Dictionary<string, string> byContent)
+    {
+        if (root is System.Windows.Controls.Primitives.ButtonBase btn && btn.ToolTip is null)
+        {
+            string? text = btn.Content?.ToString()?.Trim();
+            if (!string.IsNullOrEmpty(text) && byContent.TryGetValue(text, out string? tip))
+            {
+                btn.ToolTip = tip;
+            }
+        }
+
+        foreach (object child in LogicalTreeHelper.GetChildren(root))
+        {
+            if (child is DependencyObject dep)
+            {
+                ApplyTooltipsRecursive(dep, byContent);
             }
         }
     }
