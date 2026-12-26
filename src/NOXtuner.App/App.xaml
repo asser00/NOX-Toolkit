@@ -15,6 +15,10 @@
         <SolidColorBrush x:Key="WarnBrush" Color="#FBBF24"/>
         <SolidColorBrush x:Key="DangerBrush" Color="#F87171"/>
 
+        <!-- Override Windows Aero2 default black text brushes so no WPF control ever inherits black text on dark surfaces -->
+        <SolidColorBrush x:Key="{x:Static SystemColors.ControlTextBrushKey}" Color="#F2F4F8"/>
+        <SolidColorBrush x:Key="{x:Static SystemColors.WindowTextBrushKey}" Color="#F2F4F8"/>
+
         <!-- Dark TabControl Template: prevents WPF Aero2 from injecting black SystemColors.ControlTextBrush inside tab pages -->
         <Style TargetType="TabControl">
             <Setter Property="Background" Value="Transparent"/>
@@ -433,6 +437,7 @@
 
         <Style TargetType="TabItem">
             <Setter Property="Foreground" Value="{StaticResource TextMuted}"/>
+            <Setter Property="TextElement.Foreground" Value="{StaticResource TextPrimary}"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Padding" Value="9,8"/>

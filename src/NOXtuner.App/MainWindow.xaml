@@ -96,6 +96,8 @@
                 <TabControl.ItemContainerStyle>
                     <Style TargetType="TabItem">
                         <Setter Property="Visibility" Value="Collapsed"/>
+                        <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+                        <Setter Property="TextElement.Foreground" Value="{StaticResource TextPrimary}"/>
                     </Style>
                 </TabControl.ItemContainerStyle>
             <!-- TAB 1: DASHBOARD -->
@@ -672,8 +674,13 @@
                                     <Border Grid.Column="2" Background="#11141A" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="10,7">
                                         <StackPanel>
                                             <Grid Margin="0,0,0,5">
-                                                <TextBlock Text="ACTIVE REMOTE CONNECTIONS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
-                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="8"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="ACTIVE REMOTE CONNECTIONS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal">
                                                     <Button Content="Copy IP" Padding="6,2" FontSize="10" Margin="0,0,4,0" Click="OnNetCopySelectedIpClick" ToolTip="Copy selected remote IP address to clipboard"/>
                                                     <Button Content="Copy All" Padding="6,2" FontSize="10" Margin="0,0,4,0" Click="OnNetCopyAllConnectionsClick" ToolTip="Copy all listed connections to clipboard"/>
                                                     <Button x:Name="BtnNetBlockIp" Content="Block IP" Padding="7,2" FontSize="10" Style="{StaticResource AccentButton}" Click="OnNetBlockSelectedIpClick" ToolTip="Block/Unblock selected remote IP in Windows Firewall (works for ANY process!)"/>
@@ -1044,8 +1051,13 @@
                         <Border Grid.Column="0" Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="16">
                             <StackPanel>
                                 <Grid Margin="0,0,0,8">
-                                    <TextBlock Text="CUSTOM LINE &amp; ITEM BUILDER" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="CUSTOM LINE &amp; ITEM BUILDER" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal">
                                         <Button Content="All" Padding="8,3" FontSize="11" Margin="0,0,4,0" Click="OnPresetAllClick"/>
                                         <Button Content="Default" Padding="8,3" FontSize="11" Margin="0,0,4,0" Click="OnPresetDefaultClick"/>
                                         <Button Content="Compact" Padding="8,3" FontSize="11" Margin="0,0,4,0" Click="OnPresetCompactClick"/>
@@ -1104,8 +1116,13 @@
 
                                 <!-- Lines List -->
                                 <Grid Margin="0,0,0,4">
-                                    <TextBlock Text="LINES (top to bottom)" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="LINES (top to bottom)" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal">
                                         <Button Content="+ Line" Padding="7,2" FontSize="11" Margin="0,0,4,0" Click="OnAddLineClick"/>
                                         <Button Content="↑" Padding="7,2" FontSize="11" Margin="0,0,4,0" Click="OnMoveLineUpClick" ToolTip="Move line up"/>
                                         <Button Content="↓" Padding="7,2" FontSize="11" Margin="0,0,4,0" Click="OnMoveLineDownClick" ToolTip="Move line down"/>
@@ -1154,8 +1171,13 @@
                                 </Grid>
 
                                 <Grid Margin="0,0,0,4">
-                                    <TextBlock Text="ITEMS ON THIS LINE (left to right)" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="ITEMS ON THIS LINE (left to right)" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal">
                                         <Button Content="↑" Padding="7,2" FontSize="11" Margin="0,0,4,0" Click="OnMoveItemUpClick" ToolTip="Move item left"/>
                                         <Button Content="↓" Padding="7,2" FontSize="11" Margin="0,0,4,0" Click="OnMoveItemDownClick" ToolTip="Move item right"/>
                                         <Button Content="Remove" Padding="7,2" FontSize="11" Click="OnRemoveItemClick"/>
@@ -1484,8 +1506,13 @@
                         <Border Grid.Column="0" Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="16">
                             <StackPanel>
                                 <Grid Margin="0,0,0,6">
-                                    <TextBlock Text="MULTI-SCREEN DISPLAY STUDIO" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
-                                    <Button Content="Detect Screens" Padding="9,3" FontSize="11" HorizontalAlignment="Right" Click="OnRefreshDisplaysClick"/>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="MULTI-SCREEN DISPLAY STUDIO" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <Button Grid.Column="2" Content="Detect Screens" Padding="9,3" FontSize="11" Click="OnRefreshDisplaysClick"/>
                                 </Grid>
                                 <TextBlock x:Name="DisplaysDetectedText" Text="Auto-detecting connected screens..." FontSize="11.5" Foreground="{StaticResource GoodBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
 
@@ -1644,8 +1671,13 @@
                             <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,14">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,6">
-                                        <TextBlock Text="HARDWARE HEALTH (BATTERY &amp; STORAGE)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
-                                        <Button Content="Refresh" Padding="8,2" FontSize="11" HorizontalAlignment="Right" Click="OnRefreshHealthClick"/>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="HARDWARE HEALTH (BATTERY &amp; STORAGE)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <Button Grid.Column="2" Content="Refresh" Padding="8,2" FontSize="11" Click="OnRefreshHealthClick"/>
                                     </Grid>
                                     <TextBlock x:Name="BatteryHealthText" Text="Battery: Checking..." FontFamily="Consolas" FontSize="12" Margin="0,0,0,4"/>
                                     <TextBlock x:Name="DiskHealthText" Text="Storage: Checking..." FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"/>
@@ -1721,11 +1753,16 @@
                             <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,14">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,4">
-                                        <TextBlock Text="RAM CARE &amp; SWAPGUARD — LIVE PROCESSES" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
-                                        <TextBlock x:Name="SelfRamBadgeText" Text="NOX: -- MB" FontFamily="Consolas" FontSize="11" FontWeight="Bold" Foreground="{StaticResource GoodBrush}" HorizontalAlignment="Right"/>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="RAM CARE &amp; SWAPGUARD — LIVE PROCESSES" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Grid.Column="2" x:Name="SelfRamBadgeText" Text="NOX: -- MB" FontFamily="Consolas" FontSize="11" FontWeight="Bold" Foreground="{StaticResource GoodBrush}" VerticalAlignment="Center"/>
                                     </Grid>
                                     <Border Background="#11141B" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="5" Padding="8,5" Margin="0,2,0,8">
-                                        <TextBlock x:Name="SwapTelemetryStripText" Text="RAM: --%  |  Commit: --%  |  Pagefile: --%" FontFamily="Consolas" FontSize="11" Foreground="#38BDF8" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock x:Name="SwapTelemetryStripText" Text="RAM: --%  |  Commit: --%  |  Pagefile: --%" FontFamily="Consolas" FontSize="11" Foreground="#38BDF8" TextWrapping="Wrap"/>
                                     </Border>
                                     <WrapPanel Margin="0,0,0,8">
                                         <Button Content="Refresh" Padding="8,3" FontSize="11" Margin="0,0,5,4" Click="OnRefreshRamTopClick"/>
@@ -1781,8 +1818,13 @@
                             <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,14">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,6">
-                                        <TextBlock Text="PC CLEANER (DRY-RUN PREVIEW)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
-                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="PC CLEANER (DRY-RUN PREVIEW)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal">
                                             <Button Content="Flush DNS" Padding="8,3" FontSize="11" Margin="0,0,6,0" Click="OnFlushDnsClick"/>
                                             <Button Content="Scan" Padding="10,3" FontSize="11" Margin="0,0,6,0" Click="OnScanCleanClick"/>
                                             <Button x:Name="BtnRunClean" Content="Clean Selected" Padding="10,3" FontSize="11" Style="{StaticResource AccentButton}" Click="OnRunCleanClick"/>
@@ -1825,8 +1867,13 @@
                             <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,14">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,6">
-                                        <TextBlock Text="SAFE REVERSIBLE TWEAKS" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
-                                        <Button Content="Create Restore Point" Padding="9,3" FontSize="11" HorizontalAlignment="Right" Click="OnCreateRestorePointClick"/>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="SAFE REVERSIBLE TWEAKS" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <Button Grid.Column="2" Content="Create Restore Point" Padding="9,3" FontSize="11" Click="OnCreateRestorePointClick"/>
                                     </Grid>
                                     <StackPanel x:Name="SafeTweaksPanel"/>
                                     <TextBlock x:Name="DebloatStatusText" Text="" FontSize="11.5" Foreground="{StaticResource GoodBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
@@ -1836,8 +1883,13 @@
                             <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,14">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,6">
-                                        <TextBlock Text="STARTUP APPS (HKCU + HKLM)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
-                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="STARTUP APPS (HKCU + HKLM)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal">
                                             <Button Content="Refresh" Padding="8,2" FontSize="11" Margin="0,0,6,0" Click="OnRefreshStartupClick"/>
                                             <Button Content="Toggle On/Off" Padding="8,2" FontSize="11" Click="OnToggleStartupClick"/>
                                         </StackPanel>
@@ -1849,8 +1901,13 @@
                             <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,6">
-                                        <TextBlock Text="OPTIONAL BLOATWARE (SAFE LIST)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
-                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="OPTIONAL BLOATWARE (SAFE LIST)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal">
                                             <Button Content="Scan Apps" Padding="8,2" FontSize="11" Margin="0,0,6,0" Click="OnScanBloatwareClick"/>
                                             <Button Content="Remove Selected" Padding="8,2" FontSize="11" Click="OnRemoveBloatwareClick"/>
                                         </StackPanel>

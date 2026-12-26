@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>2.8.0</Version>
-    <InformationalVersion>2.8.0 — Bill2-Style Triggerable Auto CPU-Hog Guard &amp; Per-App Affinity Rules</InformationalVersion>
+    <Version>2.8.1</Version>
+    <InformationalVersion>2.8.1 — Dark Theme Text &amp; Layout Polish</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
