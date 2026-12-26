@@ -14,6 +14,7 @@ public partial class QuickSwitcherWindow : Window
     private readonly Func<bool> _isCpuForceActive;
     private readonly Func<string> _toggleCpuForce;
     private readonly Action _toggleOsd;
+    private readonly Func<Task<MemoryTrimResult>>? _trimRamAsync;
     private System.Windows.Threading.DispatcherTimer? _brightnessDebounce;
     private int _pendingBrightness;
     private bool _suppress;
@@ -34,7 +35,8 @@ public partial class QuickSwitcherWindow : Window
         Action<DisplayProfile> applyDisplayProfile,
         Func<bool> isCpuForceActive,
         Func<string> toggleCpuForce,
-        Action toggleOsd)
+        Action toggleOsd,
+        Func<Task<MemoryTrimResult>>? trimRamAsync = null)
     {
         InitializeComponent();
         _getModes = getModes;
@@ -44,6 +46,7 @@ public partial class QuickSwitcherWindow : Window
         _isCpuForceActive = isCpuForceActive;
         _toggleCpuForce = toggleCpuForce;
         _toggleOsd = toggleOsd;
+        _trimRamAsync = trimRamAsync;
 
         RebuildModeButtons();
         RebuildDisplayProfileButtons();
@@ -190,7 +193,10 @@ public partial class QuickSwitcherWindow : Window
     private void OnTrimRamClick(object sender, RoutedEventArgs e)
     {
         StatusText.Text = "Trimming...";
-        Task.Run(() => MemoryOptimizerService.TrimBackgroundProcesses()).ContinueWith(t =>
+        var task = _trimRamAsync != null
+            ? _trimRamAsync()
+            : Task.Run(() => MemoryOptimizerService.TrimBackgroundProcesses());
+        task.ContinueWith(t =>
         {
             if (t.IsFaulted) return;
             var r = t.Result;

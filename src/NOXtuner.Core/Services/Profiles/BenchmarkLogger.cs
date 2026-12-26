@@ -89,6 +89,7 @@ public sealed class BenchmarkLogger : IDisposable
             {
                 writer = new StreamWriter(candidatePath, append: false, Encoding.UTF8) { AutoFlush = false };
                 writer.WriteLine("TimestampUtc,Process,FPS,OnePercentLowFps,FrameTimeMs,CpuClockMhz,CpuPowerW,CpuUsagePct,CpuTempC,GpuClockMhz,GpuPowerW,GpuUsagePct,GpuTempC,GpuFanPct,GpuFanRpm,VramUsedMb,RamUsedGb,ProcessRamMb");
+                writer.Flush();
                 _writer = writer;
                 _currentPath = candidatePath;
                 writer = null;
@@ -154,11 +155,8 @@ public sealed class BenchmarkLogger : IDisposable
             try
             {
                 _writer.WriteLine(line);
+                _writer.Flush();
                 _sampleCount++;
-                if ((_sampleCount % 10) == 0)
-                {
-                    _writer.Flush();
-                }
             }
             catch
             {

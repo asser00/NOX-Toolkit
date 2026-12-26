@@ -9,6 +9,8 @@ namespace NOXtuner.Core.Services.SystemControl;
 public sealed class DisplayScheduleService
 {
     private bool? _lastIsNight;
+    private string? _lastAppliedProfileName;
+    private string? _lastTargetDisplayId;
 
     public static bool IsNightTime(int currentHour, int nightStartHour, int dayStartHour)
     {
@@ -21,24 +23,41 @@ public sealed class DisplayScheduleService
             : (h >= night && h < day);
     }
 
-    public void Reset() => _lastIsNight = null;
+    public void Reset()
+    {
+        _lastIsNight = null;
+        _lastAppliedProfileName = null;
+        _lastTargetDisplayId = null;
+    }
 
     public string? EvaluateProfileToApply(DateTime localNow, DisplayScheduleConfig cfg)
     {
         if (cfg == null || !cfg.Enabled)
         {
-            _lastIsNight = null;
+            Reset();
             return null;
         }
 
         bool isNight = IsNightTime(localNow.Hour, cfg.NightStartHour, cfg.DayStartHour);
-        if (_lastIsNight.HasValue && _lastIsNight.Value == isNight)
+        string target = isNight ? cfg.NightProfileName : cfg.DayProfileName;
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            return null;
+        }
+
+        string displayId = string.IsNullOrWhiteSpace(cfg.TargetDisplayId) ? "ALL" : cfg.TargetDisplayId;
+
+        if (_lastIsNight.HasValue &&
+            _lastIsNight.Value == isNight &&
+            string.Equals(_lastAppliedProfileName, target, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(_lastTargetDisplayId, displayId, StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
 
         _lastIsNight = isNight;
-        string target = isNight ? cfg.NightProfileName : cfg.DayProfileName;
-        return string.IsNullOrWhiteSpace(target) ? null : target;
+        _lastAppliedProfileName = target;
+        _lastTargetDisplayId = displayId;
+        return target;
     }
 }

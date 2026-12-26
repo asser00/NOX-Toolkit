@@ -17,8 +17,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>2.1.3</Version>
-    <InformationalVersion>2.1.3 — Aggressive Bug Hunt Phase 2</InformationalVersion>
+    <Version>2.1.4</Version>
+    <InformationalVersion>2.1.4 — Full-Sweep Hotfix &amp; Lifecycle Hardening</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

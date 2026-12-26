@@ -68,6 +68,19 @@ public sealed class RamCareConfig
     public List<string> ExcludedProcesses { get; set; } = [];
 }
 
+public sealed class GameBoostConfig
+{
+    public bool Enabled { get; set; } = true;
+    public bool BoostGamePriority { get; set; } = true;
+    public bool ThrottleBackgroundApps { get; set; } = true;
+    public bool TrimBackgroundRam { get; set; } = true;
+    public bool SwitchHighPerformancePower { get; set; } = true;
+    public bool EnableHighResTimer { get; set; } = true;
+    public bool AutoDetectFullscreenGames { get; set; } = true;
+    public List<string> CustomGameProcesses { get; set; } = [];
+    public List<string> ExcludedBackgroundApps { get; set; } = ["discord", "obs64", "obs", "streamlabs obs", "voicemeeter"];
+}
+
 public sealed class NOXtunerSettings
 {
     public string ActiveProfileName { get; set; } = "Default";
@@ -78,6 +91,7 @@ public sealed class NOXtunerSettings
     public bool AutoRestoreScreenSettingsOnStartup { get; set; } = true;
     public ThermalGuardConfig ThermalGuard { get; set; } = new();
     public RamCareConfig RamCare { get; set; } = new();
+    public GameBoostConfig GameBoost { get; set; } = new();
     public DisplayScheduleConfig DisplaySchedule { get; set; } = new();
     public List<AppProfile> Profiles { get; set; } = [new AppProfile()];
     public List<ComputerModePreset> ComputerModes { get; set; } = ComputerModePreset.CreateDefaultModes();

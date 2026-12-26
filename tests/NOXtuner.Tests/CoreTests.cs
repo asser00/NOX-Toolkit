@@ -1441,6 +1441,240 @@ public class Phase2LiveFeatureTests
         }
     }
 
+    [Fact]
+    public async Task DebloatAndStartupService_RejectsCommandInjectionAndUnicodeQuotes()
+    {
+        var r1 = await DebloatAndStartupService.RemoveAppxPackageAsync("Microsoft.BingNews_1.0'; calc.exe");
+        Assert.False(r1.Success);
+
+        var r2 = await DebloatAndStartupService.RemoveAppxPackageAsync("Microsoft.BingNews_1.0\u2019; calc.exe");
+        Assert.False(r2.Success);
+
+        var r3 = await DebloatAndStartupService.RemoveAppxPackageAsync("Microsoft.BingNews_1.0\\ calc.exe");
+        Assert.False(r3.Success);
+    }
+
+    [Fact]
+    public void BenchmarkLogger_ReadsActivelyRecordingCsvAndNeutralizesFormulas()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_CsvActive_{Guid.NewGuid():N}");
+        try
+        {
+            using var logger = new BenchmarkLogger(tempDir);
+            string path = logger.Start("active_test");
+
+            var snap = new TelemetrySnapshot(
+                DateTime.UtcNow,
+                new FrameMetrics(144.0, 110.0, 95.0, 6.94, "=CMD|'/C calc'!A0", 1234, true, "OK", []),
+                new CpuMetrics("CPU", 4000, 40.0, 50.0, 65.0, true, true),
+                new GpuMetrics("GPU", GpuVendor.Nvidia, 1900, 4000, 80.0, 95.0, 70.0, 60, 2500, 3000, 6144, true, true, true),
+                new RamMetrics(8.0, 16.0, 1200, "=CMD|'/C calc'!A0"));
+
+            logger.Record(snap);
+
+            // Must parse cleanly even while still actively recording
+            var liveSummary = BenchmarkLogger.ParseCsv(path);
+            Assert.NotNull(liveSummary);
+            Assert.Equal(1, liveSummary!.SampleCount);
+            Assert.Equal(144.0, liveSummary.AverageFps, 1);
+
+            _ = logger.Stop();
+            string raw = File.ReadAllText(path);
+            Assert.Contains("'=CMD", raw);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ConfigStore_NormalizesNullFanCurveAndClampsHardwareBounds()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_Clamp_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, "settings.json"),
+                """
+                {
+                  "ActiveProfileName": "Default",
+                  "ThermalGuard": { "Enabled": true, "ThresholdCelsius": 250, "DurationSeconds": 0, "ThrottleCpuPercent": 5 },
+                  "Profiles": [
+                    {
+                      "Name": "Default",
+                      "Tuning": {
+                        "PowerLimitPercent": 500,
+                        "TempLimitCelsius": 150,
+                        "CoreClockOffsetMhz": 999,
+                        "MemoryClockOffsetMhz": -999,
+                        "UndervoltCapEnabled": true,
+                        "MaxVoltageCapMv": 1350,
+                        "FanCurvePoints": null
+                      }
+                    }
+                  ]
+                }
+                """);
+
+            var loaded = new ConfigStore(tempDir).Load();
+            var tuning = loaded.Profiles[0].Tuning;
+            Assert.Equal(150, tuning.PowerLimitPercent);
+            Assert.Equal(92, tuning.TempLimitCelsius);
+            Assert.Equal(200, tuning.CoreClockOffsetMhz);
+            Assert.Equal(-500, tuning.MemoryClockOffsetMhz);
+            Assert.Equal(975, tuning.MaxVoltageCapMv);
+            Assert.NotNull(tuning.FanCurvePoints);
+            Assert.NotEmpty(tuning.FanCurvePoints);
+            Assert.NotNull(tuning.Clone().FanCurvePoints);
+
+            Assert.Equal(105, loaded.ThermalGuard.ThresholdCelsius);
+            Assert.Equal(1, loaded.ThermalGuard.DurationSeconds);
+            Assert.Equal(30, loaded.ThermalGuard.ThrottleCpuPercent);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ProfileManager_MatchProcessNormalizesWhitespaceAndFullPaths()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_Match_{Guid.NewGuid():N}");
+        try
+        {
+            var mgr = new ProfileManager(new ConfigStore(tempDir));
+            mgr.CreateOrUpdate(new AppProfile
+            {
+                Name = "Cyberpunk",
+                AutoAttachProcessName = "  C:\\Games\\Cyberpunk2077.exe  "
+            });
+
+            var matched = mgr.MatchProcess(" cyberpunk2077 ");
+            Assert.NotNull(matched);
+            Assert.Equal("Cyberpunk", matched!.Name);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void FanCurveController_HandlesDuplicateTempsNaNAndImmediateUpdate()
+    {
+        var points = new List<FanCurvePoint>
+        {
+            new(30, 30),
+            new(50, 80),
+            new(50, 40),
+            new(80, 100)
+        };
+        int at50 = FanCurveController.EvaluateCurvePercent(50.0, points);
+        int at51 = FanCurveController.EvaluateCurvePercent(51.0, points);
+        Assert.Equal(80, at50);
+        Assert.True(at51 >= at50, "Duplicate temp points must not drop fan speed as temp increases.");
+
+        double temp = double.NaN;
+        var mock = new MockFanTuningProvider();
+        using var ctrl = new FanCurveController(mock, () => temp);
+        var cfg = new GpuTuningConfig
+        {
+            FanCurveEnabled = true,
+            FanHysteresisCelsius = 5,
+            FanCurvePoints = [new(30, 40), new(70, 90)]
+        };
+        ctrl.UpdateConfig(cfg);
+        Assert.True(ctrl.IsEnabled);
+        ctrl.StepOnce();
+        Assert.Equal(0, mock.ManualSetCalls); // NaN must be ignored
+
+        temp = 70.0;
+        ctrl.StepOnce();
+        Assert.Equal(90, ctrl.LastAppliedFanPercent);
+
+        // Editing the curve downward at the same temperature must take effect immediately
+        cfg.FanCurvePoints = [new(30, 35), new(70, 55)];
+        ctrl.UpdateConfig(cfg);
+        ctrl.StepOnce();
+        Assert.Equal(55, ctrl.LastAppliedFanPercent);
+    }
+
+    [Fact]
+    public void FrameTimeAnalyzer_RejectsNaNOutOfOrderAndNegativeGraphSamples()
+    {
+        var analyzer = new FrameTimeAnalyzer(60);
+        analyzer.RecordTimestampMs(100.0);
+        analyzer.RecordTimestampMs(110.0); // 10ms delta
+        analyzer.RecordTimestampMs(95.0);  // Out-of-order negative delta: must NOT move baseline back to 95
+        analyzer.RecordTimestampMs(120.0); // Delta from 110.0 => 10ms (NOT 25ms)
+        analyzer.RecordFrameTimeMs(double.NaN, 130.0);
+
+        var metrics = analyzer.ComputeMetrics(135.0, etwActive: true, statusMessage: "OK", graphSamples: -5);
+        Assert.True(double.IsFinite(metrics.Fps));
+        Assert.InRange(metrics.Fps, 95.0, 105.0);
+        Assert.Empty(metrics.RecentFrameTimesMs);
+    }
+
+    [Fact]
+    public void ThermalGuardService_RejectsNaNPreventsSpamAndRestoresOnCooldown()
+    {
+        var guard = new ThermalGuardService();
+        var cfg = new ThermalGuardConfig { Enabled = true, ThresholdCelsius = 88, DurationSeconds = 5, AutoThrottleCpu = true };
+        var t0 = DateTime.UtcNow;
+
+        Assert.Equal(ThermalGuardAction.None, guard.Evaluate(double.NaN, 60, cfg, t0));
+        Assert.Equal(ThermalGuardAction.None, guard.Evaluate(double.NaN, 60, cfg, t0.AddSeconds(10)));
+
+        Assert.Equal(ThermalGuardAction.None, guard.Evaluate(90, 60, cfg, t0.AddSeconds(11)));
+        Assert.Equal(ThermalGuardAction.ThrottleCpu, guard.Evaluate(90, 60, cfg, t0.AddSeconds(17)));
+        Assert.True(guard.IsThrottled);
+
+        // Must not re-trigger ThrottleCpu even after cooldown window while still throttled
+        Assert.Equal(ThermalGuardAction.None, guard.Evaluate(91, 60, cfg, t0.AddSeconds(90)));
+
+        // Cool down below Threshold - 10 (<= 78C) for 10+ seconds => RestoreCpu
+        Assert.Equal(ThermalGuardAction.None, guard.Evaluate(75, 60, cfg, t0.AddSeconds(100)));
+        Assert.Equal(ThermalGuardAction.RestoreCpu, guard.Evaluate(74, 60, cfg, t0.AddSeconds(111)));
+        Assert.False(guard.IsThrottled);
+    }
+
+    [Fact]
+    public void DisplayScheduleService_ReEvaluatesWhenProfileOrTargetChangesMidPeriod()
+    {
+        var sched = new DisplayScheduleService();
+        var cfg = new DisplayScheduleConfig
+        {
+            Enabled = true,
+            NightStartHour = 21,
+            DayStartHour = 7,
+            NightProfileName = "Night / Eye Care",
+            DayProfileName = "Standard / Stock",
+            TargetDisplayId = "ALL"
+        };
+
+        var nightTime = new DateTime(2026, 12, 26, 22, 0, 0);
+        Assert.Equal("Night / Eye Care", sched.EvaluateProfileToApply(nightTime, cfg));
+        Assert.Null(sched.EvaluateProfileToApply(nightTime.AddMinutes(1), cfg));
+
+        // Changing target profile mid-period must emit the new profile immediately
+        cfg.NightProfileName = "Work / Reading";
+        Assert.Equal("Work / Reading", sched.EvaluateProfileToApply(nightTime.AddMinutes(2), cfg));
+    }
+
+    [Fact]
+    public void OsdFormatter_GetRequiredSensorsHandlesNullLineItems()
+    {
+        var cfg = new OsdConfig
+        {
+            CustomLines = [new OsdLineConfig { Label = "BAD", ColorHex = "#FFFFFF", Items = null! }]
+        };
+        var req = OsdFormatter.GetRequiredSensors(cfg);
+        Assert.False(req.NeedCpu);
+        Assert.False(OsdFormatter.NeedsNetwork(cfg));
+    }
+
     private sealed class MockFanTuningProvider : IGpuTuningProvider
     {
         public int ManualSetCalls { get; private set; }

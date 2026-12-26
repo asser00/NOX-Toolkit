@@ -10,7 +10,7 @@ public sealed class SingleInstanceGuard : IDisposable
     public const string DefaultActivateEventName = @"Local\NOXtuner_SingleInstance_Activate";
 
     private readonly string _activateEventName;
-    private readonly Mutex _mutex;
+    private readonly Mutex? _mutex;
     private EventWaitHandle? _activateEvent;
     private RegisteredWaitHandle? _waitRegistration;
     private bool _ownsMutex;
@@ -26,22 +26,31 @@ public sealed class SingleInstanceGuard : IDisposable
     {
         _activateEventName = activateEventName;
 
-        _mutex = new Mutex(initiallyOwned: true, name: mutexName, out bool createdNew);
-        if (createdNew)
+        try
         {
-            _ownsMutex = true;
-        }
-        else
-        {
-            try
-            {
-                // If previous process died unexpectedly, try acquiring without blocking
-                _ownsMutex = _mutex.WaitOne(0, exitContext: false);
-            }
-            catch (AbandonedMutexException)
+            _mutex = new Mutex(initiallyOwned: true, name: mutexName, out bool createdNew);
+            if (createdNew)
             {
                 _ownsMutex = true;
             }
+            else
+            {
+                try
+                {
+                    // If previous process died unexpectedly, try acquiring without blocking
+                    _ownsMutex = _mutex.WaitOne(0, exitContext: false);
+                }
+                catch (AbandonedMutexException)
+                {
+                    _ownsMutex = true;
+                }
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Existing instance is running at a higher integrity level (e.g., elevated via Task Scheduler)
+            _ownsMutex = false;
+            _mutex = null;
         }
 
         if (_ownsMutex)
@@ -93,7 +102,14 @@ public sealed class SingleInstanceGuard : IDisposable
 
         try
         {
-            _waitRegistration?.Unregister(null);
+            if (_waitRegistration != null)
+            {
+                using var waitDone = new ManualResetEvent(false);
+                if (_waitRegistration.Unregister(waitDone))
+                {
+                    _ = waitDone.WaitOne(200);
+                }
+            }
         }
         catch { }
         _waitRegistration = null;
@@ -105,7 +121,7 @@ public sealed class SingleInstanceGuard : IDisposable
         catch { }
         _activateEvent = null;
 
-        if (_ownsMutex)
+        if (_ownsMutex && _mutex != null)
         {
             try
             {
@@ -117,7 +133,7 @@ public sealed class SingleInstanceGuard : IDisposable
 
         try
         {
-            _mutex.Dispose();
+            _mutex?.Dispose();
         }
         catch { }
     }

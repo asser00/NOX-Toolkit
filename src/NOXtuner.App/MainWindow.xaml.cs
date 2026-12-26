@@ -87,9 +87,9 @@ public partial class MainWindow : Window
         var ver = typeof(MainWindow).Assembly.GetName().Version;
         AppVersionLabel.Text = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v2.1.0";
 
+        InitElevationAndCapabilities();
         LoadActiveProfileIntoUi();
         PopulateAddMetricCombo();
-        InitElevationAndCapabilities();
         RefreshDisplaysUi();
         RefreshPowerPlansUi();
         RefreshCpuPerfUi();
@@ -325,59 +325,67 @@ public partial class MainWindow : Window
 
     private void InitElevationAndCapabilities()
     {
-        bool elevated = EtwFrameRateMonitor.IsElevated();
-        if (elevated)
+        _suppressEvents = true;
+        try
         {
-            ElevationBadgeText.Text = "Administrator (ETW + Full Tuning Active)";
-            ElevationBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
-            RestartAdminButton.Visibility = Visibility.Collapsed;
+            bool elevated = EtwFrameRateMonitor.IsElevated();
+            if (elevated)
+            {
+                ElevationBadgeText.Text = "Administrator (ETW + Full Tuning Active)";
+                ElevationBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
+                RestartAdminButton.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                ElevationBadgeText.Text = "Standard User (Restart as Admin for ETW FPS & Power Tuning)";
+                ElevationBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("WarnBrush");
+                RestartAdminButton.Visibility = Visibility.Visible;
+            }
+
+            var caps = _tuningProvider.Capabilities;
+            GpuHeaderLabel.Text = caps.GpuName;
+            TuningCapStatusText.Text = caps.StatusMessage;
+
+            SliderPowerLimit.Minimum = caps.MinPowerLimitPercent;
+            SliderPowerLimit.Maximum = caps.MaxPowerLimitPercent;
+            SliderPowerLimit.IsEnabled = caps.SupportsPowerLimit;
+            LblPowerLimitTitle.Text = caps.SupportsPowerLimit ? "Power Limit" : "Power Limit (Locked by VBIOS)";
+            LblPowerLimitTitle.Foreground = (System.Windows.Media.Brush)FindResource(caps.SupportsPowerLimit ? "TextPrimary" : "TextMuted");
+
+            SliderTempLimit.Minimum = caps.MinTempLimitCelsius;
+            SliderTempLimit.Maximum = caps.MaxTempLimitCelsius;
+            SliderTempLimit.IsEnabled = caps.SupportsTempLimit;
+
+            SliderCoreOffset.Minimum = caps.MinCoreOffsetMhz;
+            SliderCoreOffset.Maximum = caps.MaxCoreOffsetMhz;
+            SliderCoreOffset.IsEnabled = caps.SupportsClockOffsets;
+
+            SliderMemOffset.Minimum = caps.MinMemoryOffsetMhz;
+            SliderMemOffset.Maximum = caps.MaxMemoryOffsetMhz;
+            SliderMemOffset.IsEnabled = caps.SupportsClockOffsets;
+
+            SliderMaxVoltageCap.Minimum = caps.MinUndervoltMv;
+            SliderMaxVoltageCap.Maximum = caps.MaxUndervoltMv;
+            SliderMaxVoltageCap.IsEnabled = caps.SupportsUndervoltCap;
+            ChkUndervoltCapEnabled.IsEnabled = caps.SupportsUndervoltCap;
+
+            BtnApplyTuning.IsEnabled = caps.IsSupported;
+            BtnResetDefaults.IsEnabled = caps.IsSupported;
+            ChkFanCurveEnabled.IsEnabled = caps.SupportsFanControl;
+            if (caps.SupportsFanControl)
+            {
+                FanStatusBadge.Text = $"Ready ({caps.FanSourceName})";
+                FanStatusBadge.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
+            }
+            else
+            {
+                FanStatusBadge.Text = "EC/BIOS Controlled (Locked by Laptop)";
+                FanStatusBadge.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+            }
         }
-        else
+        finally
         {
-            ElevationBadgeText.Text = "Standard User (Restart as Admin for ETW FPS & Power Tuning)";
-            ElevationBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("WarnBrush");
-            RestartAdminButton.Visibility = Visibility.Visible;
-        }
-
-        var caps = _tuningProvider.Capabilities;
-        GpuHeaderLabel.Text = caps.GpuName;
-        TuningCapStatusText.Text = caps.StatusMessage;
-
-        SliderPowerLimit.Minimum = caps.MinPowerLimitPercent;
-        SliderPowerLimit.Maximum = caps.MaxPowerLimitPercent;
-        SliderPowerLimit.IsEnabled = caps.SupportsPowerLimit;
-        LblPowerLimitTitle.Text = caps.SupportsPowerLimit ? "Power Limit" : "Power Limit (Locked by VBIOS)";
-        LblPowerLimitTitle.Foreground = (System.Windows.Media.Brush)FindResource(caps.SupportsPowerLimit ? "TextPrimary" : "TextMuted");
-
-        SliderTempLimit.Minimum = caps.MinTempLimitCelsius;
-        SliderTempLimit.Maximum = caps.MaxTempLimitCelsius;
-        SliderTempLimit.IsEnabled = caps.SupportsTempLimit;
-
-        SliderCoreOffset.Minimum = caps.MinCoreOffsetMhz;
-        SliderCoreOffset.Maximum = caps.MaxCoreOffsetMhz;
-        SliderCoreOffset.IsEnabled = caps.SupportsClockOffsets;
-
-        SliderMemOffset.Minimum = caps.MinMemoryOffsetMhz;
-        SliderMemOffset.Maximum = caps.MaxMemoryOffsetMhz;
-        SliderMemOffset.IsEnabled = caps.SupportsClockOffsets;
-
-        SliderMaxVoltageCap.Minimum = caps.MinUndervoltMv;
-        SliderMaxVoltageCap.Maximum = caps.MaxUndervoltMv;
-        SliderMaxVoltageCap.IsEnabled = caps.SupportsUndervoltCap;
-        ChkUndervoltCapEnabled.IsEnabled = caps.SupportsUndervoltCap;
-
-        BtnApplyTuning.IsEnabled = caps.IsSupported;
-        BtnResetDefaults.IsEnabled = caps.IsSupported;
-        ChkFanCurveEnabled.IsEnabled = caps.SupportsFanControl;
-        if (caps.SupportsFanControl)
-        {
-            FanStatusBadge.Text = $"Ready ({caps.FanSourceName})";
-            FanStatusBadge.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
-        }
-        else
-        {
-            FanStatusBadge.Text = "EC/BIOS Controlled (Locked by Laptop)";
-            FanStatusBadge.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+            _suppressEvents = false;
         }
     }
 
@@ -598,11 +606,25 @@ public partial class MainWindow : Window
 
         if (mode.ResetGpuToStock && _tuningProvider.Capabilities.IsSupported)
         {
-            _ = _tuningProvider.ResetToDefaults();
+            _tuning.PowerLimitPercent = 100;
+            _tuning.TempLimitCelsius = 83;
             _tuning.CoreClockOffsetMhz = 0;
             _tuning.MemoryClockOffsetMhz = 0;
             _tuning.UndervoltCapEnabled = false;
+            _tuning.FanCurveEnabled = false;
             _fanCurve.UpdateConfig(_tuning);
+            _ = _tuningProvider.ResetToDefaults();
+
+            _suppressEvents = true;
+            SliderPowerLimit.Value = Math.Clamp(100, SliderPowerLimit.Minimum, SliderPowerLimit.Maximum);
+            SliderTempLimit.Value = Math.Clamp(83, SliderTempLimit.Minimum, SliderTempLimit.Maximum);
+            SliderCoreOffset.Value = 0;
+            SliderMemOffset.Value = 0;
+            ChkUndervoltCapEnabled.IsChecked = false;
+            ChkFanCurveEnabled.IsChecked = false;
+            UpdateTuningLabels();
+            _suppressEvents = false;
+            RedrawFanCurve();
         }
 
         _profiles.Settings.ActiveModeId = mode.Id;
@@ -755,10 +777,16 @@ public partial class MainWindow : Window
 
     private void OnRestartAdminClick(object sender, RoutedEventArgs e)
     {
+        var app = System.Windows.Application.Current as App;
+        app?.ReleaseSingleInstanceForRestart();
         if (Win32Interop.RestartElevated())
         {
             _allowClose = true;
             _exitCallback();
+        }
+        else
+        {
+            app?.ReacquireSingleInstanceAfterFailedRestart();
         }
     }
 
@@ -840,7 +868,7 @@ public partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(_store.BenchmarksDirectory);
-            Process.Start(new ProcessStartInfo("explorer.exe", _store.BenchmarksDirectory) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo { FileName = _store.BenchmarksDirectory, UseShellExecute = true });
         }
         catch (Exception ex)
         {
@@ -853,7 +881,7 @@ public partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(_store.ConfigDirectory);
-            Process.Start(new ProcessStartInfo("explorer.exe", _store.ConfigDirectory) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo { FileName = _store.ConfigDirectory, UseShellExecute = true });
         }
         catch (Exception ex)
         {
@@ -1263,7 +1291,7 @@ public partial class MainWindow : Window
                     "Cpu" => line.Items.Any(m => m is OsdMetricId.CpuUsage or OsdMetricId.CpuClock or OsdMetricId.CpuTemp or OsdMetricId.CpuPower),
                     "Gpu" => line.Items.Any(m => m is OsdMetricId.GpuUsage or OsdMetricId.GpuClock or OsdMetricId.GpuTemp or OsdMetricId.GpuPower or OsdMetricId.GpuVoltage or OsdMetricId.GpuVram or OsdMetricId.GpuVramPercent or OsdMetricId.GpuMemClock),
                     "Ram" => line.Items.Any(m => m is OsdMetricId.RamPercent or OsdMetricId.RamGb),
-                    "Other" => line.Items.Any(m => m is OsdMetricId.ProcessRam or OsdMetricId.ProcessName or OsdMetricId.GpuFanPercent or OsdMetricId.GpuFanRpm or OsdMetricId.ClockTime or OsdMetricId.NetworkPing or OsdMetricId.NetworkJitter),
+                    "Other" => line.Items.Any(m => m is OsdMetricId.ProcessRam or OsdMetricId.ProcessName or OsdMetricId.GpuFanPercent or OsdMetricId.GpuFanRpm or OsdMetricId.ClockTime or OsdMetricId.NetworkPing or OsdMetricId.NetworkJitter or OsdMetricId.NetworkDownload or OsdMetricId.NetworkUpload),
                     _ => false
                 };
                 if (matches)
@@ -1282,6 +1310,7 @@ public partial class MainWindow : Window
         bool unlocked = ChkUnlockDrag.IsChecked == true;
         _osd.ClickThrough = !unlocked;
         _applyOsdCallback(_osd, unlocked);
+        SaveActiveProfile();
     }
 
     private void OnAnchorSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1414,6 +1443,8 @@ public partial class MainWindow : Window
 
     private void OnResetDefaultsClick(object sender, RoutedEventArgs e)
     {
+        _tuning.FanCurveEnabled = false;
+        _fanCurve.UpdateConfig(_tuning);
         var r = _tuningProvider.ResetToDefaults();
         _tuning.PowerLimitPercent = 100;
         _tuning.TempLimitCelsius = 83;
@@ -1421,8 +1452,6 @@ public partial class MainWindow : Window
         _tuning.MemoryClockOffsetMhz = 0;
         _tuning.UndervoltCapEnabled = false;
         _tuning.MaxVoltageCapMv = 900;
-        _tuning.FanCurveEnabled = false;
-        _fanCurve.UpdateConfig(_tuning);
 
         _suppressEvents = true;
         SliderPowerLimit.Value = 100;
@@ -1683,11 +1712,17 @@ public partial class MainWindow : Window
     private void OnProfileAutoRuleChanged(object sender, RoutedEventArgs e)
     {
         if (_suppressEvents) return;
-        _systemCfg.ApplyDisplayProfileOnSwitch = ChkProfileApplyDisplay.IsChecked == true;
-        _systemCfg.TargetDisplayProfileName = (ComboProfileDisplay.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
-        _systemCfg.ApplyCpuCapOnSwitch = ChkProfileApplyCpuCap.IsChecked == true;
-        _systemCfg.TargetCpuCapPercent = (int)Math.Round(SliderProfileCpuCap.Value);
-        SaveActiveProfile();
+        var targetProfile = ProfilesListBox.SelectedItem as AppProfile ?? _profiles.ActiveProfile;
+        targetProfile.System.ApplyDisplayProfileOnSwitch = ChkProfileApplyDisplay.IsChecked == true;
+        targetProfile.System.TargetDisplayProfileName = (ComboProfileDisplay.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+        targetProfile.System.ApplyCpuCapOnSwitch = ChkProfileApplyCpuCap.IsChecked == true;
+        targetProfile.System.TargetCpuCapPercent = (int)Math.Round(SliderProfileCpuCap.Value);
+
+        if (ReferenceEquals(targetProfile, _profiles.ActiveProfile))
+        {
+            _systemCfg = targetProfile.System.Clone();
+        }
+        _profiles.Save();
     }
 
     private void OnProfileCpuSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -1695,8 +1730,14 @@ public partial class MainWindow : Window
         if (_suppressEvents || LblProfileCpuCap == null) return;
         int pct = (int)Math.Round(SliderProfileCpuCap.Value);
         LblProfileCpuCap.Text = $"{pct}%";
-        _systemCfg.TargetCpuCapPercent = pct;
-        SaveActiveProfile();
+        var targetProfile = ProfilesListBox.SelectedItem as AppProfile ?? _profiles.ActiveProfile;
+        targetProfile.System.TargetCpuCapPercent = pct;
+
+        if (ReferenceEquals(targetProfile, _profiles.ActiveProfile))
+        {
+            _systemCfg.TargetCpuCapPercent = pct;
+        }
+        _profiles.Save();
     }
 
     private void OnStartWithWindowsChanged(object sender, RoutedEventArgs e)
@@ -1933,8 +1974,15 @@ public partial class MainWindow : Window
         BtnUndoDisplay.Content = count > 0 ? $"Undo ({count})" : "Undo";
     }
 
+    private void CancelPendingDisplayApply()
+    {
+        _displayApplyDebounce?.Stop();
+        _pendingDisplayApply = null;
+    }
+
     private void OnUndoDisplayClick(object sender, RoutedEventArgs e)
     {
+        CancelPendingDisplayApply();
         string targetId = GetSelectedDisplayId();
         var prev = _displayUndo.Pop(targetId);
         if (prev == null)
@@ -1953,6 +2001,7 @@ public partial class MainWindow : Window
     private void OnTargetDisplayChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressEvents) return;
+        CancelPendingDisplayApply();
         string targetId = GetSelectedDisplayId();
         if (LoadSavedScreenIntoUi(targetId))
         {
@@ -1999,6 +2048,7 @@ public partial class MainWindow : Window
 
     private void OnConfigureOledClick(object sender, RoutedEventArgs e)
     {
+        CancelPendingDisplayApply();
         var oled = new DisplayProfile
         {
             Name = "OLED — True Black & Rich",
@@ -2024,6 +2074,7 @@ public partial class MainWindow : Window
 
     private void OnEnhanceColorClick(object sender, RoutedEventArgs e)
     {
+        CancelPendingDisplayApply();
         int bf = Math.Max((int)Math.Round(SliderBlackFloor.Value), 4);
         int enh = Math.Max((int)Math.Round(SliderColorEnhance.Value), 70);
         var current = CaptureCurrentScreenProfile("Enhanced Color", GetSelectedDisplayId());
@@ -2042,6 +2093,7 @@ public partial class MainWindow : Window
 
     private void OnIpsOledLikeClick(object sender, RoutedEventArgs e)
     {
+        CancelPendingDisplayApply();
         if (GetSelectedPanelType() != DisplayPanelType.Ips)
         {
             BrightnessStatusText.Text = "IPS → OLED-Like mode is only available when Panel Type is set to IPS.";
@@ -2135,6 +2187,7 @@ public partial class MainWindow : Window
 
     private void OnApplyDisplayProfileClick(object sender, RoutedEventArgs e)
     {
+        CancelPendingDisplayApply();
         if (ComboDisplayProfiles.SelectedItem is ComboBoxItem item && item.Tag is DisplayProfile dp)
         {
             string targetId = GetSelectedDisplayId();
@@ -2213,6 +2266,7 @@ public partial class MainWindow : Window
 
     private void OnResetDisplayClick(object sender, RoutedEventArgs e)
     {
+        CancelPendingDisplayApply();
         string targetId = GetSelectedDisplayId();
         var stock = new DisplayProfile
         {
@@ -2711,20 +2765,8 @@ public partial class MainWindow : Window
                     return;
                 }
 
+                _profiles.ReplaceSettings(imported);
                 var target = _profiles.Settings;
-                target.Profiles = imported.Profiles;
-                target.ActiveProfileName = imported.ActiveProfileName;
-                target.ComputerModes = imported.ComputerModes;
-                target.ActiveModeId = imported.ActiveModeId;
-                target.ThermalGuard = imported.ThermalGuard;
-                target.RamCare = imported.RamCare;
-                target.DisplayProfiles = imported.DisplayProfiles;
-                target.SavedScreenSettings = imported.SavedScreenSettings;
-                target.AutoRestoreScreenSettingsOnStartup = imported.AutoRestoreScreenSettingsOnStartup;
-                target.DisplaySchedule = imported.DisplaySchedule;
-                target.MinimizeToTray = imported.MinimizeToTray;
-                target.RestoreAutoFanOnExit = imported.RestoreAutoFanOnExit;
-                _profiles.Save();
 
                 LoadActiveProfileIntoUi();
                 RefreshModesGrid();
@@ -2785,8 +2827,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        _displayApplyDebounce?.Stop();
-        _pendingDisplayApply = null;
+        CancelPendingDisplayApply();
         _exitCallback();
     }
 }

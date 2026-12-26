@@ -195,6 +195,7 @@ public static class OsdFormatter
         var lines = config.CustomLines is { Count: > 0 } ? config.CustomLines : OsdConfig.CreateDefaultLines();
         foreach (var line in lines)
         {
+            if (line?.Items == null) continue;
             foreach (var m in line.Items)
             {
                 switch (m)
@@ -224,6 +225,7 @@ public static class OsdFormatter
         var lines = config.CustomLines is { Count: > 0 } ? config.CustomLines : OsdConfig.CreateDefaultLines();
         foreach (var line in lines)
         {
+            if (line?.Items == null) continue;
             foreach (var m in line.Items)
             {
                 if (m is OsdMetricId.NetworkPing or OsdMetricId.NetworkJitter or OsdMetricId.NetworkDownload or OsdMetricId.NetworkUpload)

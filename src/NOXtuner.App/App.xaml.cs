@@ -40,13 +40,16 @@ public partial class App : System.Windows.Application
     private QuickSwitcherWindow? _quickSwitcher;
     private MainWindow? _mainWindow;
     private WinForms.NotifyIcon? _trayIcon;
+    private WinForms.ContextMenuStrip? _trayMenu;
     private Drawing.Icon? _trayAppIcon;
     private DispatcherTimer? _pollTimer;
     private HwndSource? _hotkeySource;
     private double _lastGpuTempC;
     private string _lastAutoSwitchedProcess = string.Empty;
+    private int? _preThermalGuardCpuCap;
+    private Task? _inFlightSamplingTask;
     private int _pollInFlight;
-    private bool _exiting;
+    private volatile bool _exiting;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -55,6 +58,7 @@ public partial class App : System.Windows.Application
         DispatcherUnhandledException += (_, args) =>
         {
             LogCrash("DispatcherUnhandledException", args.Exception);
+            BestEffortRestoreFansOnCrash();
         };
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
@@ -62,6 +66,7 @@ public partial class App : System.Windows.Application
             {
                 LogCrash("AppDomainUnhandledException", ex);
             }
+            BestEffortRestoreFansOnCrash();
         };
 
         _singleInstance = new SingleInstanceGuard();
@@ -203,6 +208,11 @@ public partial class App : System.Windows.Application
 
         bool dashboardVisible = _mainWindow != null && _mainWindow.IsVisible && _mainWindow.WindowState != WindowState.Minimized;
         bool benchmarkActive = _benchmark?.IsRecording == true;
+        bool fanCurveEnabled = _fanCurve?.IsEnabled == true;
+        bool thermalGuardEnabled = _profiles.Settings.ThermalGuard.Enabled;
+        bool scheduleEnabled = _profiles.Settings.DisplaySchedule.Enabled;
+        bool autoRamEnabled = _profiles.Settings.RamCare.AutoTrimEnabled;
+        bool autoAttachActive = _profiles.Settings.Profiles.Any(p => !string.IsNullOrWhiteSpace(p.AutoAttachProcessName));
         var osd = _profiles.ActiveProfile.Osd;
 
         // Pause background ICMP ping when nothing displays network metrics
@@ -211,8 +221,9 @@ public partial class App : System.Windows.Application
             _ping.Paused = !dashboardVisible && !benchmarkActive && (!osd.OverlayVisible || !OsdFormatter.NeedsNetwork(osd));
         }
 
-        // Zero idle overhead when dashboard is hidden, OSD is off, and no benchmark is recording
-        if (!dashboardVisible && !osd.OverlayVisible && !benchmarkActive && _fanCurve?.IsActive != true)
+        // Zero idle overhead only when UI, OSD, benchmark, and all background automation features are off
+        if (!dashboardVisible && !osd.OverlayVisible && !benchmarkActive && !fanCurveEnabled &&
+            !thermalGuardEnabled && !scheduleEnabled && !autoRamEnabled && !autoAttachActive)
         {
             return;
         }
@@ -228,19 +239,23 @@ public partial class App : System.Windows.Application
         {
             var (needCpu, needGpu, needRam, needProc) = OsdFormatter.GetRequiredSensors(osd);
             pollOptions = new TelemetryPollOptions(
-                PollCpu: needCpu,
-                PollGpu: needGpu || _fanCurve?.IsActive == true,
-                PollSystemRam: needRam,
-                PollProcessRam: needProc);
+                PollCpu: (osd.OverlayVisible && needCpu) || thermalGuardEnabled,
+                PollGpu: (osd.OverlayVisible && needGpu) || fanCurveEnabled || thermalGuardEnabled,
+                PollSystemRam: (osd.OverlayVisible && needRam) || autoRamEnabled,
+                PollProcessRam: osd.OverlayVisible && needProc);
         }
 
-        Task.Run(() =>
+        var sampleTask = Task.Run(() =>
         {
+            if (_exiting) return TelemetrySnapshot.Empty;
             var frame = _etw.GetLatestMetrics();
             var (cpu, gpu, ram) = _hardware.Sample(frame.TargetProcessId, frame.TargetProcessName, pollOptions);
             var net = _ping?.GetLatest() ?? NetworkMetrics.Empty;
             return new TelemetrySnapshot(DateTime.UtcNow, frame, cpu, gpu, ram, net);
-        }).ContinueWith(t =>
+        });
+        _inFlightSamplingTask = sampleTask;
+
+        sampleTask.ContinueWith(t =>
         {
             try
             {
@@ -261,9 +276,17 @@ public partial class App : System.Windows.Application
                     snapshot.TimestampUtc);
                 if (tgAction == ThermalGuardAction.ThrottleCpu)
                 {
+                    _preThermalGuardCpuCap ??= CpuPerformanceService.ReadCurrentState().MaxPercentAc;
                     int safePct = CpuPerformanceService.ClampMaxPercent(_profiles.Settings.ThermalGuard.ThrottleCpuPercent);
                     _ = CpuPerformanceService.SetMaxProcessorPercent(safePct);
                     _trayIcon?.ShowBalloonTip(4000, "NOX Toolkit — Thermal Guard", $"High temperature detected! CPU capped to {safePct}% for safety.", WinForms.ToolTipIcon.Warning);
+                }
+                else if (tgAction == ThermalGuardAction.RestoreCpu)
+                {
+                    int restorePct = CpuPerformanceService.ClampMaxPercent(_preThermalGuardCpuCap ?? 100);
+                    _preThermalGuardCpuCap = null;
+                    _ = CpuPerformanceService.SetMaxProcessorPercent(restorePct);
+                    _trayIcon?.ShowBalloonTip(3500, "NOX Toolkit — Thermal Guard", $"Temperatures cooled down — CPU cap restored to {restorePct}%.", WinForms.ToolTipIcon.Info);
                 }
                 else if (tgAction == ThermalGuardAction.AlertOnly)
                 {
@@ -363,6 +386,7 @@ public partial class App : System.Windows.Application
     private void SetupTrayIcon()
     {
         var menu = new WinForms.ContextMenuStrip();
+        _trayMenu = menu;
         menu.Items.Add("Open NOX Toolkit", null, (_, _) => ShowMainWindow());
         menu.Items.Add("Toggle OSD", null, (_, _) => ToggleOverlay());
         var brightnessMenu = new WinForms.ToolStripMenuItem("Brightness");
@@ -430,24 +454,34 @@ public partial class App : System.Windows.Application
     private void ShowQuickSwitcher()
     {
         if (_profiles == null || _mainWindow == null) return;
-        _quickSwitcher ??= new QuickSwitcherWindow(
-            () => _profiles.Settings.ComputerModes,
-            mode => _mainWindow.ApplyModeFromExternal(mode),
-            () => _profiles.Settings.DisplayProfiles,
-            dp => _ = ScreenBrightnessService.ApplyDisplayProfile(dp.TargetDisplayId, dp),
-            () => _cpuForceLimiter?.IsActive == true,
-            () =>
-            {
-                if (_cpuForceLimiter == null) return "CPU limiter unavailable";
-                if (_cpuForceLimiter.IsActive)
+        if (_quickSwitcher == null)
+        {
+            _quickSwitcher = new QuickSwitcherWindow(
+                () => _profiles.Settings.ComputerModes,
+                mode => _mainWindow.ApplyModeFromExternal(mode),
+                () => _profiles.Settings.DisplayProfiles,
+                dp => _ = ScreenBrightnessService.ApplyDisplayProfile(dp.TargetDisplayId, dp),
+                () => _cpuForceLimiter?.IsActive == true,
+                () =>
                 {
-                    _ = _cpuForceLimiter.ReleaseAllLimits();
-                    return "CPU cap released";
-                }
-                var res = _cpuForceLimiter.ApplyForceLimit(30, Math.Max(1, Environment.ProcessorCount / 2), null, true);
-                return res.JobCapActive ? "Forced 30% CPU cap" : "Affinity applied";
-            },
-            ToggleOverlay);
+                    if (_cpuForceLimiter == null) return "CPU limiter unavailable";
+                    if (_cpuForceLimiter.IsActive)
+                    {
+                        _ = _cpuForceLimiter.ReleaseAllLimits();
+                        return "CPU cap released";
+                    }
+                    var res = _cpuForceLimiter.ApplyForceLimit(30, Math.Max(1, Environment.ProcessorCount / 2), null, true);
+                    return res.JobCapActive ? "Forced 30% CPU cap" : "Affinity applied";
+                },
+                ToggleOverlay,
+                () =>
+                {
+                    var excluded = new HashSet<string>(_profiles.Settings.RamCare.ExcludedProcesses, StringComparer.OrdinalIgnoreCase);
+                    int fgPid = _etw?.ForegroundProcessId ?? 0;
+                    return Task.Run(() => MemoryOptimizerService.TrimBackgroundProcesses(fgPid, excluded));
+                });
+            _quickSwitcher.Closed += (_, _) => _quickSwitcher = null;
+        }
         _quickSwitcher.RefreshAndShow();
     }
 
@@ -482,19 +516,79 @@ public partial class App : System.Windows.Application
         return amd;
     }
 
-    private void ExitApplication()
+    internal void ReleaseSingleInstanceForRestart()
+    {
+        try { _singleInstance?.Dispose(); } catch { }
+        _singleInstance = null;
+    }
+
+    internal void ReacquireSingleInstanceAfterFailedRestart()
+    {
+        if (_singleInstance != null) return;
+        var guard = new SingleInstanceGuard();
+        if (guard.IsPrimaryInstance)
+        {
+            guard.ActivationRequested += () => Dispatcher.BeginInvoke(ShowMainWindow);
+            _singleInstance = guard;
+        }
+        else
+        {
+            guard.Dispose();
+        }
+    }
+
+    private void BestEffortRestoreFansOnCrash()
+    {
+        try
+        {
+            _fanCurve?.RestoreAuto();
+        }
+        catch { }
+
+        try
+        {
+            _ = _tuningProvider?.SetFanAuto();
+        }
+        catch { }
+    }
+
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        base.OnSessionEnding(e);
+        ExitApplication(invokeShutdown: false);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        ExitApplication(invokeShutdown: false);
+        base.OnExit(e);
+    }
+
+    private void ExitApplication() => ExitApplication(invokeShutdown: true);
+
+    private void ExitApplication(bool invokeShutdown)
     {
         if (_exiting) return;
         _exiting = true;
 
         _pollTimer?.Stop();
 
+        // Wait boundedly for any active ThreadPool sampling task before disposing native hardware services
+        try
+        {
+            _inFlightSamplingTask?.Wait(1500);
+        }
+        catch { }
+
         if (_mainWindow != null)
         {
             _mainWindow.AllowShutdown();
             var hwnd = new WindowInteropHelper(_mainWindow).Handle;
-            Win32Interop.UnregisterGlobalHotKey(hwnd, HotkeyId);
-            Win32Interop.UnregisterGlobalHotKey(hwnd, QuickSwitcherHotkeyId);
+            if (hwnd != IntPtr.Zero)
+            {
+                Win32Interop.UnregisterGlobalHotKey(hwnd, HotkeyId);
+                Win32Interop.UnregisterGlobalHotKey(hwnd, QuickSwitcherHotkeyId);
+            }
         }
 
         try { _quickSwitcher?.Close(); } catch { }
@@ -510,19 +604,40 @@ public partial class App : System.Windows.Application
         }
         catch { }
 
+        if (_thermalGuard.IsThrottled)
+        {
+            try
+            {
+                int restorePct = CpuPerformanceService.ClampMaxPercent(_preThermalGuardCpuCap ?? 100);
+                _ = CpuPerformanceService.SetMaxProcessorPercent(restorePct);
+            }
+            catch { }
+            _preThermalGuardCpuCap = null;
+        }
+
+        bool restoreAutoFan = _profiles?.Settings.RestoreAutoFanOnExit != false;
         try
         {
-            if (_profiles?.Settings.RestoreAutoFanOnExit != false)
-            {
-                _fanCurve?.RestoreAuto();
-            }
-            _fanCurve?.Dispose();
+            _fanCurve?.Dispose(restoreAutoFan);
         }
         catch { }
 
         try { _cpuForceLimiter?.Dispose(); } catch { }
         try { _etw?.Dispose(); } catch { }
-        try { _tuningProvider?.Dispose(); } catch { }
+
+        try
+        {
+            if (_tuningProvider is NvidiaGpuTuningProvider nv)
+            {
+                nv.Dispose(restoreAutoFan);
+            }
+            else
+            {
+                _tuningProvider?.Dispose();
+            }
+        }
+        catch { }
+
         try { _hardware?.Dispose(); } catch { }
         try { _profiles?.Save(); } catch { }
         try { _singleInstance?.Dispose(); } catch { }
@@ -534,9 +649,14 @@ public partial class App : System.Windows.Application
             _trayIcon.Dispose();
             _trayIcon = null;
         }
+        _trayMenu?.Dispose();
+        _trayMenu = null;
         _trayAppIcon?.Dispose();
         _trayAppIcon = null;
 
-        Shutdown();
+        if (invokeShutdown)
+        {
+            Shutdown();
+        }
     }
 }

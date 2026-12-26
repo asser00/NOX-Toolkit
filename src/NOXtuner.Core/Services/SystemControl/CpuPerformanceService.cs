@@ -43,6 +43,9 @@ public static class CpuPerformanceService
     private static readonly Guid SettingCoreParkingMaxCores = new("ea062031-0e34-4ff1-9b6d-eb1059334028");
     private static readonly Guid SettingCoreParkingMinCores = new("0cc5b647-c1df-4637-891a-dec35c318583");
 
+    private static CpuBoostMode? _preCapBoostAc;
+    private static CpuBoostMode? _preCapBoostDc;
+
     public static int ClampMaxPercent(int percent) => Math.Clamp(percent, SafeMinMaxPercent, SafeMaxPercent);
 
     public static int ReadBaseClockMhz()
@@ -98,12 +101,13 @@ public static class CpuPerformanceService
             Guid boostGuid = SettingPerfBoostMode;
             Guid freqGuid = SettingMaxFrequencyMhz;
 
-            uint maxAc = 100, maxDc = 100, minAc = 5, boostAc = 2, maxFreqAc = 0;
-            uint r1 = PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref maxGuid, out maxAc);
-            _ = PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref maxGuid, out maxDc);
-            _ = PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref minGuid, out minAc);
-            _ = PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, out boostAc);
-            _ = PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freqGuid, out maxFreqAc);
+            uint maxAc = 100, maxDc = 100, minAc = 5, boostAc = (uint)CpuBoostMode.Aggressive, maxFreqAc = 0;
+            uint r1 = PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref maxGuid, out uint tmpMaxAc);
+            if (r1 == 0) maxAc = tmpMaxAc;
+            if (PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref maxGuid, out uint tmpMaxDc) == 0) maxDc = tmpMaxDc;
+            if (PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref minGuid, out uint tmpMinAc) == 0) minAc = tmpMinAc;
+            if (PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, out uint tmpBoostAc) == 0) boostAc = tmpBoostAc;
+            if (PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freqGuid, out uint tmpFreqAc) == 0) maxFreqAc = tmpFreqAc;
 
             var boost = Enum.IsDefined(typeof(CpuBoostMode), boostAc)
                 ? (CpuBoostMode)boostAc
@@ -149,8 +153,11 @@ public static class CpuPerformanceService
             Guid boostGuid = SettingPerfBoostMode;
 
             // Intel Speed Shift (HWP) EPP: 0 = max performance, 100 = max power saving
-            uint eppVal = (uint)Math.Clamp(100 - clamped, 0, 100);
-            uint cpMinVal = clamped >= 100 ? 100u : (uint)Math.Min(clamped, 10);
+            // When uncapping to 100%, keep DC at Balanced defaults (EPP=50, CoreParking=5%) so battery life isn't destroyed.
+            uint eppAc = (uint)Math.Clamp(100 - clamped, 0, 100);
+            uint cpMinAc = clamped >= 100 ? 100u : (uint)Math.Min(clamped, 10);
+            uint eppDc = clamped >= 100 ? 50u : (uint)Math.Clamp(100 - clamped, 0, 100);
+            uint cpMinDc = clamped >= 100 ? 5u : (uint)Math.Min(clamped, 10);
 
             bool ok = true;
             if (applyToAc)
@@ -164,12 +171,26 @@ public static class CpuPerformanceService
                 // Hard MHz cap + HWP EPP + Core Parking prevent Speed Shift / CPPC from bypassing PROCTHROTTLEMAX
                 _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freqGuid, freqCapMhz);
                 _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1Guid, freqCapMhz);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref eppGuid, eppVal);
+                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref eppGuid, eppAc);
                 _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref cpMaxGuid, pctVal);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref cpMinGuid, cpMinVal);
+                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref cpMinGuid, cpMinAc);
                 if (clamped < 100)
                 {
+                    if (!_preCapBoostAc.HasValue &&
+                        PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, out uint curBoostAc) == 0 &&
+                        curBoostAc != (uint)CpuBoostMode.Disabled &&
+                        Enum.IsDefined(typeof(CpuBoostMode), curBoostAc))
+                    {
+                        _preCapBoostAc = (CpuBoostMode)curBoostAc;
+                    }
                     _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, (uint)CpuBoostMode.Disabled);
+                }
+                else if (_preCapBoostAc.HasValue ||
+                         (PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, out uint curBoostAc) == 0 && curBoostAc == (uint)CpuBoostMode.Disabled))
+                {
+                    var restore = _preCapBoostAc ?? CpuBoostMode.Aggressive;
+                    _preCapBoostAc = null;
+                    _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, (uint)restore);
                 }
             }
             if (applyToDc)
@@ -182,12 +203,26 @@ public static class CpuPerformanceService
                 _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref max1Guid, pctVal);
                 _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freqGuid, freqCapMhz);
                 _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1Guid, freqCapMhz);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref eppGuid, eppVal);
+                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref eppGuid, eppDc);
                 _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref cpMaxGuid, pctVal);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref cpMinGuid, cpMinVal);
+                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref cpMinGuid, cpMinDc);
                 if (clamped < 100)
                 {
+                    if (!_preCapBoostDc.HasValue &&
+                        PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, out uint curBoostDc) == 0 &&
+                        curBoostDc != (uint)CpuBoostMode.Disabled &&
+                        Enum.IsDefined(typeof(CpuBoostMode), curBoostDc))
+                    {
+                        _preCapBoostDc = (CpuBoostMode)curBoostDc;
+                    }
                     _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, (uint)CpuBoostMode.Disabled);
+                }
+                else if (_preCapBoostDc.HasValue ||
+                         (PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, out uint curBoostDc) == 0 && curBoostDc == (uint)CpuBoostMode.Disabled))
+                {
+                    var restore = _preCapBoostDc ?? CpuBoostMode.EfficientEnabled;
+                    _preCapBoostDc = null;
+                    _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, (uint)restore);
                 }
             }
 
@@ -215,10 +250,12 @@ public static class CpuPerformanceService
             bool ok = true;
             if (applyToAc)
             {
+                _preCapBoostAc = null;
                 ok &= PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, val) == 0;
             }
             if (applyToDc)
             {
+                _preCapBoostDc = null;
                 ok &= PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, val) == 0;
             }
 

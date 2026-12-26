@@ -93,7 +93,7 @@ public sealed class ComputerModePreset
             Subtitle = "Quiet fans, balanced speed & comfort",
             IconGlyph = "📊",
             AccentColorHex = "#34D399",
-            CpuMaxPercent = 80,
+            CpuMaxPercent = 100,
             BoostMode = CpuBoostMode.EfficientEnabled,
             PreferredPowerPlanKeyword = "Balanced",
             ChangeBrightness = true,

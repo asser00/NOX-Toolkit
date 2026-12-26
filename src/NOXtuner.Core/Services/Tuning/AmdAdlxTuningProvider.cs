@@ -19,7 +19,7 @@ public sealed class AmdAdlxTuningProvider : IGpuTuningProvider
             NativeLibrary.Free(adlxHandle);
             Capabilities = GpuCapabilities.Unsupported(
                 GpuVendor.Amd,
-                "AMD ADLX runtime detected (amdadlx64.dll) — ADLX tuning adapter placeholder ready.");
+                "AMD Radeon GPU detected (ADLX) — Universal monitoring, CPU control & Auto Game Boost active.");
             return;
         }
 
@@ -29,13 +29,13 @@ public sealed class AmdAdlxTuningProvider : IGpuTuningProvider
             NativeLibrary.Free(adlHandle);
             Capabilities = GpuCapabilities.Unsupported(
                 GpuVendor.Amd,
-                "AMD ADL runtime detected (atiadlxx.dll) — ADL tuning adapter placeholder ready.");
+                "AMD Radeon GPU detected (ADL) — Universal monitoring, CPU control & Auto Game Boost active.");
             return;
         }
 
         Capabilities = GpuCapabilities.Unsupported(
-            GpuVendor.Amd,
-            "No AMD GPU runtime detected.");
+            GpuVendor.Unknown,
+            "Universal PC Mode — Hardware monitoring, CPU control, Display & Auto Game Boost active.");
     }
 
     public GpuTuningState? ReadCurrentState() => null;

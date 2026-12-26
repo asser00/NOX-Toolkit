@@ -131,16 +131,15 @@ public static class MemoryOptimizerService
         double afterSystemGb = ProcessMemoryReader.ReadSystemRam().UsedGb;
         double systemDeltaMb = Math.Max(0.0, (beforeSystemGb - afterSystemGb) * 1024.0);
         double processDeltaMb = totalDeltaBytes / BytesPerMb;
-        double freedMb = Math.Max(systemDeltaMb, processDeltaMb);
 
-        return new MemoryTrimResult(trimmed, scanned, freedMb, processDeltaMb);
+        return new MemoryTrimResult(trimmed, scanned, systemDeltaMb, processDeltaMb);
     }
 
     public static StandbyPurgeResult PurgeStandbyMemoryList()
     {
         try
         {
-            double beforeGb = ProcessMemoryReader.ReadSystemRam().UsedGb;
+            ulong beforeStandbyBytes = ReadStandbyListBytes();
             EnablePrivilege("SeProfileSingleProcessPrivilege");
 
             int command = MemoryPurgeStandbyList;
@@ -153,13 +152,41 @@ public static class MemoryOptimizerService
                     $"Standby purge unavailable (NTSTATUS 0x{status:X8}; requires Admin).");
             }
 
-            double afterGb = ProcessMemoryReader.ReadSystemRam().UsedGb;
-            double freedMb = Math.Max(0.0, (beforeGb - afterGb) * 1024.0);
+            ulong afterStandbyBytes = ReadStandbyListBytes();
+            double freedMb = beforeStandbyBytes > afterStandbyBytes
+                ? (beforeStandbyBytes - afterStandbyBytes) / BytesPerMb
+                : 0.0;
             return new StandbyPurgeResult(true, freedMb, $"Standby list flushed — freed ~{freedMb:F0} MB.");
         }
         catch (Exception ex)
         {
             return new StandbyPurgeResult(false, 0, $"Standby purge error: {ex.Message}");
+        }
+    }
+
+    private static ulong ReadStandbyListBytes()
+    {
+        try
+        {
+            // SYSTEM_MEMORY_LIST_INFORMATION has 22 pointer-sized fields; indices 5..12 are PageCountByPriority[0..7]
+            var info = new UIntPtr[22];
+            uint size = (uint)(info.Length * IntPtr.Size);
+            if (NtQuerySystemInformation(SystemMemoryListInformation, info, size, out _) != 0)
+            {
+                return 0;
+            }
+
+            ulong standbyPages = 0;
+            for (int i = 5; i <= 12; i++)
+            {
+                standbyPages += info[i].ToUInt64();
+            }
+
+            return standbyPages * (ulong)Environment.SystemPageSize;
+        }
+        catch
+        {
+            return 0;
         }
     }
 
@@ -274,4 +301,7 @@ public static class MemoryOptimizerService
 
     [DllImport("ntdll.dll")]
     private static extern int NtSetSystemInformation(int systemInformationClass, ref int systemInformation, int systemInformationLength);
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQuerySystemInformation(int systemInformationClass, [Out] UIntPtr[] systemInformation, uint systemInformationLength, out uint returnLength);
 }

@@ -131,6 +131,18 @@ public sealed class ConfigStore
             .Where(s => !string.IsNullOrWhiteSpace(s))
             .ToList();
 
+        settings.GameBoost ??= new GameBoostConfig();
+        settings.GameBoost.CustomGameProcesses = (settings.GameBoost.CustomGameProcesses ?? [])
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        settings.GameBoost.ExcludedBackgroundApps = (settings.GameBoost.ExcludedBackgroundApps ?? ["discord", "obs64", "obs", "streamlabs obs", "voicemeeter"])
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         settings.DisplaySchedule ??= new DisplayScheduleConfig();
         settings.DisplaySchedule.NightStartHour = Math.Clamp(settings.DisplaySchedule.NightStartHour, 0, 23);
         settings.DisplaySchedule.DayStartHour = Math.Clamp(settings.DisplaySchedule.DayStartHour, 0, 23);

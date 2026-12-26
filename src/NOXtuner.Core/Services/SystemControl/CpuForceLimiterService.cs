@@ -41,12 +41,19 @@ public sealed class CpuForceLimiterService : IDisposable
         "System", "Idle", "Registry", "smss", "csrss", "wininit", "services",
         "lsass", "lsm", "winlogon", "dwm", "audiodg", "svchost", "explorer",
         "fontdrvhost", "sihost", "ctfmon", "Memory Compression", "SecurityHealthService",
-        "MsMpEng", "NisSrv", "NOXToolkit", "NOXtuner.App"
+        "MsMpEng", "NisSrv", "NOXToolkit", "NOXtuner.App",
+        "WUDFHost", "dasHost", "taskhostw", "spoolsv", "conhost",
+        "dllhost", "RuntimeBroker", "SearchIndexer", "WmiPrvSE", "NVDisplay.Container"
     };
 
+    private sealed record ModifiedProcessState(
+        DateTime? StartTimeUtc,
+        nint? OriginalAffinity,
+        ProcessPriorityClass? OriginalPriority);
+
     private IntPtr _jobHandle = IntPtr.Zero;
-    private readonly HashSet<int> _modifiedPids = [];
-    private readonly Dictionary<int, ProcessPriorityClass> _originalPriorities = [];
+    private readonly HashSet<int> _jobAssignedPids = [];
+    private readonly Dictionary<int, ModifiedProcessState> _modifiedProcesses = [];
     private readonly object _lock = new();
     private bool _disposed;
 
@@ -54,15 +61,16 @@ public sealed class CpuForceLimiterService : IDisposable
     {
         get
         {
-            lock (_lock) return _jobHandle != IntPtr.Zero || _modifiedPids.Count > 0;
+            lock (_lock) return _jobHandle != IntPtr.Zero || _modifiedProcesses.Count > 0;
         }
     }
 
     public static long BuildAffinityMask(int activeLogicalCores, int totalLogicalCores)
     {
-        int total = Math.Clamp(totalLogicalCores, 1, 63);
+        int total = Math.Clamp(totalLogicalCores, 1, 64);
         int cores = Math.Clamp(activeLogicalCores, 1, total);
-        return (1L << cores) - 1L;
+        ulong mask = cores >= 64 ? ulong.MaxValue : ((1UL << cores) - 1UL);
+        return unchecked((long)mask);
     }
 
     public static IReadOnlyList<CpuTargetProcess> GetCandidateProcesses(int maxCount = 15)
@@ -112,7 +120,7 @@ public sealed class CpuForceLimiterService : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            int totalCores = Math.Clamp(Environment.ProcessorCount, 1, 63);
+            int totalCores = Math.Clamp(Environment.ProcessorCount, 1, 64);
             int clampedPct = Math.Clamp(cpuCapPercent, SafeMinCapPercent, SafeMaxCapPercent);
             int clampedCores = Math.Clamp(activeLogicalCores, 1, totalCores);
             long affinityMask = BuildAffinityMask(clampedCores, totalCores);
@@ -139,7 +147,7 @@ public sealed class CpuForceLimiterService : IDisposable
                 {
                     try
                     {
-                        if (p.Id <= 4 || p.Id == selfPid || ProtectedProcessNames.Contains(p.ProcessName))
+                        if (p.Id <= 4 || p.Id == selfPid || p.SessionId == 0 || ProtectedProcessNames.Contains(p.ProcessName))
                         {
                             p.Dispose();
                             continue;
@@ -155,6 +163,9 @@ public sealed class CpuForceLimiterService : IDisposable
                 try
                 {
                     int pid = proc.Id;
+                    DateTime? startUtc = TryGetStartTimeUtc(proc);
+                    bool anyModified = false;
+
                     if (jobOk)
                     {
                         IntPtr hProc = OpenProcess(ProcessSetQuota | ProcessTerminate, false, pid);
@@ -165,9 +176,10 @@ public sealed class CpuForceLimiterService : IDisposable
                                 if (AssignProcessToJobObject(_jobHandle, hProc))
                                 {
                                     cappedCount++;
-                                    _modifiedPids.Add(pid);
+                                    _jobAssignedPids.Add(pid);
+                                    anyModified = true;
                                 }
-                                else if (Marshal.GetLastWin32Error() == 5 && _modifiedPids.Contains(pid))
+                                else if (Marshal.GetLastWin32Error() == 5 && _jobAssignedPids.Contains(pid))
                                 {
                                     // Already assigned to our job object
                                     cappedCount++;
@@ -180,25 +192,42 @@ public sealed class CpuForceLimiterService : IDisposable
                         }
                     }
 
+                    nint? origAffinity = null;
+                    if (_modifiedProcesses.TryGetValue(pid, out var existingState))
+                    {
+                        origAffinity = existingState.OriginalAffinity;
+                    }
+                    else
+                    {
+                        try { origAffinity = proc.ProcessorAffinity; } catch { }
+                    }
+
                     try
                     {
-                        proc.ProcessorAffinity = (IntPtr)affinityMask;
+                        proc.ProcessorAffinity = unchecked((IntPtr)affinityMask);
                         affinityCount++;
-                        _modifiedPids.Add(pid);
+                        anyModified = true;
                     }
                     catch { }
 
+                    ProcessPriorityClass? origPriority = existingState?.OriginalPriority;
                     if (lowerPriority && clampedPct <= 60)
                     {
                         try
                         {
-                            if (!_originalPriorities.ContainsKey(pid))
-                            {
-                                _originalPriorities[pid] = proc.PriorityClass;
-                            }
+                            origPriority ??= proc.PriorityClass;
                             proc.PriorityClass = ProcessPriorityClass.BelowNormal;
+                            anyModified = true;
                         }
                         catch { }
+                    }
+
+                    if (anyModified)
+                    {
+                        _modifiedProcesses[pid] = new ModifiedProcessState(
+                            existingState?.StartTimeUtc ?? startUtc,
+                            origAffinity,
+                            origPriority);
                     }
                 }
                 catch { }
@@ -225,29 +254,55 @@ public sealed class CpuForceLimiterService : IDisposable
         }
     }
 
+    private static DateTime? TryGetStartTimeUtc(Process proc)
+    {
+        try { return proc.StartTime.ToUniversalTime(); }
+        catch { return null; }
+    }
+
     private string ReleaseAllLimitsInternal()
     {
         bool hadJob = false;
         if (_jobHandle != IntPtr.Zero)
         {
+            // Disable CPU rate control on the Job Object before closing its handle so running processes are uncapped immediately
+            var disabledInfo = new JobObjectCpuRateControlInfo { ControlFlags = 0, CpuRate = 0 };
+            _ = SetInformationJobObject(
+                _jobHandle,
+                JobObjectCpuRateControlInformation,
+                ref disabledInfo,
+                (uint)Marshal.SizeOf<JobObjectCpuRateControlInfo>());
+
             _ = CloseHandle(_jobHandle);
             _jobHandle = IntPtr.Zero;
             hadJob = true;
         }
 
-        int totalCores = Math.Clamp(Environment.ProcessorCount, 1, 63);
+        int totalCores = Math.Clamp(Environment.ProcessorCount, 1, 64);
         long fullMask = BuildAffinityMask(totalCores, totalCores);
         int restored = 0;
 
-        foreach (int pid in _modifiedPids)
+        foreach (var kv in _modifiedProcesses)
         {
+            int pid = kv.Key;
+            var state = kv.Value;
             try
             {
                 using var proc = Process.GetProcessById(pid);
-                try { proc.ProcessorAffinity = (IntPtr)fullMask; } catch { }
-                if (_originalPriorities.TryGetValue(pid, out var origPrio))
+                if (ProtectedProcessNames.Contains(proc.ProcessName)) continue;
+
+                // Guard against OS PID reuse
+                DateTime? currentStart = TryGetStartTimeUtc(proc);
+                if (state.StartTimeUtc.HasValue && currentStart.HasValue &&
+                    Math.Abs((currentStart.Value - state.StartTimeUtc.Value).TotalSeconds) > 1.0)
                 {
-                    try { proc.PriorityClass = origPrio; } catch { }
+                    continue;
+                }
+
+                try { proc.ProcessorAffinity = state.OriginalAffinity ?? unchecked((IntPtr)fullMask); } catch { }
+                if (state.OriginalPriority.HasValue)
+                {
+                    try { proc.PriorityClass = state.OriginalPriority.Value; } catch { }
                 }
                 restored++;
             }
@@ -257,8 +312,8 @@ public sealed class CpuForceLimiterService : IDisposable
             }
         }
 
-        _modifiedPids.Clear();
-        _originalPriorities.Clear();
+        _jobAssignedPids.Clear();
+        _modifiedProcesses.Clear();
 
         return hadJob || restored > 0
             ? $"Released forced CPU limits and restored full {totalCores}-core affinity on {restored} running process(es)."
@@ -267,12 +322,14 @@ public sealed class CpuForceLimiterService : IDisposable
 
     private bool EnsureJobObjectWithHardCap(int cpuCapPercent)
     {
+        bool createdNew = false;
         try
         {
             if (_jobHandle == IntPtr.Zero)
             {
                 _jobHandle = CreateJobObjectW(IntPtr.Zero, null);
                 if (_jobHandle == IntPtr.Zero) return false;
+                createdNew = true;
             }
 
             var info = new JobObjectCpuRateControlInfo
@@ -281,14 +338,25 @@ public sealed class CpuForceLimiterService : IDisposable
                 CpuRate = (uint)(Math.Clamp(cpuCapPercent, SafeMinCapPercent, SafeMaxCapPercent) * 100)
             };
 
-            return SetInformationJobObject(
+            bool ok = SetInformationJobObject(
                 _jobHandle,
                 JobObjectCpuRateControlInformation,
                 ref info,
                 (uint)Marshal.SizeOf<JobObjectCpuRateControlInfo>());
+            if (!ok && createdNew)
+            {
+                _ = CloseHandle(_jobHandle);
+                _jobHandle = IntPtr.Zero;
+            }
+            return ok;
         }
         catch
         {
+            if (createdNew && _jobHandle != IntPtr.Zero)
+            {
+                _ = CloseHandle(_jobHandle);
+                _jobHandle = IntPtr.Zero;
+            }
             return false;
         }
     }

@@ -9,20 +9,32 @@ public sealed record ModeApplyResult(bool Success, string Summary);
 /// </summary>
 public static class ComputerModeService
 {
+    private static readonly Guid BalancedPlanGuid = new("381b4222-f694-41f0-9685-ff5bb260df2e");
+    private static readonly Guid HighPerfPlanGuid = new("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+    private static readonly Guid PowerSaverPlanGuid = new("a1841308-3541-4fab-bc81-f71556f20b4a");
+
     public static ModeApplyResult ApplyMode(ComputerModePreset mode, int excludeForegroundPid = 0)
     {
         ArgumentNullException.ThrowIfNull(mode);
 
         var notes = new List<string>(5);
 
-        // 1. Power plan (best keyword match; falls back cleanly to current plan if not found)
+        // 1. Power plan (match invariant Windows GUIDs first so non-English OS locales work, then fallback to keyword)
         var plans = PowerPlanService.ListPowerPlans();
         if (!string.IsNullOrWhiteSpace(mode.PreferredPowerPlanKeyword) && plans.Count > 0)
         {
-            var matched = plans.FirstOrDefault(p =>
-                p.Name.Contains(mode.PreferredPowerPlanKeyword, StringComparison.OrdinalIgnoreCase))
+            Guid? preferredGuid = mode.PreferredPowerPlanKeyword.ToLowerInvariant() switch
+            {
+                "high" => HighPerfPlanGuid,
+                "balanced" => BalancedPlanGuid,
+                "power" => PowerSaverPlanGuid,
+                _ => null
+            };
+
+            var matched = (preferredGuid.HasValue ? plans.FirstOrDefault(p => p.Guid == preferredGuid.Value) : null)
+                ?? plans.FirstOrDefault(p => p.Name.Contains(mode.PreferredPowerPlanKeyword, StringComparison.OrdinalIgnoreCase))
                 ?? (mode.PreferredPowerPlanKeyword.Equals("Power", StringComparison.OrdinalIgnoreCase)
-                    ? plans.FirstOrDefault(p => p.Name.Contains("Balanced", StringComparison.OrdinalIgnoreCase))
+                    ? plans.FirstOrDefault(p => p.Guid == BalancedPlanGuid || p.Name.Contains("Balanced", StringComparison.OrdinalIgnoreCase))
                     : null);
 
             if (matched != null && PowerPlanService.SetActivePlan(matched.Guid))
@@ -53,6 +65,6 @@ public static class ComputerModeService
             notes.Add($"RAM trimmed: ~{trim.FreedMb:F0} MB");
         }
 
-        return new ModeApplyResult(cpuOk, $"{mode.Name} applied — {string.Join(" | ", notes)}");
+        return new ModeApplyResult(cpuOk && boostOk, $"{mode.Name} applied — {string.Join(" | ", notes)}");
     }
 }

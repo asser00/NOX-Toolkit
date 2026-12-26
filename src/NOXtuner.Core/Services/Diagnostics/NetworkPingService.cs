@@ -10,7 +10,6 @@ public sealed class NetworkPingService : IDisposable
 {
     private readonly string _host;
     private readonly CancellationTokenSource _cts = new();
-    private readonly Task _loopTask;
     private volatile bool _isOnline;
     private volatile bool _paused;
     private int _pingMs = -1;
@@ -33,7 +32,7 @@ public sealed class NetworkPingService : IDisposable
     {
         _host = host;
         SampleThroughput();
-        _loopTask = Task.Run(LoopAsync);
+        _ = Task.Run(LoopAsync);
     }
 
     public NetworkMetrics GetLatest() => new(

@@ -62,11 +62,12 @@ public static class ScreenBrightnessService
             }
         }
 
-        var rawList = new List<(string DevName, int Width, int Height, bool IsPrimary, bool DdcBright, bool DdcContrast, int CurBright, int CurContrast, string DdcName)>();
+        var rawList = new List<(string DevName, string HardwareId, int Width, int Height, bool IsPrimary, bool DdcBright, bool DdcContrast, int CurBright, int CurContrast, string DdcName)>();
 
         // Read WMI internal panel brightness (present on laptops)
         int? wmiBrightness = null;
         string wmiPanelName = string.Empty;
+        string wmiHardwareId = string.Empty;
         try
         {
             using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT InstanceName, CurrentBrightness FROM WmiMonitorBrightness");
@@ -77,6 +78,7 @@ public static class ScreenBrightnessService
                 {
                     string inst = obj["InstanceName"]?.ToString() ?? string.Empty;
                     wmiPanelName = ShortenDisplayName(inst, "Internal Panel");
+                    wmiHardwareId = ExtractMonitorHardwareId(inst);
                     wmiBrightness = Math.Clamp(Convert.ToInt32(obj["CurrentBrightness"] ?? 100), 0, 100);
                 }
                 finally { obj.Dispose(); }
@@ -139,7 +141,8 @@ public static class ScreenBrightnessService
                     }
                 }
 
-                rawList.Add((devName, width, height, isPrimary, ddcBright, ddcContrast, curBright, curContrast, ddcName));
+                string hwId = GetDisplayMonitorHardwareId(devName);
+                rawList.Add((devName, hwId, width, height, isPrimary, ddcBright, ddcContrast, curBright, curContrast, ddcName));
                 idx++;
             }
         }
@@ -147,9 +150,11 @@ public static class ScreenBrightnessService
 
         // Pass 1: build DetectedDisplay entries with real DDC/CI flags (no WMI stealing external primary!)
         var initial = new List<DetectedDisplay>(rawList.Count);
+        var monitorHwIds = new List<string>(rawList.Count);
         for (int i = 0; i < rawList.Count; i++)
         {
             var m = rawList[i];
+            monitorHwIds.Add(m.HardwareId);
             string label = !string.IsNullOrWhiteSpace(m.DdcName) ? m.DdcName : $"Display {i + 1}";
             string primTag = m.IsPrimary ? " [Primary]" : "";
             string typeTag = m.DdcBright ? " [DDC/CI]" : "";
@@ -166,8 +171,8 @@ public static class ScreenBrightnessService
                 CurrentContrastPercent: m.CurContrast));
         }
 
-        // Pass 2: assign WMI internal laptop panel cleanly to the non-DDC/CI display
-        var list = AssignWmiInternalPanel(initial, wmiBrightness, wmiPanelName);
+        // Pass 2: assign WMI internal laptop panel cleanly using PnP ID match first, then non-DDC/CI fallback
+        var list = AssignWmiInternalPanel(initial, wmiBrightness, wmiPanelName, monitorHwIds, wmiHardwareId);
 
         lock (CacheLock)
         {
@@ -178,14 +183,25 @@ public static class ScreenBrightnessService
         return list;
     }
 
+    private static void InvalidateCache()
+    {
+        lock (CacheLock)
+        {
+            _cachedDisplays = null;
+            _cacheExpiresUtc = DateTime.MinValue;
+        }
+    }
+
     /// <summary>
-    /// Assigns WMI internal laptop brightness ONLY to the monitor lacking DDC/CI support
-    /// (so an external DDC/CI monitor set as Primary never steals WMI from the laptop panel).
+    /// Assigns WMI internal laptop brightness to the matching PnP internal monitor (or the monitor lacking DDC/CI support)
+    /// so an external monitor set as Primary never steals WMI from the laptop panel.
     /// </summary>
     public static List<DetectedDisplay> AssignWmiInternalPanel(
         IReadOnlyList<DetectedDisplay> monitors,
         int? wmiBrightness,
-        string wmiPanelName)
+        string wmiPanelName,
+        IReadOnlyList<string>? monitorHardwareIds = null,
+        string? wmiHardwareId = null)
     {
         var result = new List<DetectedDisplay>(monitors);
         if (!wmiBrightness.HasValue || result.Count == 0)
@@ -193,7 +209,25 @@ public static class ScreenBrightnessService
             return result;
         }
 
-        int targetIndex = result.FindIndex(d => !d.SupportsDdcBrightness);
+        int targetIndex = -1;
+        if (!string.IsNullOrWhiteSpace(wmiHardwareId) && monitorHardwareIds != null)
+        {
+            int limit = Math.Min(result.Count, monitorHardwareIds.Count);
+            for (int i = 0; i < limit; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(monitorHardwareIds[i]) &&
+                    monitorHardwareIds[i].Equals(wmiHardwareId, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetIndex = i;
+                    break;
+                }
+            }
+        }
+
+        if (targetIndex < 0)
+        {
+            targetIndex = result.FindIndex(d => !d.SupportsDdcBrightness);
+        }
         if (targetIndex < 0 && result.Count == 1)
         {
             // Single internal panel where Windows exposes both WMI and a stub DDC/CI wrapper
@@ -367,6 +401,11 @@ public static class ScreenBrightnessService
             if (SetWmiBrightness(clamped)) updated++;
         }
 
+        if (updated > 0)
+        {
+            InvalidateCache();
+        }
+
         return updated;
     }
 
@@ -422,17 +461,14 @@ public static class ScreenBrightnessService
             if (disp.SupportsDdcBrightness && SetDdcProperty(disp.DeviceName, bPct, isContrast: false)) brightUpdated++;
             else if (disp.SupportsWmiBrightness && SetWmiBrightness(bPct)) brightUpdated++;
 
-            if (disp.SupportsDdcContrast)
-            {
-                _ = SetDdcProperty(disp.DeviceName, cPct, isContrast: true);
-            }
-
+            // Apply contrast solely via the GDI gamma LUT so hardware OSD contrast is not double-applied or overwritten
             if (ApplyGammaRampToDevice(disp.DeviceName, ramp))
             {
                 colorUpdated++;
             }
         }
 
+        InvalidateCache();
         return (brightUpdated, colorUpdated);
     }
 
@@ -533,6 +569,27 @@ public static class ScreenBrightnessService
         }
     }
 
+    private static string ExtractMonitorHardwareId(string? deviceOrInstanceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceOrInstanceId)) return string.Empty;
+        var parts = deviceOrInstanceId.Split('\\');
+        return parts.Length >= 2 ? parts[1].Trim() : string.Empty;
+    }
+
+    private static string GetDisplayMonitorHardwareId(string deviceName)
+    {
+        try
+        {
+            var dd = new DisplayDevice { Cb = Marshal.SizeOf<DisplayDevice>() };
+            if (EnumDisplayDevices(deviceName, 0, ref dd, 0))
+            {
+                return ExtractMonitorHardwareId(dd.DeviceID);
+            }
+        }
+        catch { }
+        return string.Empty;
+    }
+
     private static string ShortenDisplayName(string instanceName, string fallback)
     {
         if (string.IsNullOrWhiteSpace(instanceName)) return fallback;
@@ -543,6 +600,25 @@ public static class ScreenBrightnessService
         }
         return fallback;
     }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    private struct DisplayDevice
+    {
+        public int Cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceString;
+        public uint StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceKey;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumDisplayDevices(string? lpDevice, uint iDevNum, ref DisplayDevice lpDisplayDevice, uint dwFlags);
 
     private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref Rect lprcMonitor, IntPtr dwData);
 
