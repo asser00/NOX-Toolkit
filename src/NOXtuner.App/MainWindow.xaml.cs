@@ -52,6 +52,8 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, DisplayProfile> _lastAppliedDisplayState = new(StringComparer.OrdinalIgnoreCase);
     private DateTime _lastSliderUndoPushUtc = DateTime.MinValue;
     private System.Windows.Threading.DispatcherTimer? _displayApplyDebounce;
+    private System.Windows.Threading.DispatcherTimer? _saveProfileDebounce;
+    private int _displayApplySeq;
     private DisplayProfile? _pendingDisplayApply;
     private readonly List<CpuTargetProcess> _forceTargetCache = [];
     private readonly List<(int Pid, string Name, double WorkingSetMb)> _gameBoostRunningCache = [];
@@ -1034,7 +1036,7 @@ public partial class MainWindow : Window
     {
         _applyOsdCallback?.Invoke(_osd, ChkUnlockDrag.IsChecked == true);
         RefreshOsdPreview();
-        SaveActiveProfile();
+        ScheduleSaveActiveProfile();
     }
 
     private void RefreshOsdPreview()
@@ -1401,7 +1403,7 @@ public partial class MainWindow : Window
 
         _applyOsdCallback?.Invoke(_osd, ChkUnlockDrag.IsChecked == true);
         RefreshOsdPreview();
-        SaveActiveProfile();
+        ScheduleSaveActiveProfile();
     }
 
     private void SelectPerfModeCombo(OsdPerformanceMode mode)
@@ -2235,10 +2237,18 @@ public partial class MainWindow : Window
                 if (pending == null) return;
                 _pendingDisplayApply = null;
 
-                var (bCount, cCount) = ScreenBrightnessService.ApplyDisplayProfile(pending.TargetDisplayId, pending);
-                string targetLabel = pending.TargetDisplayId == ScreenBrightnessService.AllDisplaysId ? "All Screens" : pending.TargetDisplayId;
-                BrightnessStatusText.Text = $"Applied to {targetLabel} (Brightness: {bCount}, Contrast/Color LUT: {cCount} screen(s)).";
-                SaveActiveProfile();
+                int seq = ++_displayApplySeq;
+                var profileCopy = pending.Clone();
+                string targetId = pending.TargetDisplayId;
+                string targetLabel = targetId == ScreenBrightnessService.AllDisplaysId ? "All Screens" : targetId;
+                ScheduleSaveActiveProfile();
+
+                _ = Task.Run(() => ScreenBrightnessService.ApplyDisplayProfile(targetId, profileCopy)).ContinueWith(t =>
+                {
+                    if (t.IsFaulted || seq != _displayApplySeq) return;
+                    var (bCount, cCount) = t.Result;
+                    BrightnessStatusText.Text = $"Applied to {targetLabel} (Brightness: {bCount}, Contrast/Color LUT: {cCount} screen(s)).";
+                }, TaskScheduler.FromCurrentSynchronizationContext());
             };
         }
 
@@ -3124,6 +3134,50 @@ public partial class MainWindow : Window
         _profiles.Save();
     }
 
+    private void OnMainTabSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents || !ReferenceEquals(e.Source, MainTabs)) return;
+        if (MainTabs.SelectedItem is TabItem tab)
+        {
+            string header = tab.Header?.ToString() ?? string.Empty;
+            if (header.Equals("Game Booster", StringComparison.OrdinalIgnoreCase))
+            {
+                RefreshGameBoostRunningAppsUi();
+            }
+            else if (header.Equals("PC Care", StringComparison.OrdinalIgnoreCase))
+            {
+                RefreshTopRamUi();
+            }
+        }
+    }
+
+    private void ScheduleSaveActiveProfile()
+    {
+        if (_saveProfileDebounce == null)
+        {
+            _saveProfileDebounce = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(300)
+            };
+            _saveProfileDebounce.Tick += (_, _) =>
+            {
+                _saveProfileDebounce.Stop();
+                SaveActiveProfile();
+            };
+        }
+        _saveProfileDebounce.Stop();
+        _saveProfileDebounce.Start();
+    }
+
+    private void FlushPendingProfileSave()
+    {
+        if (_saveProfileDebounce != null && _saveProfileDebounce.IsEnabled)
+        {
+            _saveProfileDebounce.Stop();
+            SaveActiveProfile();
+        }
+    }
+
     private void SaveActiveProfile()
     {
         if (_profiles == null) return;
@@ -3158,6 +3212,7 @@ public partial class MainWindow : Window
         }
 
         CancelPendingDisplayApply();
+        FlushPendingProfileSave();
         _exitCallback();
     }
 }

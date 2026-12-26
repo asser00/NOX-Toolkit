@@ -55,6 +55,14 @@ public sealed class ThermalGuardService
 
         if (_isThrottled)
         {
+            if (!config.AutoThrottleCpu)
+            {
+                _isThrottled = false;
+                _cooledSinceUtc = null;
+                _overheatedSinceUtc = null;
+                return ThermalGuardAction.RestoreCpu;
+            }
+
             if (maxTemp <= config.ThresholdCelsius - CooldownHysteresisC)
             {
                 _cooledSinceUtc ??= nowUtc;

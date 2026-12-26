@@ -1793,6 +1793,33 @@ public class Phase2LiveFeatureTests
         Assert.DoesNotContain(running, p => p.Name.Equals("dwm", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public void ThermalGuard_RestoresCpuImmediatelyWhenAutoThrottleToggledOff()
+    {
+        var guard = new ThermalGuardService();
+        var cfg = new ThermalGuardConfig { Enabled = true, ThresholdCelsius = 85, DurationSeconds = 3, AutoThrottleCpu = true };
+        var t0 = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+
+        Assert.Equal(ThermalGuardAction.None, guard.Evaluate(90, 0, cfg, t0));
+        Assert.Equal(ThermalGuardAction.ThrottleCpu, guard.Evaluate(90, 0, cfg, t0.AddSeconds(4)));
+        Assert.True(guard.IsThrottled);
+
+        // Switching to Alert Only (AutoThrottleCpu = false) while throttled MUST restore CPU immediately
+        cfg.AutoThrottleCpu = false;
+        Assert.Equal(ThermalGuardAction.RestoreCpu, guard.Evaluate(88, 0, cfg, t0.AddSeconds(5)));
+        Assert.False(guard.IsThrottled);
+    }
+
+    [Fact]
+    public void NetworkPingService_PauseResetsThroughputMetricsCleanly()
+    {
+        using var ping = new NetworkPingService("127.0.0.1");
+        ping.Paused = true;
+        var m = ping.GetLatest();
+        Assert.Equal(0.0, m.DownloadMbPerSec);
+        Assert.Equal(0.0, m.UploadMbPerSec);
+    }
+
     private sealed class MockFanTuningProvider : IGpuTuningProvider
     {
         public int ManualSetCalls { get; private set; }

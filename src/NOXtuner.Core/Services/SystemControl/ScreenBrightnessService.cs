@@ -183,12 +183,25 @@ public static class ScreenBrightnessService
         return list;
     }
 
-    private static void InvalidateCache()
+    private static void UpdateCachedBrightness(string targetDisplayId, int brightnessPercent)
     {
         lock (CacheLock)
         {
-            _cachedDisplays = null;
-            _cacheExpiresUtc = DateTime.MinValue;
+            if (_cachedDisplays == null || _cachedDisplays.Count == 0) return;
+            bool targetAll = string.IsNullOrWhiteSpace(targetDisplayId) || targetDisplayId.Equals(AllDisplaysId, StringComparison.OrdinalIgnoreCase);
+            var updated = new List<DetectedDisplay>(_cachedDisplays.Count);
+            foreach (var d in _cachedDisplays)
+            {
+                if (targetAll || d.DeviceName.Equals(targetDisplayId, StringComparison.OrdinalIgnoreCase))
+                {
+                    updated.Add(d with { CurrentBrightnessPercent = brightnessPercent });
+                }
+                else
+                {
+                    updated.Add(d);
+                }
+            }
+            _cachedDisplays = updated;
         }
     }
 
@@ -403,7 +416,7 @@ public static class ScreenBrightnessService
 
         if (updated > 0)
         {
-            InvalidateCache();
+            UpdateCachedBrightness(targetDisplayId, clamped);
         }
 
         return updated;
@@ -468,7 +481,10 @@ public static class ScreenBrightnessService
             }
         }
 
-        InvalidateCache();
+        if (brightUpdated > 0)
+        {
+            UpdateCachedBrightness(targetDisplayId, bPct);
+        }
         return (brightUpdated, colorUpdated);
     }
 

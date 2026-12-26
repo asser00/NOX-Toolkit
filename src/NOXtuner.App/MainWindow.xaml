@@ -46,7 +46,7 @@
         </Border>
 
         <!-- Main Tabs -->
-        <TabControl x:Name="MainTabs" Grid.Row="1" Background="Transparent" BorderThickness="0" Padding="16,10,16,12">
+        <TabControl x:Name="MainTabs" Grid.Row="1" Background="Transparent" BorderThickness="0" Padding="16,10,16,12" SelectionChanged="OnMainTabSelectionChanged">
             <!-- TAB 1: DASHBOARD -->
             <TabItem Header="Dashboard">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">

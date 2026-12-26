@@ -153,8 +153,10 @@ public sealed class GameBoosterService : IDisposable
     private int _candidatePid;
     private DateTime _candidateSinceUtc;
     private DateTime? _unfocusedSinceUtc;
+    private int _dismissedPid;
+    private long _dismissedStartFileTime;
     private int _cachedPathPid;
-    private DateTime? _cachedPathStartUtc;
+    private long _cachedPathStartFileTime;
     private string? _cachedPathValue;
     private bool _disposed;
     private GameBoostStatus _status = GameBoostStatus.Idle(enabled: true);
@@ -402,6 +404,15 @@ public sealed class GameBoosterService : IDisposable
                 return _status;
             }
 
+            // Respect user's explicit "Restore Normal" for the currently running game instance
+            if (_dismissedPid == foregroundPid &&
+                TryGetProcessStartFileTime(foregroundPid, out long fgStartFt) &&
+                fgStartFt == _dismissedStartFileTime)
+            {
+                _candidatePid = 0;
+                return _status;
+            }
+
             string? path = GetCachedProcessPath(foregroundPid);
             bool fullscreen = IsForegroundWindowFullscreen(foregroundPid);
             if (!ShouldDetectAsGame(foregroundProcessName, path, fullscreen, activeFps, config))
@@ -452,6 +463,9 @@ public sealed class GameBoosterService : IDisposable
                 RestoreAllInternal("Switching boost target...", enabled: config.Enabled, tgActive);
             }
 
+            // User explicitly asked to boost this process — clear any previous dismissal
+            _dismissedPid = 0;
+            _dismissedStartFileTime = 0;
             EngageBoostInternal(pid, processName, config, isManual: true, tgActive);
             return _status;
         }
@@ -463,6 +477,12 @@ public sealed class GameBoosterService : IDisposable
         lock (_lock)
         {
             if (_disposed) return _status;
+            if (_activeGamePid != 0 && TryGetProcessStartFileTime(_activeGamePid, out long startFt))
+            {
+                // Suppress auto-reboosting this same game instance until it exits or user boosts manually
+                _dismissedPid = _activeGamePid;
+                _dismissedStartFileTime = startFt;
+            }
             RestoreAllInternal("System restored to normal.", enabled, tgActive);
             return _status;
         }
@@ -794,23 +814,35 @@ public sealed class GameBoosterService : IDisposable
 
     private string? GetCachedProcessPath(int pid)
     {
-        DateTime? startUtc = null;
-        try
-        {
-            using var p = Process.GetProcessById(pid);
-            startUtc = TryGetStartTimeUtc(p);
-        }
-        catch { }
-
-        if (_cachedPathPid == pid && _cachedPathStartUtc == startUtc)
+        TryGetProcessStartFileTime(pid, out long startFt);
+        if (_cachedPathPid == pid && _cachedPathStartFileTime == startFt && startFt != 0)
         {
             return _cachedPathValue;
         }
 
         _cachedPathPid = pid;
-        _cachedPathStartUtc = startUtc;
+        _cachedPathStartFileTime = startFt;
         _cachedPathValue = QueryProcessImagePath(pid);
         return _cachedPathValue;
+    }
+
+    private static bool TryGetProcessStartFileTime(int pid, out long creationFileTime)
+    {
+        creationFileTime = 0;
+        IntPtr handle = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (handle == IntPtr.Zero) return false;
+        try
+        {
+            return GetProcessTimes(handle, out creationFileTime, out _, out _, out _);
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            _ = CloseHandle(handle);
+        }
     }
 
     private static string? QueryProcessImagePath(int pid)
@@ -967,6 +999,10 @@ public sealed class GameBoosterService : IDisposable
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessTimes(IntPtr hProcess, out long lpCreationTime, out long lpExitTime, out long lpKernelTime, out long lpUserTime);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

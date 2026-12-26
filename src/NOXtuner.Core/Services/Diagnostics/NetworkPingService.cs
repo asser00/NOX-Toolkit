@@ -25,7 +25,18 @@ public sealed class NetworkPingService : IDisposable
     public bool Paused
     {
         get => _paused;
-        set => _paused = value;
+        set
+        {
+            if (value && !_paused)
+            {
+                _prevRxBytes = -1;
+                _prevTxBytes = -1;
+                _prevSampleUtc = DateTime.MinValue;
+                Volatile.Write(ref _downloadMbPerSec, 0.0);
+                Volatile.Write(ref _uploadMbPerSec, 0.0);
+            }
+            _paused = value;
+        }
     }
 
     public NetworkPingService(string host = "1.1.1.1")

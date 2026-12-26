@@ -47,11 +47,11 @@ public static class DebloatAndStartupService
         try
         {
             using var scope = new ManagementClass(@"\\localhost\root\default:SystemRestore");
-            var args = scope.GetMethodParameters("CreateRestorePoint");
+            using var args = scope.GetMethodParameters("CreateRestorePoint");
             args["Description"] = description;
             args["RestorePointType"] = 12u; // MODIFY_SETTINGS
             args["EventType"] = 100u;        // BEGIN_SYSTEM_CHANGE
-            var result = scope.InvokeMethod("CreateRestorePoint", args, null);
+            using var result = scope.InvokeMethod("CreateRestorePoint", args, null);
             uint code = Convert.ToUInt32(result?["ReturnValue"] ?? 1u);
             return code == 0
                 ? (true, $"System Restore Point created: '{description}'.")
@@ -312,9 +312,10 @@ public static class DebloatAndStartupService
     private static async Task<PowerShellResult> RunPowerShellAsync(string command)
     {
         string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(command));
+        string psExe = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
         var psi = new ProcessStartInfo
         {
-            FileName = "powershell.exe",
+            FileName = File.Exists(psExe) ? psExe : "powershell.exe",
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
