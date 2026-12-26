@@ -5071,12 +5071,18 @@ public partial class MainWindow : Window
 
     private async void OnToolboxDiskScanClick(object sender, RoutedEventArgs e)
     {
+        string path = TxtDiskScanPath.Text.Trim();
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            LblDiskScanSummary.Text = "Please enter a valid folder or drive path.";
+            return;
+        }
         try
         {
             BtnDiskScan.IsEnabled = false;
-            string path = TxtDiskScanPath.Text.Trim();
             LblDiskScanSummary.Text = $"Scanning {path}...";
             var report = await DiskSpaceAnalyzerService.ScanAsync(path, 25);
+            if (!IsLoaded) return;
             LblDiskScanSummary.Text = $"Scanned {report.TotalFiles:N0} files ({report.TotalBytes / 1_000_000_000.0:F2} GB) in {report.ElapsedSeconds:F2}s";
             ToolboxDiskListBox.Items.Clear();
             foreach (var f in report.TopFolders)
@@ -5086,11 +5092,11 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            LblDiskScanSummary.Text = $"Scan error: {ex.Message}";
+            if (IsLoaded) LblDiskScanSummary.Text = $"Scan error: {ex.Message}";
         }
         finally
         {
-            BtnDiskScan.IsEnabled = true;
+            if (IsLoaded) BtnDiskScan.IsEnabled = true;
         }
     }
 
@@ -5101,6 +5107,7 @@ public partial class MainWindow : Window
             BtnWingetScan.IsEnabled = false;
             LblWingetStatus.Text = "Querying winget upgrades...";
             var (ok, items, msg) = await WingetUpdaterService.ListUpgradesAsync();
+            if (!IsLoaded) return;
             _wingetCache.Clear();
             _wingetCache.AddRange(items);
             ToolboxWingetListBox.Items.Clear();
@@ -5111,9 +5118,17 @@ public partial class MainWindow : Window
             LblWingetStatus.Text = msg;
             LblWingetStatus.Foreground = (System.Windows.Media.Brush)FindResource(ok ? "GoodBrush" : "WarnBrush");
         }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+            {
+                LblWingetStatus.Text = $"Winget scan error: {ex.Message}";
+                LblWingetStatus.Foreground = (System.Windows.Media.Brush)FindResource("DangerBrush");
+            }
+        }
         finally
         {
-            BtnWingetScan.IsEnabled = true;
+            if (IsLoaded) BtnWingetScan.IsEnabled = true;
         }
     }
 
@@ -5127,12 +5142,21 @@ public partial class MainWindow : Window
             BtnWingetUpgrade.IsEnabled = false;
             LblWingetStatus.Text = $"Upgrading {item.Id}...";
             var (ok, output) = await WingetUpdaterService.UpgradePackageAsync(item.Id);
+            if (!IsLoaded) return;
             LblWingetStatus.Text = output;
             LblWingetStatus.Foreground = (System.Windows.Media.Brush)FindResource(ok ? "GoodBrush" : "DangerBrush");
         }
+        catch (Exception ex)
+        {
+            if (IsLoaded)
+            {
+                LblWingetStatus.Text = $"Winget upgrade error: {ex.Message}";
+                LblWingetStatus.Foreground = (System.Windows.Media.Brush)FindResource("DangerBrush");
+            }
+        }
         finally
         {
-            BtnWingetUpgrade.IsEnabled = true;
+            if (IsLoaded) BtnWingetUpgrade.IsEnabled = true;
         }
     }
 
@@ -5181,6 +5205,7 @@ public partial class MainWindow : Window
         var (ok, msg) = ServiceAndTaskManagerService.StopServiceSafe(svc.ServiceName);
         LblBootSummary.Text = msg;
         LblBootSummary.Foreground = (System.Windows.Media.Brush)FindResource(ok ? "GoodBrush" : "WarnBrush");
+        if (ok) OnToolboxScanServicesClick(sender, e);
     }
 
     private async void OnToolboxPinWindowClick(object sender, RoutedEventArgs e)

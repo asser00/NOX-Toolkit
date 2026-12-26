@@ -180,6 +180,7 @@ pub fn run_native_osd_window(
         }
 
         KillTimer(hwnd, 1);
+        windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
     }
 }
 

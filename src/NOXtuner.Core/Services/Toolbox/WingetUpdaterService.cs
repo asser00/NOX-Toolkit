@@ -17,6 +17,7 @@ public sealed record WingetUpgradeItem(
 public static class WingetUpdaterService
 {
     private static readonly Regex MultiSpaceSplit = new(@"\s{2,}", RegexOptions.Compiled);
+    private static readonly Regex AnsiEscapeRegex = new(@"\x1B\[[0-9;?]*[A-Za-z]", RegexOptions.Compiled);
 
     public static async Task<(bool Ok, IReadOnlyList<WingetUpgradeItem> Items, string Message)> ListUpgradesAsync(
         ISet<string>? skipIds = null,
@@ -35,10 +36,13 @@ public static class WingetUpdaterService
         var results = new List<WingetUpgradeItem>();
         if (string.IsNullOrWhiteSpace(stdout)) return results;
 
+        string cleaned = AnsiEscapeRegex.Replace(stdout, string.Empty);
         bool afterDivider = false;
-        foreach (string raw in stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        foreach (string rawLine in cleaned.Split('\n'))
         {
-            string line = raw.Trim();
+            // Winget uses '\r' to overwrite progress spinners on the same line; take the last segment after '\r'
+            string lastSegment = rawLine.Contains('\r') ? rawLine.Split('\r')[^1] : rawLine;
+            string line = lastSegment.Trim();
             if (line.Length < 10) continue;
 
             if (!afterDivider)

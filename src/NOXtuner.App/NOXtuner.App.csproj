@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>4.0.1</Version>
-    <InformationalVersion>4.0.1 — Deep Debug Hardening Sweep (NOXAgent + NOX Toolbox)</InformationalVersion>
+    <Version>4.0.2</Version>
+    <InformationalVersion>4.0.2 — Deep Debug Session 2 (Midnight Rollover, Winget ANSI Parser &amp; Async UI Guards)</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

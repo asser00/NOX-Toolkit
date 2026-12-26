@@ -1,6 +1,6 @@
 [package]
 name = "nox_agent"
-version = "4.0.1"
+version = "4.0.2"
 edition = "2021"
 description = "NOX Toolkit Stage 2 Ultra-Light Native Rust 24/7 Background Engine (~4-8 MB RAM)"
 license = "GPL-3.0-or-later"

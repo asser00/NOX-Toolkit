@@ -41,6 +41,9 @@ impl NetworkTracker {
         let elapsed = now.duration_since(self.last_sample_at).as_secs_f64();
         self.last_sample_at = now;
 
+        let (today_key, month_key) = current_local_date_keys();
+        self.ensure_date_rollover(&today_key, &month_key);
+
         let (total_in, total_out) = read_hardware_nic_octets();
         let mut sample = NetworkSample::default();
 
@@ -82,9 +85,45 @@ impl NetworkTracker {
         sample
     }
 
+    pub fn ensure_date_rollover(&mut self, today_key: &str, month_key: &str) {
+        if !today_key.is_empty() && self.stats.today_date_key != today_key {
+            if !self.stats.today_date_key.is_empty() {
+                self.stats.today_download_bytes = 0;
+                self.stats.today_upload_bytes = 0;
+            }
+            self.stats.today_date_key = today_key.to_string();
+        }
+        if !month_key.is_empty() && self.stats.month_key != month_key {
+            if !self.stats.month_key.is_empty() {
+                self.stats.month_download_bytes = 0;
+                self.stats.month_upload_bytes = 0;
+            }
+            self.stats.month_key = month_key.to_string();
+        }
+    }
+
     pub fn save(&self) {
         let _ = write_atomic_json(&self.stats_path, &self.stats);
     }
+}
+
+#[cfg(windows)]
+fn current_local_date_keys() -> (String, String) {
+    use std::mem::zeroed;
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    unsafe {
+        let mut st: SYSTEMTIME = zeroed();
+        GetLocalTime(&mut st);
+        let today = format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay);
+        let month = format!("{:04}-{:02}", st.wYear, st.wMonth);
+        (today, month)
+    }
+}
+
+#[cfg(not(windows))]
+fn current_local_date_keys() -> (String, String) {
+    (String::new(), String::new())
 }
 
 #[cfg(windows)]
@@ -149,5 +188,26 @@ mod tests {
         let (rx, tx) = read_hardware_nic_octets();
         // On any active Windows machine, values are non-negative u64s
         assert!(rx == rx && tx == tx);
+    }
+
+    #[test]
+    fn midnight_and_month_rollover_resets_only_rolled_counters() {
+        let mut tracker = NetworkTracker::new(std::env::temp_dir().join("nox_rollover_test"));
+        tracker.stats.today_date_key = "2026-12-25".to_string();
+        tracker.stats.month_key = "2026-12".to_string();
+        tracker.stats.today_download_bytes = 50_000;
+        tracker.stats.month_download_bytes = 500_000;
+        tracker.stats.all_time_download_bytes = 9_000_000;
+
+        // Midnight rollover (same month)
+        tracker.ensure_date_rollover("2026-12-26", "2026-12");
+        assert_eq!(tracker.stats.today_download_bytes, 0);
+        assert_eq!(tracker.stats.month_download_bytes, 500_000);
+        assert_eq!(tracker.stats.all_time_download_bytes, 9_000_000);
+
+        // New month rollover
+        tracker.ensure_date_rollover("2027-01-01", "2027-01");
+        assert_eq!(tracker.stats.month_download_bytes, 0);
+        assert_eq!(tracker.stats.all_time_download_bytes, 9_000_000);
     }
 }

@@ -87,13 +87,11 @@ public sealed class Stage3To7Tests
     [Fact]
     public void WingetUpdater_ParsesUpgradeTableAndHonorsSkipList()
     {
-        string sample = """
-            Name                 Id                     Version   Available Source
-            ----------------------------------------------------------------------
-            7-Zip                7zip.7zip              23.01     24.08     winget
-            Git                  Git.Git                2.44.0    2.47.1    winget
-            2 upgrades available.
-            """;
+        string sample = "\u001b[32m-\r\\\r|\rName                 Id                     Version   Available Source\n" +
+            "\u001b[0m----------------------------------------------------------------------\n" +
+            "7-Zip                7zip.7zip              23.01     24.08     winget\n" +
+            "Git                  Git.Git                2.44.0    2.47.1    winget\n" +
+            "2 upgrades available.\n";
         var skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Git.Git" };
         var parsed = WingetUpdaterService.ParseUpgradeOutput(sample, skip);
         Assert.Single(parsed);
