@@ -122,4 +122,25 @@ public sealed class Stage3To7Tests
         Assert.False(string.IsNullOrWhiteSpace(summary.HealthLabel));
         Assert.True(summary.EnabledStartupCount >= 0);
     }
+
+    [Fact]
+    public void DailyUtilities_ColorFormattingAndClipboardRingBufferWork()
+    {
+        var orange = new PickedColorInfo(0xFF, 0x6B, 0x2B, 100, 200);
+        Assert.Equal("#FF6B2B", orange.Hex);
+        Assert.Equal("rgb(255, 107, 43)", orange.Rgb);
+        Assert.StartsWith("hsl(", orange.Hsl);
+
+        var buf = new ClipboardHistoryBuffer(capacity: 5);
+        buf.Add("first");
+        buf.Add("second");
+        buf.Add("first"); // deduplicates & moves to top
+        Assert.Equal(2, buf.Items.Count);
+        Assert.Equal("first", buf.Items[0].Text);
+
+        Assert.True(buf.TogglePin(0));
+        buf.ClearUnpinned();
+        Assert.Single(buf.Items);
+        Assert.Equal("first", buf.Items[0].Text);
+    }
 }

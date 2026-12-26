@@ -13,6 +13,7 @@ using NOXtuner.Core.Services.FrameTiming;
 using NOXtuner.Core.Services.PcCare;
 using NOXtuner.Core.Services.Profiles;
 using NOXtuner.Core.Services.SystemControl;
+using NOXtuner.Core.Services.Toolbox;
 using NOXtuner.Core.Services.Tuning;
 using NOXtuner.Core.Services.Updates;
 using WpfColor = System.Windows.Media.Color;
@@ -86,6 +87,9 @@ public partial class MainWindow : Window
     private DateTime _lastPerAppNetUiRefreshUtc = DateTime.MinValue;
     private DateTime _lastSidebarRamCheckUtc = DateTime.MinValue;
     private readonly List<DetectedDisplay> _detectedDisplays = [];
+    private readonly List<WingetUpgradeItem> _wingetCache = [];
+    private readonly List<ManagedServiceInfo> _toolboxServicesCache = [];
+    private readonly ClipboardHistoryBuffer _clipboardHistory = new(30);
 
     private sealed record NetworkAppGridItem(
         string StatusBadge,
@@ -4891,6 +4895,7 @@ public partial class MainWindow : Window
             ["Display & Power"] = "Multi-Screen Display Studio (WMI + DDC/CI brightness, OLED/IPS modes, Day/Night schedule), Windows Power Plans, Hardware Health & Thermal Guard.",
             ["PC Care"] = "RAM Care & SwapGuard (pagefile.sys), Per-Process RAM Caps, Dry-Run PC Cleaner, Safe Reversible Tweaks, Startup Apps & Bloatware removal.",
             ["Profiles"] = "Save, activate, and auto-switch named OSD/Tuning/Display profiles per game or app, and export/import full .json config bundles.",
+            ["NOX Toolbox"] = "Modular on-demand PC Toolbox: Fast Disk Space Analyzer, 1-Click Winget Updater, Boot & Services Manager, and PowerToys-style Daily Utilities (0 MB when closed).",
 
             // Dashboard & Benchmarks
             ["Game Booster →"] = "Jump to the Game Booster tab to customize automatic game detection, presets, and Level-2 Gaming Focus.",
@@ -5061,6 +5066,166 @@ public partial class MainWindow : Window
         finally
         {
             BtnCheckUpdates.IsEnabled = true;
+        }
+    }
+
+    private async void OnToolboxDiskScanClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            BtnDiskScan.IsEnabled = false;
+            string path = TxtDiskScanPath.Text.Trim();
+            LblDiskScanSummary.Text = $"Scanning {path}...";
+            var report = await DiskSpaceAnalyzerService.ScanAsync(path, 25);
+            LblDiskScanSummary.Text = $"Scanned {report.TotalFiles:N0} files ({report.TotalBytes / 1_000_000_000.0:F2} GB) in {report.ElapsedSeconds:F2}s";
+            ToolboxDiskListBox.Items.Clear();
+            foreach (var f in report.TopFolders)
+            {
+                ToolboxDiskListBox.Items.Add($"{f.Bytes / 1_000_000.0,8:F1} MB | {f.FileCount,6} files | {f.Path}");
+            }
+        }
+        catch (Exception ex)
+        {
+            LblDiskScanSummary.Text = $"Scan error: {ex.Message}";
+        }
+        finally
+        {
+            BtnDiskScan.IsEnabled = true;
+        }
+    }
+
+    private async void OnToolboxWingetScanClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            BtnWingetScan.IsEnabled = false;
+            LblWingetStatus.Text = "Querying winget upgrades...";
+            var (ok, items, msg) = await WingetUpdaterService.ListUpgradesAsync();
+            _wingetCache.Clear();
+            _wingetCache.AddRange(items);
+            ToolboxWingetListBox.Items.Clear();
+            foreach (var it in _wingetCache)
+            {
+                ToolboxWingetListBox.Items.Add($"{it.Name} ({it.Id})  {it.CurrentVersion} -> {it.AvailableVersion}");
+            }
+            LblWingetStatus.Text = msg;
+            LblWingetStatus.Foreground = (System.Windows.Media.Brush)FindResource(ok ? "GoodBrush" : "WarnBrush");
+        }
+        finally
+        {
+            BtnWingetScan.IsEnabled = true;
+        }
+    }
+
+    private async void OnToolboxWingetUpgradeClick(object sender, RoutedEventArgs e)
+    {
+        int idx = ToolboxWingetListBox.SelectedIndex;
+        if (idx < 0 || idx >= _wingetCache.Count) return;
+        var item = _wingetCache[idx];
+        try
+        {
+            BtnWingetUpgrade.IsEnabled = false;
+            LblWingetStatus.Text = $"Upgrading {item.Id}...";
+            var (ok, output) = await WingetUpdaterService.UpgradePackageAsync(item.Id);
+            LblWingetStatus.Text = output;
+            LblWingetStatus.Foreground = (System.Windows.Media.Brush)FindResource(ok ? "GoodBrush" : "DangerBrush");
+        }
+        finally
+        {
+            BtnWingetUpgrade.IsEnabled = true;
+        }
+    }
+
+    private async void OnToolboxAnalyzeBootClick(object sender, RoutedEventArgs e)
+    {
+        LblBootSummary.Text = "Reading Windows boot diagnostics...";
+        var summary = await Task.Run(BootTimeAnalyzerService.Analyze);
+        string dur = summary.TotalBootDurationMs > 0 ? $"{summary.TotalBootDurationMs / 1000.0:F1}s" : "N/A";
+        LblBootSummary.Text = $"Boot: {dur} ({summary.HealthLabel}) | Enabled Startups: {summary.EnabledStartupCount}";
+    }
+
+    private async void OnToolboxScanServicesClick(object sender, RoutedEventArgs e)
+    {
+        var list = await Task.Run(() => ServiceAndTaskManagerService.ListServices(onlyRunningOrCandidates: true));
+        _toolboxServicesCache.Clear();
+        _toolboxServicesCache.AddRange(list);
+        ToolboxServicesListBox.Items.Clear();
+        foreach (var s in _toolboxServicesCache)
+        {
+            string tag = s.IsProtected ? "[CORE]" : (s.IsTelemetryCandidate ? "[OPT ]" : "[SVC ]");
+            ToolboxServicesListBox.Items.Add($"{tag} {s.Status,-8} | {s.ServiceName,-24} | {s.DisplayName}");
+        }
+    }
+
+    private void OnToolboxStopServiceClick(object sender, RoutedEventArgs e)
+    {
+        int idx = ToolboxServicesListBox.SelectedIndex;
+        if (idx < 0 || idx >= _toolboxServicesCache.Count) return;
+        var svc = _toolboxServicesCache[idx];
+        var (ok, msg) = ServiceAndTaskManagerService.StopServiceSafe(svc.ServiceName);
+        LblBootSummary.Text = msg;
+        LblBootSummary.Foreground = (System.Windows.Media.Brush)FindResource(ok ? "GoodBrush" : "WarnBrush");
+    }
+
+    private async void OnToolboxPinWindowClick(object sender, RoutedEventArgs e)
+    {
+        LblPickedColor.Text = "Click the target window within 2 seconds...";
+        await Task.Delay(2000);
+        var (ok, topmost) = DailyUtilitiesService.ToggleForegroundAlwaysOnTop();
+        LblPickedColor.Text = ok
+            ? (topmost ? "Pinned target window Always-on-Top." : "Unpinned target window.")
+            : "Could not toggle Always-on-Top on target window.";
+    }
+
+    private async void OnToolboxPickColorClick(object sender, RoutedEventArgs e)
+    {
+        LblPickedColor.Text = "Hover over any pixel within 2 seconds...";
+        await Task.Delay(2000);
+        var c = DailyUtilitiesService.SampleColorAtCursor();
+        if (c == null)
+        {
+            LblPickedColor.Text = "Could not sample screen pixel.";
+            return;
+        }
+        ColorSwatchBorder.Background = new SolidColorBrush(WpfColor.FromRgb(c.R, c.G, c.B));
+        LblPickedColor.Text = $"{c.Hex}  |  {c.Rgb}  |  {c.Hsl}  (copied HEX)";
+        try { System.Windows.Clipboard.SetText(c.Hex); } catch { }
+    }
+
+    private void OnToolboxCaptureClipboardClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (System.Windows.Clipboard.ContainsText())
+            {
+                _clipboardHistory.Add(System.Windows.Clipboard.GetText());
+                RefreshToolboxClipboardList();
+            }
+        }
+        catch { }
+    }
+
+    private void OnToolboxClearClipboardClick(object sender, RoutedEventArgs e)
+    {
+        _clipboardHistory.ClearUnpinned();
+        RefreshToolboxClipboardList();
+    }
+
+    private void OnToolboxClipboardDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        int idx = ToolboxClipboardListBox.SelectedIndex;
+        if (idx < 0 || idx >= _clipboardHistory.Items.Count) return;
+        try { System.Windows.Clipboard.SetText(_clipboardHistory.Items[idx].Text); } catch { }
+    }
+
+    private void RefreshToolboxClipboardList()
+    {
+        ToolboxClipboardListBox.Items.Clear();
+        foreach (var item in _clipboardHistory.Items)
+        {
+            string preview = item.Text.Replace("\r", " ").Replace("\n", " ");
+            if (preview.Length > 90) preview = preview[..90] + "...";
+            ToolboxClipboardListBox.Items.Add($"{(item.IsPinned ? "[PIN] " : "")}{preview}");
         }
     }
 

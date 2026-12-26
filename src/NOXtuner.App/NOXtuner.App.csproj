@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>3.3.0</Version>
-    <InformationalVersion>3.3.0 — NOX Toolbox System &amp; Storage Power Modules</InformationalVersion>
+    <Version>3.4.0</Version>
+    <InformationalVersion>3.4.0 — Modular NOX Toolbox UI &amp; PowerToys-Style Daily Utilities</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
