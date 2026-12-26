@@ -1,0 +1,153 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="NOXtuner.Desktop.MainWindow"
+        Title="NOX Toolkit — Cross-Platform Suite (Windows · macOS · Linux)"
+        Width="1040"
+        Height="720"
+        MinWidth="840"
+        MinHeight="580"
+        Background="#0D1016"
+        Foreground="#E8EEF6">
+    <Grid RowDefinitions="Auto,*,Auto">
+        <!-- Header -->
+        <Border Grid.Row="0" Background="#141821" BorderBrush="#242B38" BorderThickness="0,0,0,1" Padding="18,12">
+            <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                    <Border Background="#FF6B2B" CornerRadius="5" Padding="8,2">
+                        <TextBlock Text="NOX" FontWeight="Black" FontSize="13" Foreground="White"/>
+                    </Border>
+                    <TextBlock Text="NOX Toolkit" FontSize="18" FontWeight="Bold" VerticalAlignment="Center"/>
+                    <Border Background="#1F242E" BorderBrush="#2A3242" BorderThickness="1" CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
+                        <TextBlock Text="v2.7.0 Cross-Platform" FontFamily="Consolas,Menlo,monospace" FontSize="11" Foreground="#FF6B2B"/>
+                    </Border>
+                    <TextBlock x:Name="OsBadgeText" Text="Detecting OS..." Foreground="#8A94A6" FontSize="12" VerticalAlignment="Center"/>
+                </StackPanel>
+                <Button Grid.Column="1" Content="Refresh Now" Click="OnRefreshClick" Padding="10,5"/>
+            </Grid>
+        </Border>
+
+        <!-- Main Tabs -->
+        <TabControl Grid.Row="1" Margin="14,10">
+            <!-- Dashboard Tab -->
+            <TabItem Header="Dashboard">
+                <ScrollViewer Padding="4,10">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnDefinitions="*,*,*">
+                            <Border Grid.Column="0" Background="#141821" BorderBrush="#242B38" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,5,0">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="CPU TELEMETRY" FontSize="10.5" FontWeight="Bold" Foreground="#8A94A6"/>
+                                    <TextBlock x:Name="CpuUsageText" Text="0.0%" FontSize="26" FontWeight="Bold" FontFamily="Consolas,Menlo,monospace" Foreground="#FF6B2B"/>
+                                    <TextBlock x:Name="CpuDetailText" Text="Temp: -- °C" FontFamily="Consolas,Menlo,monospace" FontSize="12"/>
+                                    <TextBlock x:Name="CpuNameText" Text="CPU" FontSize="11" Foreground="#8A94A6" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Column="1" Background="#141821" BorderBrush="#242B38" BorderThickness="1" CornerRadius="8" Padding="14" Margin="5,0,5,0">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="MEMORY &amp; SWAP" FontSize="10.5" FontWeight="Bold" Foreground="#8A94A6"/>
+                                    <TextBlock x:Name="RamUsageText" Text="-- / -- GB" FontSize="22" FontWeight="Bold" FontFamily="Consolas,Menlo,monospace" Foreground="#34D399"/>
+                                    <TextBlock x:Name="SwapDetailText" Text="Swap: -- / -- GB" FontFamily="Consolas,Menlo,monospace" FontSize="12"/>
+                                    <TextBlock x:Name="TcpConnText" Text="Active TCP: 0" FontSize="11" Foreground="#8A94A6"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Column="2" Background="#141821" BorderBrush="#242B38" BorderThickness="1" CornerRadius="8" Padding="14" Margin="5,0,0,0">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="GPU TELEMETRY" FontSize="10.5" FontWeight="Bold" Foreground="#8A94A6"/>
+                                    <TextBlock x:Name="GpuTempText" Text="-- °C" FontSize="26" FontWeight="Bold" FontFamily="Consolas,Menlo,monospace" Foreground="#38BDF8"/>
+                                    <TextBlock x:Name="GpuDetailText" Text="Usage: --%  |  VRAM: --" FontFamily="Consolas,Menlo,monospace" FontSize="12"/>
+                                    <TextBlock x:Name="GpuNameText" Text="GPU" FontSize="11" Foreground="#8A94A6" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <Border Background="#141821" BorderBrush="#242B38" BorderThickness="1" CornerRadius="8" Padding="14">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="LIVE NETWORK SUMMARY (DECIMAL SI: 1 MB = 1,000 KB)" FontSize="11" FontWeight="Bold" Foreground="#8A94A6"/>
+                                <TextBlock x:Name="DashNetSummaryText" Text="↓ 0.0 KB/s   ↑ 0.0 KB/s   |   Today: 0 B   |   All-Time: 0 B" FontFamily="Consolas,Menlo,monospace" FontSize="14" Foreground="#34D399"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- Network & Period History Tab -->
+            <TabItem Header="Network &amp; History">
+                <ScrollViewer Padding="4,10">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnDefinitions="*,*,*,*">
+                            <Border Grid.Column="0" Background="#141821" BorderBrush="#242B38" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,4,0">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="DOWNLOAD" FontSize="10" FontWeight="Bold" Foreground="#8A94A6"/>
+                                    <TextBlock x:Name="NetDownText" Text="0.0 KB/s" FontSize="18" FontWeight="Bold" FontFamily="Consolas,Menlo,monospace" Foreground="#34D399"/>
+                                    <TextBlock x:Name="NetPeakDownText" Text="Peak: 0.0 KB/s" FontSize="11" Foreground="#8A94A6"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="1" Background="#141821" BorderBrush="#242B38" BorderThickness="1" CornerRadius="8" Padding="12" Margin="4,0,4,0">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="UPLOAD" FontSize="10" FontWeight="Bold" Foreground="#8A94A6"/>
+                                    <TextBlock x:Name="NetUpText" Text="0.0 KB/s" FontSize="18" FontWeight="Bold" FontFamily="Consolas,Menlo,monospace" Foreground="#38BDF8"/>
+                                    <TextBlock x:Name="NetPeakUpText" Text="Peak: 0.0 KB/s" FontSize="11" Foreground="#8A94A6"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="2" Background="#141821" BorderBrush="#242B38" BorderThickness="1" CornerRadius="8" Padding="12" Margin="4,0,4,0">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="TODAY / SESSION" FontSize="10" FontWeight="Bold" Foreground="#8A94A6"/>
+                                    <TextBlock x:Name="NetTodayText" Text="0 B" FontSize="18" FontWeight="Bold" FontFamily="Consolas,Menlo,monospace" Foreground="#FF6B2B"/>
+                                    <TextBlock x:Name="NetSessionText" Text="Session: 0 B" FontSize="11" Foreground="#8A94A6"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="3" Background="#141821" BorderBrush="#242B38" BorderThickness="1" CornerRadius="8" Padding="12" Margin="4,0,0,0">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="MONTH / ALL-TIME" FontSize="10" FontWeight="Bold" Foreground="#8A94A6"/>
+                                    <TextBlock x:Name="NetMonthText" Text="0 B" FontSize="18" FontWeight="Bold" FontFamily="Consolas,Menlo,monospace"/>
+                                    <TextBlock x:Name="NetAllTimeText" Text="All-Time: 0 B" FontSize="11" Foreground="#8A94A6"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <Border Background="#141821" BorderBrush="#242B38" BorderThickness="1" CornerRadius="8" Padding="14">
+                            <StackPanel Spacing="8">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Text="USAGE &amp; CONNECTIONS HISTORY (PERSISTED ACROSS RESTARTS)" FontSize="11" FontWeight="Bold" Foreground="#FF6B2B" VerticalAlignment="Center"/>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                        <Button Content="Per Hour" Tag="Hourly" Click="OnPeriodModeClick" Padding="9,4"/>
+                                        <Button Content="Per Day" Tag="Daily" Click="OnPeriodModeClick" Padding="9,4"/>
+                                        <Button Content="Per Week" Tag="Weekly" Click="OnPeriodModeClick" Padding="9,4"/>
+                                        <Button Content="Per Month" Tag="Monthly" Click="OnPeriodModeClick" Padding="9,4"/>
+                                        <Button Content="Reset Session" Click="OnResetSessionClick" Padding="9,4"/>
+                                    </StackPanel>
+                                </Grid>
+                                <ListBox x:Name="PeriodHistoryListBox" Height="230" Background="#0F1218" FontFamily="Consolas,Menlo,monospace" FontSize="12" SelectionChanged="OnPeriodSelected"/>
+                                <TextBlock x:Name="SelectedPeriodSummaryText" Text="Select any period row above to inspect exact traffic &amp; connection counts." FontFamily="Consolas,Menlo,monospace" FontSize="11.5" Foreground="#38BDF8"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- Processes & Memory Tab -->
+            <TabItem Header="Processes &amp; RAM">
+                <Border Background="#141821" BorderBrush="#242B38" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4,10">
+                    <Grid RowDefinitions="Auto,*,Auto">
+                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+                            <TextBlock Text="TOP PROCESSES — RAM &amp; SWAP" FontSize="11" FontWeight="Bold" Foreground="#8A94A6" VerticalAlignment="Center"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                <Button x:Name="BtnSortToggle" Content="Sort: RAM" Click="OnToggleSortClick" Padding="9,4"/>
+                                <Button Content="Refresh" Click="OnRefreshProcessesClick" Padding="9,4"/>
+                                <Button Content="End Selected" Click="OnEndSelectedProcessClick" Padding="9,4" Background="#FF6B2B" Foreground="White"/>
+                            </StackPanel>
+                        </Grid>
+                        <ListBox Grid.Row="1" x:Name="ProcessListBox" Background="#0F1218" FontFamily="Consolas,Menlo,monospace" FontSize="12"/>
+                        <TextBlock Grid.Row="2" x:Name="ProcessStatusText" Text="Protected OS processes are blocked from termination on Windows, macOS &amp; Linux." FontSize="11.5" Foreground="#34D399" Margin="0,8,0,0"/>
+                    </Grid>
+                </Border>
+            </TabItem>
+        </TabControl>
+
+        <!-- Footer -->
+        <Border Grid.Row="2" Background="#141821" BorderBrush="#242B38" BorderThickness="0,1,0,0" Padding="16,7">
+            <TextBlock x:Name="FooterText" Text="NOX Toolkit Cross-Platform Edition — GPLv3 Open Source" FontSize="11" Foreground="#8A94A6"/>
+        </Border>
+    </Grid>
+</Window>

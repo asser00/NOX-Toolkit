@@ -1,0 +1,98 @@
+name: Build, Test & Release (Windows · macOS · Linux)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-flagship:
+    name: Windows Flagship (WPF x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Restore, Build & Test Flagship Windows Suite
+        run: |
+          dotnet build NOXtuner.sln -c Release
+          dotnet test NOXtuner.sln -c Release --no-build
+      - name: Publish Standalone Windows Flagship Binary
+        run: |
+          dotnet publish src/NOXtuner.App/NOXtuner.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/NOXToolkit-Windows-Flagship-win-x64
+          Compress-Archive -Path dist/NOXToolkit-Windows-Flagship-win-x64/* -DestinationPath dist/NOXToolkit-Windows-Flagship-win-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NOXToolkit-Windows-Flagship-win-x64
+          path: dist/NOXToolkit-Windows-Flagship-win-x64.zip
+
+  crossplatform-desktop:
+    name: Cross-Platform Desktop (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            os: windows-latest
+            rid: win-x64
+            archive: zip
+          - label: macOS Apple Silicon (arm64)
+            os: macos-latest
+            rid: osx-arm64
+            archive: tar.gz
+          - label: macOS Intel (x64)
+            os: macos-latest
+            rid: osx-x64
+            archive: tar.gz
+          - label: Linux x64
+            os: ubuntu-latest
+            rid: linux-x64
+            archive: tar.gz
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build & Test Cross-Platform Core
+        run: |
+          dotnet build NOXtuner.CrossPlatform.sln -c Release
+          dotnet test NOXtuner.CrossPlatform.sln -c Release --no-build
+      - name: Publish Standalone Desktop Binary (${{ matrix.rid }})
+        run: |
+          dotnet publish src/NOXtuner.Desktop/NOXtuner.Desktop.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -o dist/NOXToolkit-Desktop-${{ matrix.rid }}
+      - name: Package Artifact (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: Compress-Archive -Path dist/NOXToolkit-Desktop-${{ matrix.rid }}/* -DestinationPath dist/NOXToolkit-Desktop-${{ matrix.rid }}.zip
+      - name: Package Artifact (macOS / Linux)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: tar -czf dist/NOXToolkit-Desktop-${{ matrix.rid }}.tar.gz -C dist/NOXToolkit-Desktop-${{ matrix.rid }} .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NOXToolkit-Desktop-${{ matrix.rid }}
+          path: dist/NOXToolkit-Desktop-${{ matrix.rid }}.${{ matrix.archive }}
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ windows-flagship, crossplatform-desktop ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-artifacts/*

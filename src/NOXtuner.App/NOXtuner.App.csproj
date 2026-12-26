@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>2.6.1</Version>
-    <InformationalVersion>2.6.1 — I Wanna Know More Deep Forensic Inspector (Source URL, Signature, I/O &amp; Connections)</InformationalVersion>
+    <Version>2.7.0</Version>
+    <InformationalVersion>2.7.0 — Open-Source GPLv3, Cross-Platform Desktop Edition (Win/Mac/Linux) &amp; CI Release Pipeline</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

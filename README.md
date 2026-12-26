@@ -1,29 +1,151 @@
-# NOX Toolkit v2.0
+# NOX Toolkit
 
-A lightweight, **anti-cheat-safe**, universal Windows 10/11 **Performance, Monitoring, OSD, Display & PC Care Suite** (formerly NOXtuner). Works on **any** laptop or desktop PC with zero game DLL injection.
+[![Version](https://img.shields.io/badge/version-v2.7.0-ff6b2b.svg)](CHANGELOG.md)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-38bdf8.svg)](#cross-platform-support-windows--macos--linux)
+[![.NET](https://img.shields.io/badge/.NET-10.0-512bd4.svg)](https://dotnet.microsoft.com/)
 
-## Hotkeys
+**NOX Toolkit** is a free, open-source, **anti-cheat-safe**, all-in-one **System Performance, Hardware Monitoring, In-Game OSD, Game Booster, Network Forensic Inspector, SwapGuard & PC Care Suite**.
+
+Designed to replace **RivaTuner / RTSS, TrafficMonitor, AppNetworkCounter, SwapGuard, McRamCleaner, and McGameFocus** in one ultra-lightweight desktop application — with **zero game DLL injection**, **strict hardware safety guards**, and **native builds for Windows, macOS, and Linux**.
+
+---
+
+## Cross-Platform Support (Windows · macOS · Linux)
+
+NOX Toolkit ships in **two synchronized editions** sharing the same `.NET 10` codebase:
+
+| Edition | Project | Supported OS | Architecture & Capabilities |
+|---|---|---|---|
+| **Windows Flagship Edition** | `src/NOXtuner.App` (WPF) | **Windows 10 / 11 (x64)** | Full 10-page Pro Sidebar UI + Borderless Anti-Cheat-Safe ETW OSD + Native Windows 11/10 Taskbar Network Monitor + Level-2 Game Booster + SwapGuard + Per-Process RAM Cap + GPU Tuning/Undervolt/Fan Curve + Multi-Screen Display Studio + Forensic Inspector (`WinVerifyTrust`, Delivery Optimization `SourceURL`, `SetTcpEntry`) |
+| **Cross-Platform Desktop Edition** | `src/NOXtuner.Desktop` (Avalonia UI) + `src/NOXtuner.CrossPlatform` | **Windows · macOS (Apple Silicon & Intel) · Linux (x64)** | Native cross-platform UI with OS-native backends: **Linux** (`/proc/stat`, `/proc/meminfo`, `/proc/net/dev`, `/sys/class/thermal`, `nvidia-smi`), **macOS** (`sysctl`, `vm_stat`, `netstat -ib`, `ps`), and **Windows** (`GlobalMemoryStatusEx`, `NetworkInterface`, `nvidia-smi`). Live CPU/RAM/Swap/GPU telemetry, Persistent SI Network Traffic (`Per Hour` / `Per Day` / `Per Week` / `Per Month`), Top Processes (RAM & Swap), and Safe Process Control |
+
+Automated **GitHub Actions CI** (`.github/workflows/build-release.yml`) builds and tests all three operating systems on every push and packages standalone binaries on every `v*` release tag.
+
+---
+
+## Flagship Features (Windows Edition)
+
+### 1. Anti-Cheat-Safe Dashboard & Custom OSD Builder
+- **Zero DLL Injection**: Reads live **FPS, 1% Low, 0.1% Low, and Frame-Time (ms)** directly from Windows ETW (`DXGI / D3D9 / DWM`), making it safe for **EAC, BattlEye, Vanguard, and VAC**.
+- **Custom Line & Item Builder**: Control exact lines, `Max Lines`, `Items / Line (Wrap)`, separators (`|`, `•`, `/`), **Vertical Stacked** or **Horizontal Bar** layout, **Dynamic Thermal Colors** (Green `< 70°C` → Amber `70–81°C` → Red `≥ 82°C`), font family/weight/size/shadow/opacity, **28 live metrics**, and **Light / Balanced / Heavy** refresh modes.
+- **CSV Benchmark Logger & Before/After Comparison**: Record runs to CSV and compare exact FPS, 1% Low, Temp, and Wattage deltas.
+
+### 2. Universal Auto Game Booster & Level-2 Gaming Focus
+- **Works on Every PC** (Intel, AMD Ryzen, NVIDIA, AMD Radeon, laptops & custom desktops).
+- Automatically detects **Steam, Epic, Riot, Xbox, GOG, EA, Ubisoft, Battle.net, Minecraft, Unreal Engine**, custom games, and fullscreen 3D games (`ETW ≥ 15 FPS`) with **0% idle overhead**.
+- **While Gaming**:
+  - **High CPU Priority + P-Cores** (disables EcoQoS on the game) + **High-Performance dGPU (`GpuPreference=2;`)** + native **Windows Game Mode**.
+  - **Background Noise Suppression**: Throttles non-essential background apps to `BelowNormal` + Efficiency Mode while protecting OS, audio, GPU drivers, anti-cheat, and your **Keep Unthrottled** list (`Discord`, `OBS`, `Voicemeeter`).
+  - **SwapGuard Anti-Stutter**: Pulls active game memory out of `pagefile.sys` back into physical RAM (`PrefetchVirtualMemory`, strictly reserving **2.5 GB free physical RAM**), runs **Swap-Safe Physical Page Combining + 2-Pass Standby Purge**, and optionally closes & **auto-relaunches** selected or heavy swap-bloating apps (`≥ 250 MB` private or `≥ 100 MB` in swap) + shuts down idle **WSL2 (`vmmem`)**.
+  - **Level-2 Ultra-Lean Focus**: Suspends heavy NOX monitors, pauses verified-running `WSearch` / `BITS` / `DoSvc` (optional `SysMain`), enables `1 ms` timer resolution, drops NOX Toolkit to `BelowNormal`, and **100% auto-restores** everything on game exit — with crash/power-loss recovery via `active_game_focus.json`.
+
+### 3. Network Traffic, Per-App Initiator & "I Wanna Know More" Forensic Inspector
+- **Exact Byte-Accurate Live Speed & Persistent Traffic**: Uses direct Win32 `iphlpapi.dll` `GetIfTable2` (`MIB_IF_ROW2`, eliminating NDIS filter duplication) with **Decimal SI internet units (`1 KB = 1,000 B`, `1 MB = 1,000 KB`, `1 GB = 1,000 MB`)**.
+- **Native Windows 11/10 Taskbar Network Monitor + Floating Speed Pill**: Docks beside the system tray showing live `↑ Up / ↓ Down` speed + **Total Traffic (`TODAY` / `SESSION`)**, adapts to Light/Dark themes & DPI, and auto-hides in fullscreen games.
+- **Per-App Usage & "Who Started This Process"**: Non-exclusive `Microsoft-Windows-Kernel-Network` ETW tracking that splits `svchost.exe` by exact hosted Windows Service (`Delivery Optimization (DoSvc)`, `Windows Update (wuauserv)`, `DNS Client`, etc.).
+- **1-Click Network Controls**:
+  - **`Cut Net`**: Immediately severs active IPv4 TCP connections via `SetTcpEntry(MIB_TCP_STATE_DELETE_TCB)`.
+  - **`Block Net` / `Block IP`**: Reversible Windows Firewall rules for **any** app, **service-scoped** rules (`service=DoSvc`) for Windows Services, or **remote IP** blocks — automatically cutting live sockets so downloads drop to `0.0 KB/s` instantly.
+  - **`Stop Service` / `End Task`**: Cleanly stops non-critical Windows Services (like `DoSvc`, `BITS`, `wuauserv`) via Win32 SCM or terminates user apps with fail-closed BSOD protection.
+- **"I Wanna Know More" Deep Forensic Report** (double-click any app or click **`I Wanna Know More`**):
+  - **Active Download Details**: Exact **`SourceURL`** and **`PredefinedCallerApplication`** from Windows Delivery Optimization / BITS, progress `%` & exact bytes, transfer mode (HTTP vs P2P), current rate (`%` of downlink), and grouped reverse-DNS TCP connections (`IP:Port (hostname) × N`).
+  - **Process & Security Identity**: PID, Executable + flags, live **`WinVerifyTrust` Authenticode Signature**, Hosted Service config/trigger, Account + Session + Elevation, Parent/Child tree, Start time, Memory (Working Set & Private), CPU / Threads / Handles, and exact Disk Read/Write I/O bytes.
+- **100% Network Persistence & Selectable Period Analytics**: Saves Session, Peaks, Per-App totals, and **168-hour / 365-day / 24-month** history across restarts, with clickable **`Per Hour` · `Per Day` · `Per Week` · `Per Month`** usage & connection counts.
+
+### 4. SwapGuard, Deep RAM Care & Per-Process RAM Cap
+- **Live Physical RAM, Commit Charge & `pagefile.sys` Telemetry** + per-app **Estimated Paged-Out (Swap) MB** (`Sort: RAM` ↔ `Sort: Swap`).
+- **Kernel Physical Page Combining** (`SystemCombinePhysicalMemoryInformation`) + **Swap-Safe 2-Pass Standby Purge** + manual **Deep Clean** (System File Cache + Modified Page List + Page Combining + Standby) + **WSL2 Off**.
+- **Per-Process RAM Cap**: **Soft Working-Set Cap** (`SetProcessWorkingSetSizeEx`, `128 MB – 8 GB`, safe/recommended) + optional **Hard Job Object Memory Cap** (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`) — auto-released on exit.
+- **Windows Pagefile Policy Manager**: Configure System Managed vs Fixed Cap (`4–32 GB`) and `ClearPageFileAtShutdown`.
+
+### 5. GPU Tuning, Strict Undervolt, CPU Control & Multi-Screen Display Studio
+- **GPU Tuning**: Power/Temp limits, Core & Memory offsets, **Strict Undervolt-Only Cap (`650–975 mV` — overvolting is blocked in code)**, and interactive **Fan Curve** (NVAPI + Razer Blade EC HID, `30%` safe floor, `100%` emergency override at `≥ 88°C`, auto-restore on exit).
+- **CPU Performance Lock (`30%–100%`) + Forced Kernel CPU Limiter**: Power plan ceiling (`PROCTHROTTLEMAX` + `PROCFREQMAX` + Turbo Boost) plus Windows Job Object Hard CPU Rate Control & Core Affinity masking.
+- **Multi-Screen Display Studio**: Per-monitor Brightness (WMI + DDC/CI), Contrast, Warmth/Blue-Light Filter, Gamma, RGB Balance, Deep Black Floor, Color Enhancement S-Curve, **OLED** & **IPS → OLED-Like** presets, multi-step Undo, and Day/Night Auto-Schedule.
+- **Set My PC (9 Modes)**, **PC Cleaner (Dry-Run Preview)**, **Safe Reversible Debloater**, **Startup Manager**, **Hardware Health (Battery Wear + SSD SMART)**, **Thermal Guard**, and **Export/Import Config Bundles (`.json`)**.
+
+---
+
+## Global Hotkeys (Windows)
 - **`Ctrl + Shift + O`** — Toggle In-Game Overlay (OSD)
 - **`Ctrl + Shift + M`** — Open Quick Floating Mode Switcher
 
-## Tabs & Features
-1. **Dashboard** — Anti-cheat-safe ETW FPS / 1% Low / Frame-Time graph, CPU & GPU telemetry (including live GPU Voltage `mV`), System RAM / GPU VRAM / Active Process RAM cards, and CSV Benchmark Logger.
-2. **Set My PC (9 Modes)** — One-click editable presets: **Gaming**, **Rendering / 3D**, **Programming**, **Work / Office**, **Movie / Media**, **Night / Reading**, **Battery / Travel**, **Streaming**, and **Stock / Reset**.
-3. **CPU Performance (30%–100% Lock)** — Universal `powrprof.dll` processor ceiling enforcing `PROCTHROTTLEMAX` + hard `PROCFREQMAX` MHz cap + Turbo Boost control (works on Intel & AMD with zero kernel drivers).
-4. **OSD Layout (Line & Item Builder)** — Custom lines, `Max Lines`, `Items / Line (Wrap)`, separator styles, **Vertical Stacked / Horizontal Bar** modes, **Dynamic Thermal Colors** (Green `< 70°C` → Amber `70–81°C` → Red `≥ 82°C`), live in-tab preview box, font family/thickness/size/shadow/colors, 25 live metrics (including Network **Ping** & **Jitter**), and **Light / Balanced / Heavy** performance modes.
-5. **GPU Tuning** — Power/Temp limits, Core & Memory clock offsets, **Strict Undervolt-Only Cap (`650–975 mV`, zero overvolt possible)**, and custom **Fan Curve** (Desktop NVAPI + **Razer Blade EC USB HID**, `30%` safe floor, `100%` emergency override at `≥ 88°C`, auto-restore on exit).
-6. **System & Display** — Universal **Screen Brightness** (laptop WMI + external DDC/CI), **Windows Power Plan** switcher, **Battery Wear % & Disk Health**, **Thermal Guard Auto-Action**, and **Memory Maintenance**.
-7. **PC Care** — **RAM Care** (top apps + per-app/global trim), **PC Cleaner** (dry-run preview; User/Win Temp, Shader Cache, WU Cache, Recycle Bin, optional Prefetch), **System Restore Point**, **5 reversible Windows tweaks**, **Startup Apps manager**, and curated safe **Bloatware Appx** removal.
-8. **Profiles** — Per-game/app auto-switching + **Export / Import Config Bundle (`.json`)**.
-9. **`? Help` Button** — Context-aware explanations for every tab plus built-in manuals for GPU OC/Undervolting, CPU Control, RAM Care, Browser hygiene, and SSD maintenance.
+---
 
-## Build, Test & Standalone Publish
+## Build, Test & Run From Source
 
+### Prerequisites
+- **[.NET 10 SDK](https://dotnet.microsoft.com/download)** (Windows, macOS, or Linux)
+
+### 1. Windows Flagship Edition (WPF — Full Feature Set)
 ```powershell
-cd "E:\03_DEVELOPMENT\newlymade progs\NOXtuner"
-dotnet build NOXtuner.sln -c Release --no-restore
+git clone https://github.com/asser00/NOX-Toolkit.git
+cd NOX-Toolkit
+
+# Build & run all unit tests (106+ tests)
+dotnet build NOXtuner.sln -c Release
 dotnet test NOXtuner.sln -c Release --no-build
-dotnet publish src\NOXtuner.App\NOXtuner.App.csproj -c Release -r win-x64 --self-contained true --no-restore -o publish\NOXToolkit-win-x64
+
+# Run (requests Administrator for ETW, Firewall, SwapGuard & Tuning)
+.\src\NOXtuner.App\bin\x64\Release\net10.0-windows\NOXToolkit.exe
+
+# Optional: Single-file self-contained Windows publish
+.\scripts\Build-SingleFileRelease.ps1
 ```
 
-Copy `publish\NOXToolkit-win-x64\` to any Windows 10/11 PC to run standalone with zero `.NET` installation required.
+### 2. Cross-Platform Desktop Edition (Windows · macOS · Linux)
+```bash
+git clone https://github.com/asser00/NOX-Toolkit.git
+cd NOX-Toolkit
+
+# Build & run cross-platform unit tests on Windows, macOS, or Linux
+dotnet build NOXtuner.CrossPlatform.sln -c Release
+dotnet test NOXtuner.CrossPlatform.sln -c Release --no-build
+
+# Run native Avalonia desktop app
+dotnet run --project src/NOXtuner.Desktop/NOXtuner.Desktop.csproj -c Release
+```
+
+#### Publish Standalone Binaries per OS
+```bash
+# Windows (x64)
+dotnet publish src/NOXtuner.Desktop/NOXtuner.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish/desktop-win-x64
+
+# macOS (Apple Silicon / Intel)
+dotnet publish src/NOXtuner.Desktop/NOXtuner.Desktop.csproj -c Release -r osx-arm64 --self-contained true -p:PublishSingleFile=true -o publish/desktop-osx-arm64
+dotnet publish src/NOXtuner.Desktop/NOXtuner.Desktop.csproj -c Release -r osx-x64   --self-contained true -p:PublishSingleFile=true -o publish/desktop-osx-x64
+
+# Linux (x64)
+dotnet publish src/NOXtuner.Desktop/NOXtuner.Desktop.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o publish/desktop-linux-x64
+```
+
+---
+
+## Versioning & Instant Rollback
+
+Every release is tagged in Git (`v2.1.0` → `v2.7.0`). See [CHANGELOG.md](CHANGELOG.md) for the complete version-by-version history.
+
+```powershell
+# List all tagged versions
+.\scripts\Rollback-Version.ps1 -List
+
+# Roll back cleanly to any version
+.\scripts\Rollback-Version.ps1 -Version v2.6.1
+```
+
+---
+
+## Security & Safety Design
+- **Fail-Closed Process Protection**: Never terminates, suspends, or caps critical OS processes (`csrss`, `lsass`, `smss`, `dwm`, Session 0 critical services) or anti-cheat engines (`EasyAntiCheat`, `BEService`, `vgc`).
+- **PID-Reuse Guards**: Verifies exact process creation timestamps before resuming, restoring priority, or releasing caps.
+- **Hardware Guards**: GPU voltage is hard-capped at `≤ 975 mV` (undervolt only); fan curves enforce a `30%` minimum floor and `100%` emergency override at `≥ 88°C`, always restoring automatic fan control on exit or crash.
+- **Crash-Safe Recovery**: Level-2 Gaming Focus persists `active_game_focus.json` so paused services, frozen apps, and closed apps auto-recover even after a sudden crash or power loss.
+
+---
+
+## License
+
+**NOX Toolkit** is open-source software licensed under the **[GNU General Public License v3.0 (GPL-3.0-or-later)](LICENSE)**.
+
+You are free to use, study, modify, and share NOX Toolkit — and any distributed modifications must remain open-source under GPLv3.
