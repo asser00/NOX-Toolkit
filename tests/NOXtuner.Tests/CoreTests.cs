@@ -2560,6 +2560,55 @@ public class Phase2LiveFeatureTests
             ProcessActivityInspector.ExtractInstallOrMediaHintFromCommandLine(@"msiexec.exe /i C:\Temp\setup_v2.msi /qn"));
         Assert.Contains("WinGet",
             ProcessActivityInspector.ExtractInstallOrMediaHintFromCommandLine(@"winget install --id Microsoft.PowerToys"));
+
+        Assert.Equal("CN=Microsoft Windows, O=Microsoft Corporation",
+            ProcessActivityInspector.ExtractConciseCertSubject("CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"));
+
+        string svchostPath = Path.Combine(Environment.SystemDirectory, "svchost.exe");
+        if (File.Exists(svchostPath))
+        {
+            string sig = ProcessActivityInspector.VerifyAuthenticodeSignature(svchostPath);
+            Assert.Contains("Microsoft", sig, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Verify full "I Wanna Know More" forensic report layout renders SourceURL, Progress %, Connections & Identity Table
+        var row = new PerAppTrafficRow(
+            "svchost::DoSvc", "svchost — Delivery Optimization (DoSvc)", "svchost", svchostPath,
+            "Delivery Optimization (DoSvc)", "Microsoft Corporation", "Windows Service: Delivery Optimization (DoSvc)",
+            "Windows Service", 1_082_264, 0, 2_000_000, 0, 2_365_587_456, 0, 1000, DateTime.UtcNow, DateTime.UtcNow,
+            [7112], false, false, 12);
+        var detailed = new ProcessOriginInfo(
+            7112, DateTime.Now.ToFileTime(), "svchost", svchostPath, "Microsoft Corporation", "Windows",
+            "Delivery Optimization (DoSvc)", "Windows Service: Delivery Optimization (DoSvc)", "Windows Service",
+            ["wininit (PID 924)", "services (PID 848)", "svchost (PID 7112)"],
+            @"C:\Windows\System32\svchost.exe -k NetworkService -p",
+            OwnerAccount: @"NT AUTHORITY\NETWORK SERVICE", IsElevated: true,
+            ServiceStartupSummary: "Startup: Manual (On-Demand / Triggered)");
+        var activity = new ProcessActivityReport(
+            "Windows Service Host — Delivery Optimization (DoSvc)",
+            "Windows Package Manager",
+            "Background Windows Service (DoSvc)",
+            "Downloading (Foreground)",
+            "Disk I/O: 3.10 GB written",
+            [],
+            [new ActiveDownloadInfo(
+                "https://developer.download.nvidia.com/compute/cuda/13.5.1/local_installers/cuda_13.5.1_windows_x86_64.exe",
+                "Windows Package Manager", "Downloading", "Foreground", "Simple",
+                2_365_587_456, 2_844_760_624, 83.2, 0, 0, "abc123")]);
+        var metrics = new ProcessForensicMetrics(7112, 0, 28.7, 11.7, 88.88, 18, 482, 4500, 3_100_620_444, "Valid — CN=Microsoft Windows, O=Microsoft Corporation");
+        string report = ProcessActivityInspector.FormatFullForensicReport(
+            row, detailed, activity, metrics,
+            ["2.19.124.150:443 (a2-19-124-150.deploy.static.akamaitechnologies.com) × 2"],
+            establishedTcpCount: 3,
+            totalSystemDownBps: 1_200_000);
+
+        Assert.Contains("cuda_13.5.1_windows_x86_64.exe", report);
+        Assert.Contains("~83.2%", report);
+        Assert.Contains("direct HTTP only", report);
+        Assert.Contains("a2-19-124-150.deploy.static.akamaitechnologies.com", report);
+        Assert.Contains("Valid — CN=Microsoft Windows, O=Microsoft Corporation", report);
+        Assert.Contains("88.88s total CPU · 18 threads · 482 handles", report);
+        Assert.Contains("3.10 GB written", report);
     }
 
     [Fact]

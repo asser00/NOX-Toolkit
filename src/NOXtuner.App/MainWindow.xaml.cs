@@ -3973,6 +3973,41 @@ public partial class MainWindow : Window
         InspectSelectedNetAppAsync(row);
     }
 
+    private void OnPerAppNetworkDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (GetSelectedNetRow() != null)
+        {
+            OpenForensicWindowForSelectedRow();
+        }
+    }
+
+    private void OnNetKnowMoreClick(object sender, RoutedEventArgs e) =>
+        OpenForensicWindowForSelectedRow();
+
+    private void OpenForensicWindowForSelectedRow()
+    {
+        var row = GetSelectedNetRow();
+        if (row == null)
+        {
+            NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("WarnBrush");
+            NetActionStatusText.Text = "Select an app or Windows Service from the table first, then click 'I Wanna Know More'.";
+            return;
+        }
+
+        string groupKey = row.GroupKey;
+        var win = new ProcessForensicWindow(
+            initialRow: row,
+            getLatestRow: () => _perAppNetCache.FirstOrDefault(r => r.GroupKey.Equals(groupKey, StringComparison.OrdinalIgnoreCase)),
+            resolver: _perAppNetwork.OriginResolver,
+            actions: _networkActions,
+            getTotalDownBps: () => _networkTraffic.GetSnapshot().DownloadBytesPerSec,
+            onActionCompleted: () => Dispatcher.BeginInvoke(() => RefreshPerAppNetworkListUi(force: true)))
+        {
+            Owner = this
+        };
+        win.Show();
+    }
+
     private void InspectSelectedNetAppAsync(PerAppTrafficRow row)
     {
         NetInspectorTitleText.Text = $"INSPECTING: {row.DisplayName}";
