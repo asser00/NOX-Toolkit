@@ -49,5 +49,15 @@ ln -s /Applications "${STAGE_DIR}/Applications"
 mkdir -p "$(dirname "${OUT_DMG}")"
 rm -f "${OUT_DMG}"
 
-hdiutil create -volname "NOX Toolkit ${VERSION} (${RID})" -srcfolder "${STAGE_DIR}" -ov -format UDZO "${OUT_DMG}"
-echo "Created macOS installer DMG: ${OUT_DMG}"
+STAGE_MB="$(du -sm "${STAGE_DIR}" | awk '{print $1}')"
+DMG_SIZE_MB="$(( STAGE_MB + 80 ))"
+
+hdiutil create \
+  -volname "NOX Toolkit ${VERSION} (${RID})" \
+  -srcfolder "${STAGE_DIR}" \
+  -fs HFS+ \
+  -size "${DMG_SIZE_MB}m" \
+  -ov \
+  -format UDZO \
+  "${OUT_DMG}"
+echo "Created macOS installer DMG: ${OUT_DMG} (stage ${STAGE_MB} MB, image ${DMG_SIZE_MB} MB)"
