@@ -1,33 +1,30 @@
 # NOX Toolkit
 
-[![Version](https://img.shields.io/badge/version-v2.7.1-ff6b2b.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v2.7.2-ff6b2b.svg)](CHANGELOG.md)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-38bdf8.svg)](#cross-platform-support-windows--macos--linux)
 [![.NET](https://img.shields.io/badge/.NET-10.0-512bd4.svg)](https://dotnet.microsoft.com/)
 
 **NOX Toolkit** is a free, open-source, **anti-cheat-safe**, all-in-one **System Performance, Hardware Monitoring, In-Game OSD, Game Booster, Network Forensic Inspector, SwapGuard & PC Care Suite**.
 
-Designed to replace **RivaTuner / RTSS, TrafficMonitor, AppNetworkCounter, SwapGuard, McRamCleaner, and McGameFocus** in one ultra-lightweight desktop application — with **zero game DLL injection**, **strict hardware safety guards**, and **native builds for Windows, macOS, and Linux**.
+Designed to replace **RivaTuner / RTSS, TrafficMonitor, AppNetworkCounter, SwapGuard, McRamCleaner, and McGameFocus** in one ultra-lightweight desktop application — with **zero game DLL injection**, **strict hardware safety guards**, and **native 1-file installers for Windows, macOS, and Linux**.
 
 ---
 
-## ⚡ 1-Click Easy Install (No .NET Required)
+## ⚡ Easy Install (1-File Native Installers — No .NET Required)
 
-### Windows 10 / 11 (x64 — Flagship Edition)
-Open **PowerShell** and run:
-```powershell
-irm https://raw.githubusercontent.com/asser00/NOX-Toolkit/main/scripts/Install-NOXToolkit.ps1 | iex
-```
-*Automatically downloads the latest standalone release to `%LocalAppData%\NOXToolkit`, creates Desktop & Start Menu shortcuts, and launches NOX Toolkit. Uninstall anytime with `-Uninstall`.*
+Download the single installer for your OS from **[GitHub Releases](https://github.com/asser00/NOX-Toolkit/releases)**:
 
-### macOS (Apple Silicon & Intel) & Linux (x64)
-Open **Terminal** and run:
-```bash
-curl -fsSL https://raw.githubusercontent.com/asser00/NOX-Toolkit/main/scripts/install.sh | bash
-```
-*Auto-detects `osx-arm64`, `osx-x64`, or `linux-x64`, installs to `~/.local/share/nox-toolkit`, adds `nox-toolkit` to `~/.local/bin`, and creates a Linux application menu launcher.*
+| Operating System | 1-File Installer | How to Install |
+|---|---|---|
+| **Windows 10 / 11 (x64)** | **`NOXToolkit-Setup-win-x64.exe`** | Double-click → Next → Install (includes Start Menu, Desktop shortcut & Windows Uninstaller) |
+| **macOS (Apple Silicon)** | **`NOXToolkit-osx-arm64.dmg`** | Double-click `.dmg` → drag **NOX Toolkit.app** into **Applications** |
+| **macOS (Intel)** | **`NOXToolkit-osx-x64.dmg`** | Double-click `.dmg` → drag **NOX Toolkit.app** into **Applications** |
+| **Linux (Ubuntu / Debian x64)** | **`nox-toolkit_*_amd64.deb`** | Double-click or run `sudo apt install ./nox-toolkit_*_amd64.deb` |
 
-> Prefer manual downloads? Grab the latest pre-built `.zip` / `.tar.gz` directly from **[GitHub Releases](https://github.com/asser00/NOX-Toolkit/releases)** — zero dependencies required!
+### Or Install via Terminal (1-Line Command)
+- **Windows (PowerShell)**: `irm https://raw.githubusercontent.com/asser00/NOX-Toolkit/main/scripts/Install-NOXToolkit.ps1 | iex`
+- **macOS / Linux (Bash)**: `curl -fsSL https://raw.githubusercontent.com/asser00/NOX-Toolkit/main/scripts/install.sh | bash`
 
 ---
 

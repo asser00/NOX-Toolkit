@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>2.7.1</Version>
-    <InformationalVersion>2.7.1 — Dark TabControl Foreground Fix, OSD List Scroll &amp; 1-Click Installers (Win/Mac/Linux)</InformationalVersion>
+    <Version>2.7.2</Version>
+    <InformationalVersion>2.7.2 — Single-File Native Installers (Windows Setup EXE, macOS DMG &amp; Linux DEB)</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
