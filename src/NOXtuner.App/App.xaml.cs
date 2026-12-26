@@ -35,6 +35,8 @@ public partial class App : System.Windows.Application
     private IGpuTuningProvider? _tuningProvider;
     private FanCurveController? _fanCurve;
     private CpuForceLimiterService? _cpuForceLimiter;
+    private GameBoosterService? _gameBooster;
+    private bool _wasGameBoosting;
     private BenchmarkLogger? _benchmark;
     private OverlayWindow? _overlay;
     private QuickSwitcherWindow? _quickSwitcher;
@@ -90,6 +92,7 @@ public partial class App : System.Windows.Application
         _tuningProvider = CreateTuningProvider(_hardware.SharedNvml);
         _fanCurve = new FanCurveController(_tuningProvider, () => _lastGpuTempC);
         _cpuForceLimiter = new CpuForceLimiterService();
+        _gameBooster = new GameBoosterService();
         _benchmark = new BenchmarkLogger(_store.BenchmarksDirectory);
 
         _overlay = new OverlayWindow();
@@ -101,6 +104,7 @@ public partial class App : System.Windows.Application
             _tuningProvider,
             _fanCurve,
             _cpuForceLimiter,
+            _gameBooster,
             _benchmark,
             ApplyOsd,
             ExitApplication);
@@ -212,8 +216,13 @@ public partial class App : System.Windows.Application
         bool thermalGuardEnabled = _profiles.Settings.ThermalGuard.Enabled;
         bool scheduleEnabled = _profiles.Settings.DisplaySchedule.Enabled;
         bool autoRamEnabled = _profiles.Settings.RamCare.AutoTrimEnabled;
+        bool gameBoostEnabled = _profiles.Settings.GameBoost.Enabled || _gameBooster?.Status.IsBoosting == true;
         bool autoAttachActive = _profiles.Settings.Profiles.Any(p => !string.IsNullOrWhiteSpace(p.AutoAttachProcessName));
         var osd = _profiles.ActiveProfile.Osd;
+
+        // Adaptive low-overhead cadence: slow background wakeups to 2 s when Dashboard & OSD are hidden
+        bool needsFastRefresh = dashboardVisible || osd.OverlayVisible || benchmarkActive;
+        UpdatePollInterval(needsFastRefresh ? osd.RefreshIntervalMs : 2000);
 
         // Pause background ICMP ping when nothing displays network metrics
         if (_ping != null)
@@ -223,7 +232,7 @@ public partial class App : System.Windows.Application
 
         // Zero idle overhead only when UI, OSD, benchmark, and all background automation features are off
         if (!dashboardVisible && !osd.OverlayVisible && !benchmarkActive && !fanCurveEnabled &&
-            !thermalGuardEnabled && !scheduleEnabled && !autoRamEnabled && !autoAttachActive)
+            !thermalGuardEnabled && !scheduleEnabled && !autoRamEnabled && !autoAttachActive && !gameBoostEnabled)
         {
             return;
         }
@@ -245,13 +254,18 @@ public partial class App : System.Windows.Application
                 PollProcessRam: osd.OverlayVisible && needProc);
         }
 
+        var gameBoostCfg = _profiles.Settings.GameBoost;
         var sampleTask = Task.Run(() =>
         {
-            if (_exiting) return TelemetrySnapshot.Empty;
+            if (_exiting) return (Snapshot: TelemetrySnapshot.Empty, Boost: _gameBooster?.Status ?? GameBoostStatus.Idle(false));
             var frame = _etw.GetLatestMetrics();
             var (cpu, gpu, ram) = _hardware.Sample(frame.TargetProcessId, frame.TargetProcessName, pollOptions);
             var net = _ping?.GetLatest() ?? NetworkMetrics.Empty;
-            return new TelemetrySnapshot(DateTime.UtcNow, frame, cpu, gpu, ram, net);
+            var snap = new TelemetrySnapshot(DateTime.UtcNow, frame, cpu, gpu, ram, net);
+            var boostStatus = _gameBooster != null
+                ? _gameBooster.EvaluateTick(frame.TargetProcessId, frame.TargetProcessName, frame.Fps, gameBoostCfg, snap.TimestampUtc)
+                : GameBoostStatus.Idle(false);
+            return (Snapshot: snap, Boost: boostStatus);
         });
         _inFlightSamplingTask = sampleTask;
 
@@ -266,8 +280,22 @@ public partial class App : System.Windows.Application
                 }
                 if (_exiting) return;
 
-                var snapshot = t.Result;
+                var snapshot = t.Result.Snapshot;
+                var boostStatus = t.Result.Boost;
                 _lastGpuTempC = snapshot.Gpu.TempCelsius;
+
+                if (boostStatus.IsBoosting && !_wasGameBoosting)
+                {
+                    _wasGameBoosting = true;
+                    if (!dashboardVisible)
+                    {
+                        _trayIcon?.ShowBalloonTip(3500, "NOX Toolkit — Game Boost Active", boostStatus.Summary, WinForms.ToolTipIcon.Info);
+                    }
+                }
+                else if (!boostStatus.IsBoosting && _wasGameBoosting)
+                {
+                    _wasGameBoosting = false;
+                }
 
                 var tgAction = _thermalGuard.Evaluate(
                     snapshot.Cpu.HasTempSensor ? snapshot.Cpu.TempCelsius : 0,
@@ -355,7 +383,7 @@ public partial class App : System.Windows.Application
                 // Skip dashboard layout/rendering work when hidden in tray or minimized
                 if (_mainWindow != null && _mainWindow.IsVisible && _mainWindow.WindowState != WindowState.Minimized)
                 {
-                    _mainWindow.UpdateTelemetry(snapshot);
+                    _mainWindow.UpdateTelemetry(snapshot, boostStatus);
                 }
             }
             finally
@@ -396,6 +424,7 @@ public partial class App : System.Windows.Application
         brightnessMenu.DropDownItems.Add("Max (100%)", null, (_, _) => _ = Task.Run(() => ScreenBrightnessService.SetBrightnessAll(100)));
         menu.Items.Add(brightnessMenu);
         menu.Items.Add("Trim Background RAM", null, (_, _) => _ = Task.Run(() => MemoryOptimizerService.TrimBackgroundProcesses(_etw?.ForegroundProcessId ?? 0)));
+        menu.Items.Add("Restore Game Boost", null, (_, _) => _ = Task.Run(() => _gameBooster?.RestoreNow(_profiles?.Settings.GameBoost.Enabled ?? true)));
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitApplication());
 
@@ -550,6 +579,12 @@ public partial class App : System.Windows.Application
             _ = _tuningProvider?.SetFanAuto();
         }
         catch { }
+
+        try
+        {
+            _gameBooster?.Dispose();
+        }
+        catch { }
     }
 
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
@@ -622,6 +657,7 @@ public partial class App : System.Windows.Application
         }
         catch { }
 
+        try { _gameBooster?.Dispose(); } catch { }
         try { _cpuForceLimiter?.Dispose(); } catch { }
         try { _etw?.Dispose(); } catch { }
 

@@ -24,6 +24,7 @@ public sealed class HardwareTelemetryService : IDisposable
     private PerformanceCounter? _cpuUsageCounter;
     private PerformanceCounter? _cpuBaseFreqCounter;
     private PerformanceCounter? _cpuPerfPctCounter;
+    private bool _perfCountersInitialized;
     private bool _computerOpen;
     private bool _disposed;
 
@@ -99,33 +100,40 @@ public sealed class HardwareTelemetryService : IDisposable
                 StatusMessage = _nvml.IsInitialized
                     ? $"NVML active (LHM limited: {ex.Message})"
                     : $"Sensor init limited: {ex.Message}";
+                EnsurePerfCountersUnlocked();
             }
+        }
+    }
 
-            try
-            {
-                _cpuUsageCounter = new PerformanceCounter("Processor", "% Processor Time", "_Total", true);
-                _ = _cpuUsageCounter.NextValue();
-            }
-            catch
-            {
-                _cpuUsageCounter?.Dispose();
-                _cpuUsageCounter = null;
-            }
+    private void EnsurePerfCountersUnlocked()
+    {
+        if (_perfCountersInitialized) return;
+        _perfCountersInitialized = true;
 
-            try
-            {
-                _cpuBaseFreqCounter = new PerformanceCounter("Processor Information", "Processor Frequency", "_Total", true);
-                _cpuPerfPctCounter = new PerformanceCounter("Processor Information", "% Processor Performance", "_Total", true);
-                _ = _cpuBaseFreqCounter.NextValue();
-                _ = _cpuPerfPctCounter.NextValue();
-            }
-            catch
-            {
-                _cpuBaseFreqCounter?.Dispose();
-                _cpuPerfPctCounter?.Dispose();
-                _cpuBaseFreqCounter = null;
-                _cpuPerfPctCounter = null;
-            }
+        try
+        {
+            _cpuUsageCounter = new PerformanceCounter("Processor", "% Processor Time", "_Total", true);
+            _ = _cpuUsageCounter.NextValue();
+        }
+        catch
+        {
+            _cpuUsageCounter?.Dispose();
+            _cpuUsageCounter = null;
+        }
+
+        try
+        {
+            _cpuBaseFreqCounter = new PerformanceCounter("Processor Information", "Processor Frequency", "_Total", true);
+            _cpuPerfPctCounter = new PerformanceCounter("Processor Information", "% Processor Performance", "_Total", true);
+            _ = _cpuBaseFreqCounter.NextValue();
+            _ = _cpuPerfPctCounter.NextValue();
+        }
+        catch
+        {
+            _cpuBaseFreqCounter?.Dispose();
+            _cpuPerfPctCounter?.Dispose();
+            _cpuBaseFreqCounter = null;
+            _cpuPerfPctCounter = null;
         }
     }
 
@@ -369,7 +377,12 @@ public sealed class HardwareTelemetryService : IDisposable
                 }
             }
 
-            // Fallback CPU usage & clock frequency via Windows PerformanceCounter (works without Admin)
+            // Lazy fallback CPU usage & clock frequency via Windows PerformanceCounter (avoids ~10 MB PDH overhead when LHM works)
+            if (opts.PollCpu && (cpuUsage <= 0.01 || cpuClock <= 1.0) && !_perfCountersInitialized)
+            {
+                EnsurePerfCountersUnlocked();
+            }
+
             if (opts.PollCpu && cpuUsage <= 0.01 && _cpuUsageCounter != null)
             {
                 try

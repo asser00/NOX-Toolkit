@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private readonly IGpuTuningProvider _tuningProvider;
     private readonly FanCurveController _fanCurve;
     private readonly CpuForceLimiterService _cpuForceLimiter;
+    private readonly GameBoosterService _gameBooster;
     private readonly BenchmarkLogger _benchmark;
     private readonly Action<OsdConfig, bool> _applyOsdCallback;
     private readonly Action _exitCallback;
@@ -63,12 +64,40 @@ public partial class MainWindow : Window
     private const double TempMin = 20;
     private const double TempMax = 100;
 
+    // Pre-frozen reusable WPF brushes — zero per-tick allocations for low RAM & GC pressure
+    private static readonly SolidColorBrush FanGridBrush = CreateFrozenBrush(WpfColor.FromRgb(32, 38, 50));
+    private static readonly SolidColorBrush FanLabelBrush = CreateFrozenBrush(WpfColor.FromRgb(138, 148, 166));
+    private static readonly SolidColorBrush FanTempLineBrush = CreateFrozenBrush(WpfColor.FromArgb(140, 52, 211, 153));
+    private static readonly SolidColorBrush BoostPillIdleBg = CreateFrozenBrush(WpfColor.FromRgb(29, 42, 36));
+    private static readonly SolidColorBrush BoostPillActiveBg = CreateFrozenBrush(WpfColor.FromRgb(64, 32, 18));
+    private static readonly SolidColorBrush BoostPillPausedBg = CreateFrozenBrush(WpfColor.FromRgb(36, 40, 48));
+    private static readonly DoubleCollection FanTempDash = CreateFrozenDash();
+    private readonly Dictionary<string, SolidColorBrush> _previewBrushCache = new(StringComparer.OrdinalIgnoreCase);
+    private int _lastFanRedrawTempRounded = int.MinValue;
+    private double _lastFanRedrawW;
+    private double _lastFanRedrawH;
+
+    private static SolidColorBrush CreateFrozenBrush(WpfColor color)
+    {
+        var b = new SolidColorBrush(color);
+        b.Freeze();
+        return b;
+    }
+
+    private static DoubleCollection CreateFrozenDash()
+    {
+        var dc = new DoubleCollection([3, 3]);
+        dc.Freeze();
+        return dc;
+    }
+
     public MainWindow(
         ProfileManager profiles,
         ConfigStore store,
         IGpuTuningProvider tuningProvider,
         FanCurveController fanCurve,
         CpuForceLimiterService cpuForceLimiter,
+        GameBoosterService gameBooster,
         BenchmarkLogger benchmark,
         Action<OsdConfig, bool> applyOsdCallback,
         Action exitCallback)
@@ -80,12 +109,13 @@ public partial class MainWindow : Window
         _tuningProvider = tuningProvider;
         _fanCurve = fanCurve;
         _cpuForceLimiter = cpuForceLimiter;
+        _gameBooster = gameBooster;
         _benchmark = benchmark;
         _applyOsdCallback = applyOsdCallback;
         _exitCallback = exitCallback;
 
         var ver = typeof(MainWindow).Assembly.GetName().Version;
-        AppVersionLabel.Text = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v2.1.0";
+        AppVersionLabel.Text = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v2.2.0";
 
         InitElevationAndCapabilities();
         LoadActiveProfileIntoUi();
@@ -101,6 +131,7 @@ public partial class MainWindow : Window
         RefreshBenchmarkListUi();
         RefreshTopRamUi();
         RefreshAutoRamUi();
+        RefreshGameBoostUi();
         RefreshSafeTweaksUi();
         RefreshStartupUi();
         RefreshProfilesList();
@@ -136,11 +167,16 @@ public partial class MainWindow : Window
         SaveActiveProfile();
     }
 
-    public void UpdateTelemetry(TelemetrySnapshot snapshot)
+    public void UpdateTelemetry(TelemetrySnapshot snapshot, GameBoostStatus? boostStatus = null)
     {
         _lastSnapshot = snapshot;
         _lastGpuTempC = snapshot.Gpu.TempCelsius;
         _lastForegroundPid = snapshot.Frame.TargetProcessId;
+
+        if (boostStatus != null)
+        {
+            ApplyGameBoostStatusToUi(boostStatus);
+        }
 
         // Frame KPIs
         DashFpsText.Text = snapshot.Frame.Fps > 0 ? $"{snapshot.Frame.Fps:F0}" : "---";
@@ -233,7 +269,13 @@ public partial class MainWindow : Window
 
         if (FanCurveCanvas.IsVisible && FanCurveCanvas.ActualWidth > 40 && FanCurveCanvas.ActualHeight > 40)
         {
-            RedrawFanCurve();
+            int roundedTemp = (int)Math.Round(_lastGpuTempC);
+            if (roundedTemp != _lastFanRedrawTempRounded ||
+                Math.Abs(FanCurveCanvas.ActualWidth - _lastFanRedrawW) > 0.5 ||
+                Math.Abs(FanCurveCanvas.ActualHeight - _lastFanRedrawH) > 0.5)
+            {
+                RedrawFanCurve();
+            }
         }
 
         if (PreviewLinesStack.IsVisible)
@@ -1005,7 +1047,7 @@ public partial class MainWindow : Window
             new NetworkMetrics(28, 3, true));
 
         byte alpha = (byte)Math.Clamp(Math.Round(_osd.BackgroundOpacity * 255), 0, 255);
-        PreviewBorder.Background = new SolidColorBrush(WpfColor.FromArgb(alpha, 11, 13, 18));
+        PreviewBorder.Background = GetCachedPreviewBrush($"bg_{alpha}", WpfColor.FromArgb(alpha, 11, 13, 18));
         PreviewBorder.CornerRadius = new CornerRadius(Math.Clamp(_osd.CornerRadius, 0, 12));
         PreviewBorder.BorderThickness = new Thickness(_osd.ShowBorder ? 1 : 0);
 
@@ -1030,13 +1072,27 @@ public partial class MainWindow : Window
             PreviewLinesStack.Children.Add(new TextBlock
             {
                 Text = row.Text,
-                Foreground = new SolidColorBrush(c),
+                Foreground = GetCachedPreviewBrush(row.ColorHex ?? "#FFFFFF", c),
                 FontFamily = ff,
                 FontWeight = fw,
                 FontSize = Math.Clamp(_osd.FontSize - 1, 9, 14),
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
         }
+    }
+
+    private SolidColorBrush GetCachedPreviewBrush(string key, WpfColor color)
+    {
+        if (_previewBrushCache.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+        var brush = CreateFrozenBrush(color);
+        if (_previewBrushCache.Count < 64)
+        {
+            _previewBrushCache[key] = brush;
+        }
+        return brush;
     }
 
     private void OnSelectedLineChanged(object sender, SelectionChangedEventArgs e)
@@ -1503,6 +1559,10 @@ public partial class MainWindow : Window
         double ch = FanCurveCanvas.ActualHeight;
         if (cw < 80 || ch < 80) return;
 
+        _lastFanRedrawTempRounded = (int)Math.Round(_lastGpuTempC);
+        _lastFanRedrawW = cw;
+        _lastFanRedrawH = ch;
+
         FanCurveCanvas.Children.Clear();
 
         double plotW = cw - FanPlotMarginLeft - FanPlotMarginRight;
@@ -1518,7 +1578,7 @@ public partial class MainWindow : Window
                 X2 = FanPlotMarginLeft + plotW,
                 Y1 = y,
                 Y2 = y,
-                Stroke = new SolidColorBrush(WpfColor.FromRgb(32, 38, 50)),
+                Stroke = FanGridBrush,
                 StrokeThickness = 1
             });
 
@@ -1526,7 +1586,7 @@ public partial class MainWindow : Window
             {
                 Text = $"{p}%",
                 FontSize = 10,
-                Foreground = new SolidColorBrush(WpfColor.FromRgb(138, 148, 166))
+                Foreground = FanLabelBrush
             };
             Canvas.SetLeft(lbl, 4);
             Canvas.SetTop(lbl, y - 7);
@@ -1543,7 +1603,7 @@ public partial class MainWindow : Window
                 X2 = x,
                 Y1 = FanPlotMarginTop,
                 Y2 = FanPlotMarginTop + plotH,
-                Stroke = new SolidColorBrush(WpfColor.FromRgb(32, 38, 50)),
+                Stroke = FanGridBrush,
                 StrokeThickness = 1
             });
 
@@ -1551,7 +1611,7 @@ public partial class MainWindow : Window
             {
                 Text = $"{t}°",
                 FontSize = 10,
-                Foreground = new SolidColorBrush(WpfColor.FromRgb(138, 148, 166))
+                Foreground = FanLabelBrush
             };
             Canvas.SetLeft(lbl, x - 9);
             Canvas.SetTop(lbl, FanPlotMarginTop + plotH + 5);
@@ -1568,8 +1628,8 @@ public partial class MainWindow : Window
                 X2 = tx,
                 Y1 = FanPlotMarginTop,
                 Y2 = FanPlotMarginTop + plotH,
-                Stroke = new SolidColorBrush(WpfColor.FromArgb(140, 52, 211, 153)),
-                StrokeDashArray = [3, 3],
+                Stroke = FanTempLineBrush,
+                StrokeDashArray = FanTempDash,
                 StrokeThickness = 1.5
             });
         }
@@ -2776,6 +2836,7 @@ public partial class MainWindow : Window
                 RefreshThermalGuardUi();
                 RefreshScheduleUi();
                 RefreshAutoRamUi();
+                RefreshGameBoostUi();
                 ChkAutoRestoreScreens.IsChecked = target.AutoRestoreScreenSettingsOnStartup;
                 FooterStatusText.Text = $"Imported config bundle from {System.IO.Path.GetFileName(dlg.FileName)}";
             }
@@ -2784,6 +2845,99 @@ public partial class MainWindow : Window
                 FooterStatusText.Text = $"Import failed: {ex.Message}";
             }
         }
+    }
+
+    private void RefreshGameBoostUi()
+    {
+        var cfg = _profiles.Settings.GameBoost;
+        _suppressEvents = true;
+        ChkGameBoostEnabled.IsChecked = cfg.Enabled;
+        ChkGameBoostPriority.IsChecked = cfg.BoostGamePriority;
+        ChkGameBoostBgThrottle.IsChecked = cfg.ThrottleBackgroundApps;
+        ChkGameBoostTrimRam.IsChecked = cfg.TrimBackgroundRam;
+        ChkGameBoostPowerTimer.IsChecked = cfg.SwitchHighPerformancePower || cfg.EnableHighResTimer;
+        TxtGameBoostCustomGames.Text = string.Join(", ", cfg.CustomGameProcesses);
+        TxtGameBoostExcludedApps.Text = string.Join(", ", cfg.ExcludedBackgroundApps);
+        _suppressEvents = false;
+        ApplyGameBoostStatusToUi(_gameBooster.Status);
+    }
+
+    private void ApplyGameBoostStatusToUi(GameBoostStatus status)
+    {
+        if (GameBoostStatusText == null || GameBoostPillText == null) return;
+        GameBoostStatusText.Text = status.Summary;
+        if (status.IsBoosting)
+        {
+            GameBoostPillText.Text = "BOOSTING";
+            GameBoostPillText.Foreground = (System.Windows.Media.Brush)FindResource("AccentBrush");
+            GameBoostPillBorder.Background = BoostPillActiveBg;
+            BtnGameBoostAction.Content = "Restore Now";
+        }
+        else if (_profiles.Settings.GameBoost.Enabled)
+        {
+            GameBoostPillText.Text = "WATCHING";
+            GameBoostPillText.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
+            GameBoostPillBorder.Background = BoostPillIdleBg;
+            BtnGameBoostAction.Content = "Restore Now";
+        }
+        else
+        {
+            GameBoostPillText.Text = "PAUSED";
+            GameBoostPillText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+            GameBoostPillBorder.Background = BoostPillPausedBg;
+            BtnGameBoostAction.Content = "Restore Now";
+        }
+    }
+
+    private void OnGameBoostSettingChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || _profiles == null) return;
+        var cfg = _profiles.Settings.GameBoost;
+        cfg.Enabled = ChkGameBoostEnabled.IsChecked == true;
+        cfg.BoostGamePriority = ChkGameBoostPriority.IsChecked == true;
+        cfg.ThrottleBackgroundApps = ChkGameBoostBgThrottle.IsChecked == true;
+        cfg.TrimBackgroundRam = ChkGameBoostTrimRam.IsChecked == true;
+        bool powerTimer = ChkGameBoostPowerTimer.IsChecked == true;
+        cfg.SwitchHighPerformancePower = powerTimer;
+        cfg.EnableHighResTimer = powerTimer;
+        _profiles.Save();
+
+        if (!cfg.Enabled && _gameBooster.Status.IsBoosting)
+        {
+            _ = Task.Run(() => _gameBooster.RestoreNow(enabled: false)).ContinueWith(t =>
+            {
+                if (!t.IsFaulted) ApplyGameBoostStatusToUi(t.Result);
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+        else
+        {
+            ApplyGameBoostStatusToUi(_gameBooster.Status.IsBoosting ? _gameBooster.Status : GameBoostStatus.Idle(cfg.Enabled));
+        }
+    }
+
+    private void OnSaveGameBoostListsClick(object sender, RoutedEventArgs e)
+    {
+        var cfg = _profiles.Settings.GameBoost;
+        cfg.CustomGameProcesses = TxtGameBoostCustomGames.Text
+            .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        cfg.ExcludedBackgroundApps = TxtGameBoostExcludedApps.Text
+            .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        _profiles.Save();
+        GameBoostStatusText.Text = $"Saved game lists ({cfg.CustomGameProcesses.Count} custom game(s), {cfg.ExcludedBackgroundApps.Count} unthrottled app(s)).";
+    }
+
+    private void OnGameBoostActionClick(object sender, RoutedEventArgs e)
+    {
+        bool enabled = _profiles.Settings.GameBoost.Enabled;
+        GameBoostStatusText.Text = "Restoring normal priorities & power plan...";
+        _ = Task.Run(() => _gameBooster.RestoreNow(enabled)).ContinueWith(t =>
+        {
+            if (!t.IsFaulted) ApplyGameBoostStatusToUi(t.Result);
+        }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private void OnAppBehaviorChanged(object sender, RoutedEventArgs e)

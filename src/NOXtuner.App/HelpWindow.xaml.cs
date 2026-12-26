@@ -32,12 +32,12 @@ public partial class HelpWindow : Window
         return header switch
         {
             "Dashboard" => (
-                "Dashboard Tab — Live Monitoring & Benchmarks",
+                "Dashboard Tab — Auto Game Booster, Live Monitoring & Benchmarks",
+                "• Auto Game Booster (Easy Mode — Works on Every PC): Automatically detects running games (Steam, Epic, Riot, Minecraft, Xbox, Unreal, or fullscreen 3D games) on Intel, AMD Ryzen, NVIDIA, AMD Radeon, laptops & custom builds. Gives the game High CPU Priority + disables EcoQoS (keeps it on fast P-cores), throttles noisy background apps into Efficiency Mode, trims idle RAM, switches to High/Ultimate Performance power, and enables 1 ms system timer resolution — then restores 100% of settings automatically when the game closes!\n\n" +
                 "• Frame Rate (ETW Safe): Reads FPS, 1% Low, and frame time directly from Windows' graphics stack (DXGI/D3D9/DWM) with ZERO game DLL injection — safe for anti-cheat multiplayer games.\n\n" +
                 "• CPU & GPU Cards: Show live temperatures, clocks (MHz), wattage (W), usage (%), and GPU voltage (mV).\n\n" +
                 "• Memory Strip: Shows System RAM, GPU VRAM, and the exact RAM used by the active foreground app/game.\n\n" +
-                "• Live Frame-Time Graph: Flatter lines = smoother gameplay. Sharp spikes indicate stutter.\n\n" +
-                "• Benchmark Logger & Comparison: Click Start Recording before a match/benchmark, then Stop Recording to save a CSV. Use the Before / After comparison bar to inspect exact Avg FPS, 1% Low, GPU/CPU °C, and Watt deltas."
+                "• Live Frame-Time Graph & Benchmark Comparison: Record CSV runs before/after tuning and compare exact FPS, 1% Low, Temp & Watt deltas."
             ),
             "Set My PC" => (
                 "Set My PC Tab — 9 One-Click Modes",

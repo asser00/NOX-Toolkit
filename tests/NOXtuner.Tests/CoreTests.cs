@@ -1675,6 +1675,90 @@ public class Phase2LiveFeatureTests
         Assert.False(OsdFormatter.NeedsNetwork(cfg));
     }
 
+    [Fact]
+    public void GameBooster_DetectsGamesUniversallyAndNeverFalselyBoostsBrowsersOrOs()
+    {
+        var cfg = new GameBoostConfig { CustomGameProcesses = ["mycustomgame.exe"] };
+
+        // Known games, Steam/Epic/Riot paths, Unreal Engine binaries, and custom games
+        Assert.True(GameBoosterService.ShouldDetectAsGame("cs2", @"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe", true, 180, cfg));
+        Assert.True(GameBoosterService.ShouldDetectAsGame("SomeIndieGame", @"D:\SteamLibrary\steamapps\common\SomeIndieGame\SomeIndieGame.exe", false, 0, cfg));
+        Assert.True(GameBoosterService.ShouldDetectAsGame("MyTitle-Win64-Shipping", @"D:\Builds\MyTitle-Win64-Shipping.exe", false, 0, cfg));
+        Assert.True(GameBoosterService.ShouldDetectAsGame("mycustomgame", null, false, 0, cfg));
+
+        // Fullscreen 3D unknown game with active FPS detected automatically
+        Assert.True(GameBoosterService.ShouldDetectAsGame("UnknownVulkanGame", @"D:\Random\UnknownVulkanGame.exe", isFullscreen: true, activeFps: 90, cfg));
+
+        // Browsers, editors, media players, launchers & OS shells MUST NOT be boosted even fullscreen with high FPS
+        Assert.False(GameBoosterService.ShouldDetectAsGame("chrome", @"C:\Program Files\Google\Chrome\Application\chrome.exe", isFullscreen: true, activeFps: 60, cfg));
+        Assert.False(GameBoosterService.ShouldDetectAsGame("vlc", @"C:\Program Files\VideoLAN\VLC\vlc.exe", isFullscreen: true, activeFps: 60, cfg));
+        Assert.False(GameBoosterService.ShouldDetectAsGame("steamwebhelper", @"C:\Program Files (x86)\Steam\steamapps\common\steamwebhelper.exe", isFullscreen: true, activeFps: 60, cfg));
+        Assert.False(GameBoosterService.ShouldDetectAsGame("explorer", @"C:\Windows\explorer.exe", isFullscreen: true, activeFps: 60, cfg));
+
+        // Java Minecraft only boosts when rendering 3D frames or launched from a Minecraft path
+        Assert.False(GameBoosterService.ShouldDetectAsGame("javaw", @"C:\Program Files\Java\jdk-17\bin\javaw.exe", isFullscreen: false, activeFps: 0, cfg));
+        Assert.True(GameBoosterService.ShouldDetectAsGame("javaw", @"E:\Games\Minecraft\java\bin\javaw.exe", isFullscreen: true, activeFps: 120, cfg));
+    }
+
+    [Fact]
+    public void GameBooster_ProtectsCriticalOsAntiCheatAndDriverProcesses()
+    {
+        Assert.True(GameBoosterService.IsProtectedBackgroundProcess("System"));
+        Assert.True(GameBoosterService.IsProtectedBackgroundProcess("dwm"));
+        Assert.True(GameBoosterService.IsProtectedBackgroundProcess("audiodg"));
+        Assert.True(GameBoosterService.IsProtectedBackgroundProcess("EasyAntiCheat_EOS"));
+        Assert.True(GameBoosterService.IsProtectedBackgroundProcess("vgc"));
+        Assert.True(GameBoosterService.IsProtectedBackgroundProcess("RadeonSoftware"));
+        Assert.True(GameBoosterService.IsProtectedBackgroundProcess("NVDisplay.Container"));
+        Assert.True(GameBoosterService.IsProtectedBackgroundProcess("NOXToolkit"));
+
+        Assert.False(GameBoosterService.IsProtectedBackgroundProcess("chrome"));
+        Assert.False(GameBoosterService.IsProtectedBackgroundProcess("spotify"));
+    }
+
+    [Fact]
+    public void GameBooster_SelectsFastestPowerPlanAcrossAmdRyzenIntelAndGenericPcs()
+    {
+        var balanced = new PowerPlanInfo(Guid.NewGuid(), "Balanced", true);
+        var highPerf = new PowerPlanInfo(Guid.NewGuid(), "High performance", false);
+        var ryzenHigh = new PowerPlanInfo(Guid.NewGuid(), "AMD Ryzen High Performance", false);
+        var ultimate = new PowerPlanInfo(Guid.NewGuid(), "Ultimate Performance", false);
+
+        Assert.Equal(ultimate.Guid, GameBoosterService.SelectBestGamingPowerPlan([balanced, highPerf, ryzenHigh, ultimate])!.Guid);
+        Assert.Equal(ryzenHigh.Guid, GameBoosterService.SelectBestGamingPowerPlan([balanced, highPerf, ryzenHigh])!.Guid);
+        Assert.Equal(highPerf.Guid, GameBoosterService.SelectBestGamingPowerPlan([balanced, highPerf])!.Guid);
+        Assert.Equal(balanced.Guid, GameBoosterService.SelectBestGamingPowerPlan([balanced])!.Guid);
+    }
+
+    [Fact]
+    public void GameBooster_ConfigRoundTripsAndDoubleDisposeIsSafe()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_GameBoostCfg_{Guid.NewGuid():N}");
+        try
+        {
+            var store = new ConfigStore(tempDir);
+            var settings = store.Load();
+            settings.GameBoost.Enabled = true;
+            settings.GameBoost.CustomGameProcesses = ["eldenring", "javaw"];
+            settings.GameBoost.ExcludedBackgroundApps = ["discord", "obs64"];
+            store.Save(settings);
+
+            var reloaded = store.Load();
+            Assert.True(reloaded.GameBoost.Enabled);
+            Assert.Equal(["eldenring", "javaw"], reloaded.GameBoost.CustomGameProcesses);
+            Assert.Equal(["discord", "obs64"], reloaded.GameBoost.ExcludedBackgroundApps);
+
+            var booster = new GameBoosterService();
+            Assert.False(booster.Status.IsBoosting);
+            booster.Dispose();
+            booster.Dispose();
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
     private sealed class MockFanTuningProvider : IGpuTuningProvider
     {
         public int ManualSetCalls { get; private set; }

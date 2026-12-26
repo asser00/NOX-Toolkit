@@ -51,6 +51,55 @@
             <TabItem Header="Dashboard">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="0,12,0,0">
+                        <!-- AUTO GAME BOOSTER (EASY MODE — ALL PCs) -->
+                        <Border x:Name="GameBoostCardBorder" Background="{StaticResource BgCard}" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1.2" CornerRadius="8" Padding="15,12" Margin="0,0,0,14">
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="AUTO GAME BOOSTER — EASY MODE (ALL PCs)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                                            <Border x:Name="GameBoostPillBorder" Background="#1D2A24" CornerRadius="4" Padding="7,1" Margin="10,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock x:Name="GameBoostPillText" Text="WATCHING" FontFamily="Consolas" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource GoodBrush}"/>
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock x:Name="GameBoostStatusText" Text="Watching for games (Universal Intel / AMD / NVIDIA / Custom PC) — 0% idle overhead." FontSize="12" Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                                        <CheckBox x:Name="ChkGameBoostEnabled" Content="Auto-Boost" IsChecked="True" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,12,0" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged"/>
+                                        <Button x:Name="BtnGameBoostAction" Content="Restore Now" Padding="10,5" Click="OnGameBoostActionClick" ToolTip="Restore normal priorities/power immediately or boost current game"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <WrapPanel Margin="0,9,0,6">
+                                    <CheckBox x:Name="ChkGameBoostPriority" Content="High Priority + P-Cores" IsChecked="True" Margin="0,0,16,4" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged"/>
+                                    <CheckBox x:Name="ChkGameBoostBgThrottle" Content="Throttle Background Apps (Eco Mode)" IsChecked="True" Margin="0,0,16,4" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged"/>
+                                    <CheckBox x:Name="ChkGameBoostTrimRam" Content="Trim Idle RAM on Launch" IsChecked="True" Margin="0,0,16,4" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged"/>
+                                    <CheckBox x:Name="ChkGameBoostPowerTimer" Content="High Perf Power + 1ms Timer" IsChecked="True" Margin="0,0,0,4" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged"/>
+                                </WrapPanel>
+
+                                <Grid Margin="0,2,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="12"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Extra Games:" FontSize="11" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBox Grid.Column="1" x:Name="TxtGameBoostCustomGames" FontSize="11.5" Padding="6,3" ToolTip="Optional extra game .exe names (comma-separated), e.g. mygame, javaw"/>
+                                    <TextBlock Grid.Column="3" Text="Keep Unthrottled:" FontSize="11" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBox Grid.Column="4" x:Name="TxtGameBoostExcludedApps" FontSize="11.5" Padding="6,3" ToolTip="Background apps to never throttle (comma-separated), e.g. discord, obs64"/>
+                                    <Button Grid.Column="6" Content="Save Lists" Padding="10,4" Click="OnSaveGameBoostListsClick"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
                         <!-- Top KPI Cards -->
                         <UniformGrid Columns="3" Margin="0,0,0,14">
                             <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,8,0">

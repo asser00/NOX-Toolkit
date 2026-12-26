@@ -8,6 +8,7 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
     <Platforms>x64</Platforms>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
@@ -17,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>2.1.4</Version>
-    <InformationalVersion>2.1.4 — Full-Sweep Hotfix &amp; Lifecycle Hardening</InformationalVersion>
+    <Version>2.2.0</Version>
+    <InformationalVersion>2.2.0 — Universal Auto Game Booster &amp; Ultra-Light Engine</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
