@@ -4,6 +4,7 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-38bdf8.svg)](#cross-platform-support-windows--macos--linux)
 [![.NET](https://img.shields.io/badge/.NET-10.0-512bd4.svg)](https://dotnet.microsoft.com/)
+<img width="1917" height="1028" alt="image" src="https://github.com/user-attachments/assets/a5879537-6bcc-4882-a3eb-197928d58da9" />
 
 **NOX Toolkit** is a free, open-source, **anti-cheat-safe**, all-in-one **System Performance, Hardware Monitoring, In-Game OSD, Game Booster, Network Forensic Inspector, SwapGuard & PC Care Suite**.
 
