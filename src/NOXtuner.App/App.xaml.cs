@@ -176,6 +176,24 @@ public partial class App : System.Windows.Application
                 _profiles.Save();
                 _mainWindow?.SyncNetworkConfigToUi();
             },
+            onToggleTotalScope: () =>
+            {
+                if (_profiles == null) return;
+                _profiles.Settings.Network.TaskbarTotalShowSession = !_profiles.Settings.Network.TaskbarTotalShowSession;
+                _profiles.Save();
+                _taskbarNetwork?.ApplyDisplayOptions(
+                    _profiles.Settings.Network.ShowTaskbarTotalTraffic,
+                    _profiles.Settings.Network.TaskbarTotalShowSession);
+            },
+            onToggleShowTotal: () =>
+            {
+                if (_profiles == null) return;
+                _profiles.Settings.Network.ShowTaskbarTotalTraffic = !_profiles.Settings.Network.ShowTaskbarTotalTraffic;
+                _profiles.Save();
+                _taskbarNetwork?.ApplyDisplayOptions(
+                    _profiles.Settings.Network.ShowTaskbarTotalTraffic,
+                    _profiles.Settings.Network.TaskbarTotalShowSession);
+            },
             onOpenNetworkTab: () =>
             {
                 ShowMainWindow();
@@ -186,6 +204,9 @@ public partial class App : System.Windows.Application
                 SetTaskbarMonitorVisible(false);
                 _mainWindow?.SyncNetworkConfigToUi();
             });
+        _taskbarNetwork.ApplyDisplayOptions(
+            _profiles.Settings.Network.ShowTaskbarTotalTraffic,
+            _profiles.Settings.Network.TaskbarTotalShowSession);
         _taskbarNetwork.SetDesiredVisible(_profiles.Settings.Network.ShowTaskbarMonitor);
 
         SetupTrayIcon();

@@ -13,11 +13,14 @@ namespace NOXtuner.App;
 
 /// <summary>
 /// Native Windows 11 / 10 Taskbar Network Monitor widget (TrafficMonitor-style).
-/// Docks cleanly left of TrayNotifyWnd, adapts to DPI &amp; light/dark taskbar theme,
-/// never steals focus, and auto-hides automatically when fullscreen apps/games run.
+/// Docks cleanly left of TrayNotifyWnd, displays live ↑ Up / ↓ Down speed + Total Traffic (Today or Session),
+/// adapts to DPI &amp; light/dark taskbar theme, never steals focus, and auto-hides in fullscreen games.
 /// </summary>
 public partial class TaskbarNetworkWindow : Window
 {
+    private const double WidthWithTotal = 166.0;
+    private const double WidthSpeedOnly = 100.0;
+
     private static readonly IntPtr HwndTopMost = new(-1);
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoMove = 0x0002;
@@ -30,28 +33,43 @@ public partial class TaskbarNetworkWindow : Window
     private static readonly SolidColorBrush TransparentHitBrush = CreateFrozen(WpfColor.FromArgb(1, 0, 0, 0));
     private static readonly SolidColorBrush TextDarkThemeBrush = CreateFrozen(WpfColor.FromRgb(242, 244, 248));
     private static readonly SolidColorBrush TextLightThemeBrush = CreateFrozen(WpfColor.FromRgb(20, 24, 31));
+    private static readonly SolidColorBrush MutedDarkBrush = CreateFrozen(WpfColor.FromRgb(154, 164, 178));
+    private static readonly SolidColorBrush MutedLightBrush = CreateFrozen(WpfColor.FromRgb(82, 92, 108));
+    private static readonly SolidColorBrush DividerDarkBrush = CreateFrozen(WpfColor.FromArgb(55, 255, 255, 255));
+    private static readonly SolidColorBrush DividerLightBrush = CreateFrozen(WpfColor.FromArgb(45, 0, 0, 0));
     private static readonly SolidColorBrush UpDarkBrush = CreateFrozen(WpfColor.FromRgb(56, 189, 248));
     private static readonly SolidColorBrush UpLightBrush = CreateFrozen(WpfColor.FromRgb(3, 105, 161));
     private static readonly SolidColorBrush DownDarkBrush = CreateFrozen(WpfColor.FromRgb(52, 211, 153));
     private static readonly SolidColorBrush DownLightBrush = CreateFrozen(WpfColor.FromRgb(4, 120, 87));
+    private static readonly SolidColorBrush TotalDarkBrush = CreateFrozen(WpfColor.FromRgb(255, 132, 77));
+    private static readonly SolidColorBrush TotalLightBrush = CreateFrozen(WpfColor.FromRgb(217, 78, 20));
+    private static readonly SolidColorBrush CapWarnBrush = CreateFrozen(WpfColor.FromRgb(248, 113, 113));
 
     private readonly Action _onToggleUnits;
+    private readonly Action _onToggleTotalScope;
+    private readonly Action _onToggleShowTotal;
     private readonly Action _onOpenNetworkTab;
     private readonly Action _onHideRequested;
     private readonly DispatcherTimer _dockTimer;
 
     private bool _allowClose;
     private bool _desiredVisible;
+    private bool _showTotal = true;
+    private bool _showSessionTotal;
     private bool _isLightTaskbar;
     private DateTime _lastThemeCheckUtc = DateTime.MinValue;
 
     public TaskbarNetworkWindow(
         Action onToggleUnits,
+        Action onToggleTotalScope,
+        Action onToggleShowTotal,
         Action onOpenNetworkTab,
         Action onHideRequested)
     {
         InitializeComponent();
         _onToggleUnits = onToggleUnits;
+        _onToggleTotalScope = onToggleTotalScope;
+        _onToggleShowTotal = onToggleShowTotal;
         _onOpenNetworkTab = onOpenNetworkTab;
         _onHideRequested = onHideRequested;
 
@@ -84,6 +102,23 @@ public partial class TaskbarNetworkWindow : Window
         _dockTimer.Stop();
     }
 
+    public void ApplyDisplayOptions(bool showTotal, bool showSession)
+    {
+        bool widthChanged = _showTotal != showTotal;
+        _showTotal = showTotal;
+        _showSessionTotal = showSession;
+
+        TotalDivider.Visibility = showTotal ? Visibility.Visible : Visibility.Collapsed;
+        TotalPanel.Visibility = showTotal ? Visibility.Visible : Visibility.Collapsed;
+        TotalLabelText.Text = showSession ? "SESSION" : "TODAY";
+        Width = showTotal ? WidthWithTotal : WidthSpeedOnly;
+
+        if (widthChanged && _desiredVisible)
+        {
+            SyncTaskbarDock();
+        }
+    }
+
     public void SetDesiredVisible(bool visible)
     {
         _desiredVisible = visible;
@@ -106,12 +141,22 @@ public partial class TaskbarNetworkWindow : Window
         SpeedUpText.Text = NetworkFormatHelper.FormatSpeed(snap.UploadBytesPerSec, useBitsPerSecond);
         SpeedDownText.Text = NetworkFormatHelper.FormatSpeed(snap.DownloadBytesPerSec, useBitsPerSecond);
 
+        if (_showTotal)
+        {
+            long totalBytes = _showSessionTotal ? snap.SessionTotalBytes : snap.TodayTotalBytes;
+            TotalLabelText.Text = _showSessionTotal ? "SESSION" : "TODAY";
+            TotalValueText.Text = NetworkFormatHelper.FormatBytes(totalBytes);
+            TotalValueText.Foreground = snap.DailyCapExceeded && !_showSessionTotal
+                ? CapWarnBrush
+                : (_isLightTaskbar ? TotalLightBrush : TotalDarkBrush);
+        }
+
         RootBorder.ToolTip =
             $"NOX Network Monitor ({snap.AdapterName})\n" +
             $"Download: {NetworkFormatHelper.FormatSpeed(snap.DownloadBytesPerSec, useBitsPerSecond)}  (Peak: {NetworkFormatHelper.FormatSpeed(snap.PeakDownloadBytesPerSec, useBitsPerSecond)})\n" +
             $"Upload:   {NetworkFormatHelper.FormatSpeed(snap.UploadBytesPerSec, useBitsPerSecond)}  (Peak: {NetworkFormatHelper.FormatSpeed(snap.PeakUploadBytesPerSec, useBitsPerSecond)})\n" +
-            $"Session:  {NetworkFormatHelper.FormatBytes(snap.SessionTotalBytes)}\n" +
-            $"Today:    {NetworkFormatHelper.FormatBytes(snap.TodayTotalBytes)}\n" +
+            $"Session:  {NetworkFormatHelper.FormatBytes(snap.SessionTotalBytes)}  (↓{NetworkFormatHelper.FormatBytes(snap.SessionDownloadBytes)} / ↑{NetworkFormatHelper.FormatBytes(snap.SessionUploadBytes)})\n" +
+            $"Today:    {NetworkFormatHelper.FormatBytes(snap.TodayTotalBytes)}  (↓{NetworkFormatHelper.FormatBytes(snap.TodayDownloadBytes)} / ↑{NetworkFormatHelper.FormatBytes(snap.TodayUploadBytes)})\n" +
             $"Month:    {NetworkFormatHelper.FormatBytes(snap.MonthTotalBytes)}\n" +
             "Click to open Network tab • Right-click for options";
     }
@@ -186,6 +231,9 @@ public partial class TaskbarNetworkWindow : Window
         SpeedDownText.Foreground = light ? TextLightThemeBrush : TextDarkThemeBrush;
         ArrowUpText.Foreground = light ? UpLightBrush : UpDarkBrush;
         ArrowDownText.Foreground = light ? DownLightBrush : DownDarkBrush;
+        TotalLabelText.Foreground = light ? MutedLightBrush : MutedDarkBrush;
+        TotalDivider.Background = light ? DividerLightBrush : DividerDarkBrush;
+        TotalValueText.Foreground = light ? TotalLightBrush : TotalDarkBrush;
     }
 
     private bool IsFullscreenCoveringTaskbar(IntPtr hTaskbar)
@@ -242,6 +290,10 @@ public partial class TaskbarNetworkWindow : Window
 
     private void OnToggleUnitsClick(object sender, RoutedEventArgs e) => _onToggleUnits();
 
+    private void OnToggleTotalScopeClick(object sender, RoutedEventArgs e) => _onToggleTotalScope();
+
+    private void OnToggleShowTotalClick(object sender, RoutedEventArgs e) => _onToggleShowTotal();
+
     private void OnOpenNetworkTabClick(object sender, RoutedEventArgs e) => _onOpenNetworkTab();
 
     private void OnHideClick(object sender, RoutedEventArgs e) => _onHideRequested();
@@ -273,10 +325,10 @@ public partial class TaskbarNetworkWindow : Window
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string? lpszClass, string? lpszWindow);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     private static extern bool GetWindowRect(IntPtr hWnd, out Rect lpRect);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
 
     [DllImport("user32.dll")]

@@ -8,6 +8,8 @@ public sealed class NetworkMonitorConfig
     public bool UseBitsPerSecond { get; set; } = false;
     public bool ExcludeLocalhost { get; set; } = true;
     public bool ShowTaskbarMonitor { get; set; } = true;
+    public bool ShowTaskbarTotalTraffic { get; set; } = true;
+    public bool TaskbarTotalShowSession { get; set; } = false;
     public bool HideTaskbarMonitorWhileGaming { get; set; } = true;
     public bool ShowFloatingPill { get; set; } = false;
     public double FloatingPillX { get; set; } = -1;
@@ -23,6 +25,8 @@ public sealed class NetworkMonitorConfig
         UseBitsPerSecond = UseBitsPerSecond,
         ExcludeLocalhost = ExcludeLocalhost,
         ShowTaskbarMonitor = ShowTaskbarMonitor,
+        ShowTaskbarTotalTraffic = ShowTaskbarTotalTraffic,
+        TaskbarTotalShowSession = TaskbarTotalShowSession,
         HideTaskbarMonitorWhileGaming = HideTaskbarMonitorWhileGaming,
         ShowFloatingPill = ShowFloatingPill,
         FloatingPillX = FloatingPillX,
