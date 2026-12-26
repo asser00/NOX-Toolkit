@@ -50,7 +50,10 @@ public enum OsdMetricId
     NetworkPing,
     NetworkJitter,
     NetworkDownload,
-    NetworkUpload
+    NetworkUpload,
+    NetworkSessionTotal,
+    NetworkTodayTotal,
+    NetworkTopApp
 }
 
 public sealed class OsdLineConfig

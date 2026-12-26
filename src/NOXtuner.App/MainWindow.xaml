@@ -275,6 +275,24 @@
                                         </CheckBox>
 
                                         <Separator Background="{StaticResource BorderSubtle}" Margin="0,0,0,10"/>
+                                        <TextBlock Text="ZERO-OVERHEAD GAMING FOCUS (LEVEL 2 — 100% AUTO-UNDO)" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="0,0,0,6"/>
+                                        <CheckBox x:Name="ChkGbSuspendNox" IsChecked="True" Margin="0,0,0,6" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="Suspend Heavy NOX Monitors (Per-App Net ETW, Pill, Auto-RAM, Schedule)" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox x:Name="ChkGbPauseSearch" IsChecked="True" Margin="0,0,0,6" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="Pause Windows Search Indexer (WSearch) while gaming" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox x:Name="ChkGbPauseUpdates" IsChecked="True" Margin="0,0,0,6" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="Pause Windows Update / Store Transfers (BITS + DoSvc) while gaming" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox x:Name="ChkGbPauseSysMain" IsChecked="False" Margin="0,0,0,6" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="Pause SysMain / Superfetch (optional — reduces disk I/O)" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox x:Name="ChkGbFreezeApps" IsChecked="False" Margin="0,0,0,10" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="Freeze Selected Heavy Apps While Gaming (auto-unfreezes on exit)" TextWrapping="Wrap"/>
+                                        </CheckBox>
+
+                                        <Separator Background="{StaticResource BorderSubtle}" Margin="0,0,0,10"/>
                                         <TextBlock Text="QUICK BOOST PRESETS" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMuted}" Margin="0,0,0,8"/>
                                         <UniformGrid Columns="3">
                                             <Button Content="Max FPS" Padding="8,6" Margin="0,0,4,0" Style="{StaticResource AccentButton}" Tag="maxfps" Click="OnGameBoostPresetClick"/>
@@ -319,39 +337,57 @@
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="12"/>
+                                            <ColumnDefinition Width="10"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="10"/>
                                             <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
 
                                         <!-- Extra Custom Games -->
                                         <StackPanel Grid.Column="0">
-                                            <TextBlock Text="EXTRA CUSTOM GAMES" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="0,0,0,6"/>
-                                            <ListBox x:Name="GameBoostCustomGamesListBox" Height="105" FontFamily="Consolas" FontSize="11.5" Margin="0,0,0,6"/>
+                                            <TextBlock Text="EXTRA CUSTOM GAMES" FontSize="10" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="0,0,0,6"/>
+                                            <ListBox x:Name="GameBoostCustomGamesListBox" Height="105" FontFamily="Consolas" FontSize="11" Margin="0,0,0,6"/>
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
-                                                <TextBox Grid.Column="0" x:Name="TxtAddCustomGame" FontSize="11.5" Padding="6,3" ToolTip="Process name, e.g. mygame or javaw"/>
-                                                <Button Grid.Column="1" Content="+" Padding="9,3" Margin="4,0,0,0" Click="OnAddCustomGameClick" ToolTip="Add custom game"/>
-                                                <Button Grid.Column="2" Content="−" Padding="9,3" Margin="4,0,0,0" Click="OnRemoveCustomGameClick" ToolTip="Remove selected game"/>
+                                                <TextBox Grid.Column="0" x:Name="TxtAddCustomGame" FontSize="11" Padding="5,3" ToolTip="Process name, e.g. mygame or javaw"/>
+                                                <Button Grid.Column="1" Content="+" Padding="7,3" Margin="3,0,0,0" Click="OnAddCustomGameClick" ToolTip="Add custom game"/>
+                                                <Button Grid.Column="2" Content="−" Padding="7,3" Margin="3,0,0,0" Click="OnRemoveCustomGameClick" ToolTip="Remove selected game"/>
                                             </Grid>
                                         </StackPanel>
 
                                         <!-- Keep Unthrottled Background Apps -->
                                         <StackPanel Grid.Column="2">
-                                            <TextBlock Text="KEEP UNTHROTTLED (VOICE / STREAM)" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource GoodBrush}" Margin="0,0,0,6"/>
-                                            <ListBox x:Name="GameBoostExcludedListBox" Height="105" FontFamily="Consolas" FontSize="11.5" Margin="0,0,0,6"/>
+                                            <TextBlock Text="KEEP UNTHROTTLED" FontSize="10" FontWeight="Bold" Foreground="{StaticResource GoodBrush}" Margin="0,0,0,6"/>
+                                            <ListBox x:Name="GameBoostExcludedListBox" Height="105" FontFamily="Consolas" FontSize="11" Margin="0,0,0,6"/>
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
-                                                <TextBox Grid.Column="0" x:Name="TxtAddExcludedApp" FontSize="11.5" Padding="6,3" ToolTip="Background app to keep full speed, e.g. discord, obs64"/>
-                                                <Button Grid.Column="1" Content="+" Padding="9,3" Margin="4,0,0,0" Click="OnAddExcludedAppClick" ToolTip="Add unthrottled app"/>
-                                                <Button Grid.Column="2" Content="−" Padding="9,3" Margin="4,0,0,0" Click="OnRemoveExcludedAppClick" ToolTip="Remove selected app"/>
+                                                <TextBox Grid.Column="0" x:Name="TxtAddExcludedApp" FontSize="11" Padding="5,3" ToolTip="App to keep full speed, e.g. discord, obs64"/>
+                                                <Button Grid.Column="1" Content="+" Padding="7,3" Margin="3,0,0,0" Click="OnAddExcludedAppClick" ToolTip="Add unthrottled app"/>
+                                                <Button Grid.Column="2" Content="−" Padding="7,3" Margin="3,0,0,0" Click="OnRemoveExcludedAppClick" ToolTip="Remove selected app"/>
+                                            </Grid>
+                                        </StackPanel>
+
+                                        <!-- Freeze While Gaming (Auto-Unfreeze on Exit) -->
+                                        <StackPanel Grid.Column="4">
+                                            <TextBlock Text="FREEZE WHILE GAMING" FontSize="10" FontWeight="Bold" Foreground="{StaticResource WarnBrush}" Margin="0,0,0,6"/>
+                                            <ListBox x:Name="GameBoostFreezeListBox" Height="105" FontFamily="Consolas" FontSize="11" Margin="0,0,0,6"/>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox Grid.Column="0" x:Name="TxtAddFreezeApp" FontSize="11" Padding="5,3" ToolTip="Heavy app to suspend while gaming (e.g. chrome, msedge)"/>
+                                                <Button Grid.Column="1" Content="+" Padding="7,3" Margin="3,0,0,0" Click="OnAddFreezeAppClick" ToolTip="Add app to freeze while gaming"/>
+                                                <Button Grid.Column="2" Content="−" Padding="7,3" Margin="3,0,0,0" Click="OnRemoveFreezeAppClick" ToolTip="Remove selected freeze app"/>
                                             </Grid>
                                         </StackPanel>
                                     </Grid>
@@ -362,7 +398,146 @@
                 </ScrollViewer>
             </TabItem>
 
-            <!-- TAB 3: SET MY PC (9 ONE-CLICK MODES) -->
+            <!-- TAB 3: NETWORK TRAFFIC & PER-APP INITIATOR MONITOR -->
+            <TabItem x:Name="TabNetwork" Header="Network">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,12,0,0">
+                        <!-- 4 Live Network KPI Cards -->
+                        <UniformGrid Columns="4" Margin="0,0,0,12">
+                            <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14,11" Margin="0,0,6,0">
+                                <StackPanel>
+                                    <TextBlock Text="LIVE DOWNLOAD" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="NetKpiDownText" Text="0.0 KB/s" FontSize="20" FontWeight="Bold" FontFamily="Consolas" Foreground="{StaticResource GoodBrush}" Margin="0,4,0,2"/>
+                                    <TextBlock x:Name="NetKpiPeakDownText" Text="Peak: 0.0 KB/s" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextMuted}"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14,11" Margin="3,0,3,0">
+                                <StackPanel>
+                                    <TextBlock Text="LIVE UPLOAD" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="NetKpiUpText" Text="0.0 KB/s" FontSize="20" FontWeight="Bold" FontFamily="Consolas" Foreground="#38BDF8" Margin="0,4,0,2"/>
+                                    <TextBlock x:Name="NetKpiPeakUpText" Text="Peak: 0.0 KB/s" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextMuted}"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14,11" Margin="3,0,3,0">
+                                <StackPanel>
+                                    <TextBlock Text="TODAY &amp; SESSION TRAFFIC" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="NetKpiTodayText" Text="0 B" FontSize="20" FontWeight="Bold" FontFamily="Consolas" Foreground="{StaticResource AccentBrush}" Margin="0,4,0,2"/>
+                                    <TextBlock x:Name="NetKpiSessionText" Text="Session: 0 B (↓0 B / ↑0 B)" FontFamily="Consolas" FontSize="10.5" Foreground="{StaticResource TextMuted}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14,11" Margin="6,0,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="MONTHLY &amp; ALL-TIME" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="NetKpiMonthText" Text="0 B" FontSize="20" FontWeight="Bold" FontFamily="Consolas" Margin="0,4,0,2"/>
+                                    <TextBlock x:Name="NetKpiAllTimeText" Text="All-Time: 0 B  |  Ping: ---" FontFamily="Consolas" FontSize="10.5" Foreground="{StaticResource TextMuted}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+                        </UniformGrid>
+
+                        <!-- Controls & Settings Strip -->
+                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,12">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="220"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Adapter:" FontSize="12" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <ComboBox Grid.Column="1" x:Name="ComboNetAdapter" SelectionChanged="OnNetAdapterChanged"/>
+                                    <StackPanel Grid.Column="3" Orientation="Horizontal">
+                                        <Button x:Name="BtnNetToggleUnits" Content="Units: MB/s" Padding="9,4" Margin="0,0,6,0" Click="OnNetToggleUnitsClick"/>
+                                        <Button Content="Reset Session" Padding="9,4" Margin="0,0,6,0" Click="OnNetResetSessionClick"/>
+                                        <Button Content="Reset Today" Padding="9,4" Margin="0,0,6,0" Click="OnNetResetTodayClick"/>
+                                        <Button Content="Export CSV" Padding="9,4" Style="{StaticResource AccentButton}" Click="OnNetExportCsvClick"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <WrapPanel VerticalAlignment="Center">
+                                    <CheckBox x:Name="ChkNetFloatingPill" Content="Floating Speed Pill" Margin="0,0,14,2" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
+                                    <CheckBox x:Name="ChkNetHidePillInGame" Content="Hide Pill in Games" IsChecked="True" Margin="0,0,14,2" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
+                                    <CheckBox x:Name="ChkNetExcludeLocalhost" Content="Exclude Localhost (127.0.0.1 / ::1)" IsChecked="True" Margin="0,0,14,2" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
+                                    <CheckBox x:Name="ChkNetTrackBackground" Content="Track Per-App 24/7 (Auto-Pauses in Games)" IsChecked="True" Margin="0,0,14,2" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
+                                    <CheckBox x:Name="ChkNetDailyCap" Content="Daily Cap Alert:" Margin="0,0,6,2" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
+                                    <Slider x:Name="SliderNetDailyCapGb" Minimum="1" Maximum="200" Value="10" Width="85" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center" ValueChanged="OnNetDailyCapSliderChanged"/>
+                                    <TextBlock x:Name="LblNetDailyCapGb" Text="10 GB" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Per-App Internet Usage Table + Initiator Inspector -->
+                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,12">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="180"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="PER-APP INTERNET USAGE &amp; INITIATOR" FontSize="11" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="NetEtwStatusText" Text="  •  Active" FontSize="11" Foreground="{StaticResource GoodBrush}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <TextBox Grid.Column="1" x:Name="TxtNetFilter" FontSize="11.5" Padding="6,3" Margin="0,0,8,0" ToolTip="Filter by app, service, or initiator" TextChanged="OnNetFilterChanged"/>
+                                    <Button Grid.Column="2" Content="Clear App List" Padding="9,3" FontSize="11" Click="OnNetClearAppsClick"/>
+                                </Grid>
+
+                                <TextBlock Text="APP / SERVICE                    DOWN/s       UP/s         TOTAL        INITIATED BY (ORIGIN)"
+                                           FontFamily="Consolas" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMuted}" Margin="6,0,0,4"/>
+                                <ListBox x:Name="PerAppNetworkListBox" Height="195" FontFamily="Consolas" FontSize="11.5" SelectionChanged="OnPerAppNetworkSelectionChanged"/>
+                                <TextBlock x:Name="NetTotalFooterText" Text="Total tracked apps: 0" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="2,6,0,0"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Origin & Connections Inspector + Quick Actions -->
+                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="NetInspectorTitleText" Text="INITIATOR &amp; CONNECTIONS INSPECTOR — Select an app above" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
+                                    <WrapPanel Grid.Column="1">
+                                        <Button Content="Inspect Connections" Padding="8,3" FontSize="11" Margin="0,0,5,0" Click="OnNetInspectSelectedClick"/>
+                                        <Button Content="Throttle" Padding="8,3" FontSize="11" Margin="0,0,5,0" Click="OnNetThrottleSelectedClick"/>
+                                        <Button x:Name="BtnNetFreezeToggle" Content="Freeze / Resume" Padding="8,3" FontSize="11" Margin="0,0,5,0" Click="OnNetFreezeSelectedClick"/>
+                                        <Button x:Name="BtnNetFirewallToggle" Content="Block Net" Padding="8,3" FontSize="11" Margin="0,0,5,0" Style="{StaticResource AccentButton}" Click="OnNetFirewallToggleClick"/>
+                                        <Button Content="End Task" Padding="8,3" FontSize="11" Margin="0,0,5,0" Click="OnNetEndTaskSelectedClick"/>
+                                        <Button Content="Open Folder" Padding="8,3" FontSize="11" Click="OnNetOpenFolderSelectedClick"/>
+                                    </WrapPanel>
+                                </Grid>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="1.15*"/>
+                                        <ColumnDefinition Width="12"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Background="#11141A" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                                        <TextBlock x:Name="NetOriginDetailsText"
+                                                   Text="Click any app above to see its exact Parent → Child launch chain, hosted Windows Service name, publisher/company, executable path, and full command line."
+                                                   FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap"/>
+                                    </Border>
+                                    <Border Grid.Column="2" Background="#11141A" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                                        <StackPanel>
+                                            <TextBlock Text="ACTIVE REMOTE CONNECTIONS (IP : PORT / DOMAIN)" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMuted}" Margin="0,0,0,4"/>
+                                            <ListBox x:Name="NetRemoteConnectionsListBox" Height="90" BorderThickness="0" Background="Transparent" FontFamily="Consolas" FontSize="10.5"/>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+                                <TextBlock x:Name="NetActionStatusText" Text="" FontSize="11.5" Foreground="{StaticResource GoodBrush}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- TAB 4: SET MY PC (9 ONE-CLICK MODES) -->
             <TabItem Header="Set My PC">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="0,12,0,0">

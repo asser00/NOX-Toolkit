@@ -77,6 +77,15 @@ public sealed class GameBoostConfig
     public bool SwitchHighPerformancePower { get; set; } = true;
     public bool EnableHighResTimer { get; set; } = true;
     public bool AutoDetectFullscreenGames { get; set; } = true;
+
+    // Level-2 Zero-Overhead Gaming Focus (100% Auto-Undone on Exit & Crash-Recovered)
+    public bool SuspendHeavyNoxFeatures { get; set; } = true;
+    public bool PauseWindowsSearch { get; set; } = true;
+    public bool PauseUpdateTransfers { get; set; } = true; // BITS + DoSvc
+    public bool PauseSysMain { get; set; } = false;
+    public bool FreezeSelectedApps { get; set; } = false;
+    public List<string> AppsToFreezeWhileGaming { get; set; } = [];
+
     public List<string> CustomGameProcesses { get; set; } = [];
     public List<string> ExcludedBackgroundApps { get; set; } = ["discord", "obs64", "obs", "streamlabs obs", "voicemeeter"];
 
@@ -89,6 +98,12 @@ public sealed class GameBoostConfig
         SwitchHighPerformancePower = SwitchHighPerformancePower,
         EnableHighResTimer = EnableHighResTimer,
         AutoDetectFullscreenGames = AutoDetectFullscreenGames,
+        SuspendHeavyNoxFeatures = SuspendHeavyNoxFeatures,
+        PauseWindowsSearch = PauseWindowsSearch,
+        PauseUpdateTransfers = PauseUpdateTransfers,
+        PauseSysMain = PauseSysMain,
+        FreezeSelectedApps = FreezeSelectedApps,
+        AppsToFreezeWhileGaming = [.. (AppsToFreezeWhileGaming ?? [])],
         CustomGameProcesses = [.. (CustomGameProcesses ?? [])],
         ExcludedBackgroundApps = [.. (ExcludedBackgroundApps ?? [])]
     };
@@ -105,6 +120,7 @@ public sealed class NOXtunerSettings
     public ThermalGuardConfig ThermalGuard { get; set; } = new();
     public RamCareConfig RamCare { get; set; } = new();
     public GameBoostConfig GameBoost { get; set; } = new();
+    public NetworkMonitorConfig Network { get; set; } = new();
     public DisplayScheduleConfig DisplaySchedule { get; set; } = new();
     public List<AppProfile> Profiles { get; set; } = [new AppProfile()];
     public List<ComputerModePreset> ComputerModes { get; set; } = ComputerModePreset.CreateDefaultModes();

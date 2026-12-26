@@ -50,7 +50,15 @@ public partial class HelpWindow : Window
                 "  4. Fastest available Power Plan (Ultimate / AMD Ryzen High Performance / High Performance) + 100% CPU (respects Thermal Guard safety if hot).\n" +
                 "  5. High-Resolution 1 ms Windows Timer for smoother frame pacing and higher 1% lows.\n\n" +
                 "• Running Apps Picker: Manually boost any running app with one click or add it permanently to your Extra Custom Games list.\n" +
-                "• 100% Automatic Restore: Reverts priorities, Eco Mode, power plan, and 1 ms timer cleanly the moment the game closes."
+                "• Level-2 Zero-Overhead Gaming Focus (100% Auto-Undo + Crash Recovery): Automatically suspends NOX Toolkit's heavy background monitors (Per-App Network ETW, Floating Speed Pill, Auto-RAM scans, Display Schedule), safely pauses running Windows Search (WSearch) & Windows Update background transfers (BITS / DoSvc), and optionally freezes selected heavy apps while gaming — then restores 100% of services, apps, priorities, power plan & timer the second the game exits (or on next startup if power was lost)."
+            ),
+            "Network" => (
+                "Network Tab — Live Speed, Persistent Traffic & Per-App Initiator Monitor",
+                "Replaces TrafficMonitor + AppNetworkCounter + Process Hacker network tracking in one ultra-light view:\n\n" +
+                "• Live Speed & Persistent Totals: Real-time 64-bit Download/Upload speed (toggle MB/s ↔ Mbps), Peak speeds, Session, Today, Monthly, 30-Day history, and All-Time totals saved safely across reboots — plus an optional Daily Data Cap warning.\n\n" +
+                "• Floating Speed Pill: Enable a compact draggable always-on-top desktop speed bar (auto-hides during gameplay when enabled).\n\n" +
+                "• Per-App Usage & 'What Initiated This App': Uses anti-cheat-safe Windows Kernel ETW (zero custom drivers). Merges multi-process apps (like Chrome/Edge) while splitting svchost.exe by exact Windows Service name (e.g., Delivery Optimization / Windows Update). Select any app to inspect its full Parent → Child launch chain, command line, publisher, and live TCP/UDP remote IPs & domains.\n\n" +
+                "• Quick Actions: Throttle (BelowNormal + EcoQoS), Freeze / Resume process, 1-Click reversible Windows Firewall Block/Unblock, BSOD-safe End Task, Open File Location, and Export CSV. Automatically pauses during Gaming Mode for 0% in-game overhead!"
             ),
             "Set My PC" => (
                 "Set My PC Tab — 9 One-Click Modes",

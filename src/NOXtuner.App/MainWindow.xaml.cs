@@ -31,6 +31,10 @@ public partial class MainWindow : Window
     private readonly CpuForceLimiterService _cpuForceLimiter;
     private readonly GameBoosterService _gameBooster;
     private readonly BenchmarkLogger _benchmark;
+    private readonly NetworkTrafficService _networkTraffic;
+    private readonly PerAppNetworkMonitor _perAppNetwork;
+    private readonly NetworkAppActionsService _networkActions;
+    private readonly Action<bool> _setFloatingPillVisible;
     private readonly Action<OsdConfig, bool> _applyOsdCallback;
     private readonly Action _exitCallback;
 
@@ -65,6 +69,9 @@ public partial class MainWindow : Window
     private readonly List<TextBlock> _previewLineBlocks = [];
     private readonly List<CpuTargetProcess> _forceTargetCache = [];
     private readonly List<(int Pid, string Name, double WorkingSetMb)> _gameBoostRunningCache = [];
+    private readonly List<PerAppTrafficRow> _perAppNetCache = [];
+    private string? _selectedNetGroupKey;
+    private DateTime _lastPerAppNetUiRefreshUtc = DateTime.MinValue;
     private readonly List<DetectedDisplay> _detectedDisplays = [];
     private readonly Dictionary<string, System.Windows.Controls.CheckBox> _cleanCheckboxes = new(StringComparer.OrdinalIgnoreCase);
 
@@ -131,6 +138,10 @@ public partial class MainWindow : Window
         CpuForceLimiterService cpuForceLimiter,
         GameBoosterService gameBooster,
         BenchmarkLogger benchmark,
+        NetworkTrafficService networkTraffic,
+        PerAppNetworkMonitor perAppNetwork,
+        NetworkAppActionsService networkActions,
+        Action<bool> setFloatingPillVisible,
         Action<OsdConfig, bool> applyOsdCallback,
         Action exitCallback)
     {
@@ -143,11 +154,15 @@ public partial class MainWindow : Window
         _cpuForceLimiter = cpuForceLimiter;
         _gameBooster = gameBooster;
         _benchmark = benchmark;
+        _networkTraffic = networkTraffic;
+        _perAppNetwork = perAppNetwork;
+        _networkActions = networkActions;
+        _setFloatingPillVisible = setFloatingPillVisible;
         _applyOsdCallback = applyOsdCallback;
         _exitCallback = exitCallback;
 
         var ver = typeof(MainWindow).Assembly.GetName().Version;
-        AppVersionLabel.Text = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v2.2.4";
+        AppVersionLabel.Text = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v2.3.0";
 
         _suppressDepth = 0;
         InitElevationAndCapabilities();
@@ -165,6 +180,7 @@ public partial class MainWindow : Window
         RefreshTopRamUi();
         RefreshAutoRamUi();
         RefreshGameBoostUi();
+        RefreshNetworkTabConfigUi();
         RefreshSafeTweaksUi();
         RefreshStartupUi();
         RefreshStartupTaskCheckboxAsync();
@@ -176,6 +192,16 @@ public partial class MainWindow : Window
             Win32Interop.EnableDarkTitleBar(hwnd);
         };
     }
+
+    public bool IsNetworkTabActive => ReferenceEquals(MainTabs.SelectedItem, TabNetwork);
+
+    public void OpenNetworkTab()
+    {
+        MainTabs.SelectedItem = TabNetwork;
+        RefreshPerAppNetworkListUi(force: true);
+    }
+
+    public void SyncNetworkConfigToUi() => RefreshNetworkTabConfigUi();
 
     public void AllowShutdown() => _allowClose = true;
 
@@ -203,7 +229,7 @@ public partial class MainWindow : Window
         SaveActiveProfile();
     }
 
-    public void UpdateTelemetry(TelemetrySnapshot snapshot, GameBoostStatus? boostStatus = null)
+    public void UpdateTelemetry(TelemetrySnapshot snapshot, GameBoostStatus? boostStatus = null, NetworkSpeedSnapshot? netSnap = null)
     {
         _lastSnapshot = snapshot;
         _lastGpuTempC = snapshot.Gpu.TempCelsius;
@@ -212,6 +238,11 @@ public partial class MainWindow : Window
         if (boostStatus != null)
         {
             ApplyGameBoostStatusToUi(boostStatus);
+        }
+
+        if (netSnap != null && TabNetwork != null && ReferenceEquals(MainTabs.SelectedItem, TabNetwork))
+        {
+            UpdateNetworkTabLiveUi(netSnap, snapshot.Network);
         }
 
         // Frame KPIs
@@ -3133,6 +3164,9 @@ public partial class MainWindow : Window
                 RefreshScheduleUi();
                 RefreshAutoRamUi();
                 RefreshGameBoostUi();
+                _networkTraffic.ApplyConfig(target.Network);
+                _perAppNetwork.ExcludeLocalhost = target.Network.ExcludeLocalhost;
+                RefreshNetworkTabConfigUi();
                 using (SuppressEvents())
                 {
                     ChkAutoRestoreScreens.IsChecked = target.AutoRestoreScreenSettingsOnStartup;
@@ -3164,6 +3198,11 @@ public partial class MainWindow : Window
             ChkGameBoostPowerPlan.IsChecked = cfg.SwitchHighPerformancePower;
             ChkGameBoostTimer.IsChecked = cfg.EnableHighResTimer;
             ChkGameBoostFullscreen.IsChecked = cfg.AutoDetectFullscreenGames;
+            ChkGbSuspendNox.IsChecked = cfg.SuspendHeavyNoxFeatures;
+            ChkGbPauseSearch.IsChecked = cfg.PauseWindowsSearch;
+            ChkGbPauseUpdates.IsChecked = cfg.PauseUpdateTransfers;
+            ChkGbPauseSysMain.IsChecked = cfg.PauseSysMain;
+            ChkGbFreezeApps.IsChecked = cfg.FreezeSelectedApps;
         }
 
         RefreshGameBoostListsUi();
@@ -3184,6 +3223,12 @@ public partial class MainWindow : Window
         foreach (var ex in cfg.ExcludedBackgroundApps)
         {
             GameBoostExcludedListBox.Items.Add(ex);
+        }
+
+        GameBoostFreezeListBox.Items.Clear();
+        foreach (var fr in cfg.AppsToFreezeWhileGaming)
+        {
+            GameBoostFreezeListBox.Items.Add(fr);
         }
     }
 
@@ -3207,7 +3252,9 @@ public partial class MainWindow : Window
         GbKpiGameText.Text = status.IsBoosting && !string.IsNullOrEmpty(status.ActiveGameName)
             ? status.ActiveGameName
             : "None";
-        GbKpiThrottledText.Text = status.ThrottledBackgroundCount.ToString();
+        GbKpiThrottledText.Text = status.PausedServicesCount > 0 || status.FrozenAppsCount > 0
+            ? $"{status.ThrottledBackgroundCount} (+{status.PausedServicesCount}s/{status.FrozenAppsCount}f)"
+            : status.ThrottledBackgroundCount.ToString();
         GbKpiRamText.Text = $"{status.FreedRamMb:F0} MB";
         GbKpiTimerPowerText.Text = status.IsBoosting
             ? $"{(status.HighResTimerActive ? "1 ms" : "Std")} • {(status.PowerPlanBoosted ? "Max Perf" : "Std")}"
@@ -3259,6 +3306,11 @@ public partial class MainWindow : Window
         cfg.SwitchHighPerformancePower = ChkGameBoostPowerPlan.IsChecked == true;
         cfg.EnableHighResTimer = ChkGameBoostTimer.IsChecked == true;
         cfg.AutoDetectFullscreenGames = ChkGameBoostFullscreen.IsChecked == true;
+        cfg.SuspendHeavyNoxFeatures = ChkGbSuspendNox.IsChecked == true;
+        cfg.PauseWindowsSearch = ChkGbPauseSearch.IsChecked == true;
+        cfg.PauseUpdateTransfers = ChkGbPauseUpdates.IsChecked == true;
+        cfg.PauseSysMain = ChkGbPauseSysMain.IsChecked == true;
+        cfg.FreezeSelectedApps = ChkGbFreezeApps.IsChecked == true;
         _profiles.Save();
 
         if (!cfg.Enabled && _gameBooster.Status.IsBoosting)
@@ -3405,6 +3457,441 @@ public partial class MainWindow : Window
         RefreshGameBoostListsUi();
     }
 
+    private void OnAddFreezeAppClick(object sender, RoutedEventArgs e)
+    {
+        string name = GameBoosterService.NormalizeProcessName(TxtAddFreezeApp.Text);
+        if (string.IsNullOrEmpty(name)) return;
+        if (GameBoosterService.IsProtectedBackgroundProcess(name))
+        {
+            GameBoostStatusText.Text = $"Refused: '{name}' is a protected OS/system/anti-cheat process.";
+            return;
+        }
+        var list = _profiles.Settings.GameBoost.AppsToFreezeWhileGaming;
+        if (!list.Any(x => x.Equals(name, StringComparison.OrdinalIgnoreCase)))
+        {
+            list.Add(name);
+            _profiles.Save();
+            RefreshGameBoostListsUi();
+        }
+        TxtAddFreezeApp.Text = string.Empty;
+    }
+
+    private void OnRemoveFreezeAppClick(object sender, RoutedEventArgs e)
+    {
+        int idx = GameBoostFreezeListBox.SelectedIndex;
+        var list = _profiles.Settings.GameBoost.AppsToFreezeWhileGaming;
+        if (idx < 0 || idx >= list.Count) return;
+        list.RemoveAt(idx);
+        _profiles.Save();
+        RefreshGameBoostListsUi();
+    }
+
+    // ==================== NETWORK SUITE TAB ====================
+
+    private void RefreshNetworkTabConfigUi()
+    {
+        if (ComboNetAdapter == null) return;
+        var cfg = _profiles.Settings.Network;
+        var adapters = NetworkTrafficService.ListAdapters();
+
+        using (SuppressEvents())
+        {
+            ComboNetAdapter.Items.Clear();
+            int selIdx = 0;
+            for (int i = 0; i < adapters.Count; i++)
+            {
+                var a = adapters[i];
+                string statusTag = a.Id == "ALL" ? "" : (a.IsUp ? " [UP]" : " [DOWN]");
+                ComboNetAdapter.Items.Add(new ComboBoxItem { Content = $"{a.Name}{statusTag}", Tag = a.Id });
+                if (a.Id.Equals(cfg.SelectedAdapterId, StringComparison.OrdinalIgnoreCase))
+                {
+                    selIdx = i;
+                }
+            }
+            if (ComboNetAdapter.Items.Count > 0) ComboNetAdapter.SelectedIndex = selIdx;
+
+            BtnNetToggleUnits.Content = cfg.UseBitsPerSecond ? "Units: Mbps" : "Units: MB/s";
+            ChkNetFloatingPill.IsChecked = cfg.ShowFloatingPill;
+            ChkNetHidePillInGame.IsChecked = cfg.HideFloatingPillWhileGaming;
+            ChkNetExcludeLocalhost.IsChecked = cfg.ExcludeLocalhost;
+            ChkNetTrackBackground.IsChecked = cfg.TrackPerAppInBackground;
+            ChkNetDailyCap.IsChecked = cfg.DailyCapAlertEnabled;
+            SliderNetDailyCapGb.Value = Math.Clamp(cfg.DailyCapGb, SliderNetDailyCapGb.Minimum, SliderNetDailyCapGb.Maximum);
+            LblNetDailyCapGb.Text = $"{cfg.DailyCapGb:F0} GB";
+        }
+    }
+
+    private void UpdateNetworkTabLiveUi(NetworkSpeedSnapshot snap, NetworkMetrics? pingMetrics)
+    {
+        bool useBits = _profiles.Settings.Network.UseBitsPerSecond;
+        NetKpiDownText.Text = NetworkFormatHelper.FormatSpeed(snap.DownloadBytesPerSec, useBits);
+        NetKpiPeakDownText.Text = $"Peak: {NetworkFormatHelper.FormatSpeed(snap.PeakDownloadBytesPerSec, useBits)}";
+        NetKpiUpText.Text = NetworkFormatHelper.FormatSpeed(snap.UploadBytesPerSec, useBits);
+        NetKpiPeakUpText.Text = $"Peak: {NetworkFormatHelper.FormatSpeed(snap.PeakUploadBytesPerSec, useBits)}";
+
+        NetKpiTodayText.Text = NetworkFormatHelper.FormatBytes(snap.TodayTotalBytes);
+        NetKpiTodayText.Foreground = (System.Windows.Media.Brush)FindResource(snap.DailyCapExceeded ? "DangerBrush" : "AccentBrush");
+        NetKpiSessionText.Text = $"Session: {NetworkFormatHelper.FormatBytes(snap.SessionTotalBytes)} (↓{NetworkFormatHelper.FormatBytes(snap.SessionDownloadBytes)} / ↑{NetworkFormatHelper.FormatBytes(snap.SessionUploadBytes)})";
+
+        NetKpiMonthText.Text = NetworkFormatHelper.FormatBytes(snap.MonthTotalBytes);
+        string pingTxt = pingMetrics is { IsOnline: true, PingMs: >= 0 } ? $"{pingMetrics.PingMs} ms" : "---";
+        NetKpiAllTimeText.Text = $"All-Time: {NetworkFormatHelper.FormatBytes(snap.AllTimeTotalBytes)}  |  Ping: {pingTxt}";
+
+        NetEtwStatusText.Text = $"  •  {_perAppNetwork.StatusMessage}";
+        NetEtwStatusText.Foreground = (System.Windows.Media.Brush)FindResource(_perAppNetwork.IsRunning ? "GoodBrush" : "WarnBrush");
+
+        if ((DateTime.UtcNow - _lastPerAppNetUiRefreshUtc).TotalMilliseconds >= 900)
+        {
+            RefreshPerAppNetworkListUi(force: false);
+        }
+    }
+
+    private void RefreshPerAppNetworkListUi(bool force)
+    {
+        if (PerAppNetworkListBox == null) return;
+        _lastPerAppNetUiRefreshUtc = DateTime.UtcNow;
+
+        var rows = _perAppNetwork.GetSnapshot(
+            pids => _networkActions.IsAnyPidSuspended(pids),
+            exe => _networkActions.IsFirewallBlocked(exe));
+
+        string filter = TxtNetFilter?.Text?.Trim() ?? string.Empty;
+        if (!string.IsNullOrEmpty(filter))
+        {
+            rows = rows.Where(r =>
+                r.DisplayName.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                r.InitiatedBySummary.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                r.HostedServiceName.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                r.CompanyName.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+
+        bool useBits = _profiles.Settings.Network.UseBitsPerSecond;
+        using (SuppressEvents())
+        {
+            _perAppNetCache.Clear();
+            PerAppNetworkListBox.Items.Clear();
+
+            int restoreIndex = -1;
+            long sumDown = 0, sumUp = 0;
+
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                _perAppNetCache.Add(r);
+                sumDown += r.TotalDownloadBytes;
+                sumUp += r.TotalUploadBytes;
+
+                string badge = r.IsFirewallBlocked ? "[BLOCK] " : (r.IsSuspended ? "[FROZEN] " : "");
+                string nameCol = TruncatePad(badge + r.DisplayName, 31);
+                string dnCol = NetworkFormatHelper.FormatSpeed(r.DownloadBytesPerSec, useBits).PadLeft(11);
+                string upCol = NetworkFormatHelper.FormatSpeed(r.UploadBytesPerSec, useBits).PadLeft(11);
+                string totCol = NetworkFormatHelper.FormatBytes(r.TotalBytes).PadLeft(11);
+                PerAppNetworkListBox.Items.Add($"{nameCol}  {dnCol}  {upCol}  {totCol}   {r.InitiatedBySummary}");
+
+                if (_selectedNetGroupKey != null && r.GroupKey.Equals(_selectedNetGroupKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    restoreIndex = i;
+                }
+            }
+
+            if (restoreIndex >= 0)
+            {
+                PerAppNetworkListBox.SelectedIndex = restoreIndex;
+            }
+            NetTotalFooterText.Text = $"Tracked apps: {rows.Count}  |  Total Captured: {NetworkFormatHelper.FormatBytes(sumDown + sumUp)} (↓ {NetworkFormatHelper.FormatBytes(sumDown)} / ↑ {NetworkFormatHelper.FormatBytes(sumUp)})";
+        }
+    }
+
+    private static string TruncatePad(string text, int width)
+    {
+        if (text.Length > width) return text[..(width - 1)] + "…";
+        return text.PadRight(width);
+    }
+
+    private PerAppTrafficRow? GetSelectedNetRow()
+    {
+        int idx = PerAppNetworkListBox.SelectedIndex;
+        return idx >= 0 && idx < _perAppNetCache.Count ? _perAppNetCache[idx] : null;
+    }
+
+    private void OnPerAppNetworkSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (IsSuppressed) return;
+        var row = GetSelectedNetRow();
+        if (row == null) return;
+        _selectedNetGroupKey = row.GroupKey;
+        BtnNetFreezeToggle.Content = row.IsSuspended ? "Resume App" : "Freeze App";
+        BtnNetFirewallToggle.Content = row.IsFirewallBlocked ? "Unblock Net" : "Block Net";
+        InspectSelectedNetAppAsync(row);
+    }
+
+    private void OnNetInspectSelectedClick(object sender, RoutedEventArgs e)
+    {
+        var row = GetSelectedNetRow();
+        if (row == null)
+        {
+            NetActionStatusText.Text = "Select an app from the list above first.";
+            return;
+        }
+        InspectSelectedNetAppAsync(row);
+    }
+
+    private void InspectSelectedNetAppAsync(PerAppTrafficRow row)
+    {
+        NetInspectorTitleText.Text = $"INSPECTING: {row.DisplayName}";
+        NetOriginDetailsText.Text = "Resolving full parent launch chain, command line & live TCP/UDP endpoints...";
+        NetRemoteConnectionsListBox.Items.Clear();
+
+        int primaryPid = row.ActivePids.Length > 0 ? row.ActivePids[0] : 0;
+        int[] allPids = [.. row.ActivePids];
+        var resolver = _perAppNetwork.OriginResolver;
+
+        Task.Run(async () =>
+        {
+            var detailed = primaryPid > 0 ? resolver.InspectDetailed(primaryPid) : null;
+            var endpoints = resolver.GetRemoteEndpointsForPids(allPids);
+            var enriched = new List<string>(endpoints.Count);
+            int dnsLookups = 0;
+
+            foreach (var ep in endpoints)
+            {
+                string host = string.Empty;
+                if (dnsLookups < 6 && ep.RemoteAddress is not "*" and not "0.0.0.0" and not "::" and not "127.0.0.1" and not "::1")
+                {
+                    dnsLookups++;
+                    host = await resolver.ResolveHostnameAsync(ep.RemoteAddress);
+                }
+                string remoteTxt = ep.RemotePort > 0 ? $"{ep.RemoteAddress}:{ep.RemotePort}" : ep.RemoteAddress;
+                string hostPart = !string.IsNullOrEmpty(host) ? $" ({host})" : "";
+                enriched.Add($"{ep.Protocol,-4} :{ep.LocalPort,-5} → {remoteTxt}{hostPart} [{ep.State}]");
+            }
+            return (Detailed: detailed, Endpoints: enriched);
+        }).ContinueWith(t =>
+        {
+            if (t.IsFaulted || _allowClose) return;
+            var (detailed, endpoints) = t.Result;
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"App: {row.DisplayName}  ({row.OriginCategory})");
+            sb.AppendLine($"Initiated By: {row.InitiatedBySummary}");
+            if (detailed != null && detailed.LaunchChain.Count > 0)
+            {
+                sb.AppendLine($"Launch Chain: {string.Join(" → ", detailed.LaunchChain)}");
+            }
+            if (!string.IsNullOrWhiteSpace(row.HostedServiceName))
+            {
+                sb.AppendLine($"Windows Service: {row.HostedServiceName}");
+            }
+            if (!string.IsNullOrWhiteSpace(row.CompanyName))
+            {
+                sb.AppendLine($"Publisher: {row.CompanyName}");
+            }
+            if (!string.IsNullOrWhiteSpace(row.ExecutablePath))
+            {
+                sb.AppendLine($"Path: {row.ExecutablePath}");
+            }
+            if (detailed != null && !string.IsNullOrWhiteSpace(detailed.CommandLine))
+            {
+                string cmd = detailed.CommandLine.Length > 220 ? detailed.CommandLine[..220] + "…" : detailed.CommandLine;
+                sb.AppendLine($"CmdLine: {cmd}");
+            }
+            sb.Append($"PIDs: {(row.ActivePids.Length > 0 ? string.Join(", ", row.ActivePids.Take(8)) : "Exited")}  |  Peak: ↓{NetworkFormatHelper.FormatSpeed(row.PeakDownloadBytesPerSec)} / ↑{NetworkFormatHelper.FormatSpeed(row.PeakUploadBytesPerSec)}");
+
+            NetInspectorTitleText.Text = $"ORIGIN INSPECTOR — {row.DisplayName}";
+            NetOriginDetailsText.Text = sb.ToString();
+
+            NetRemoteConnectionsListBox.Items.Clear();
+            if (endpoints.Count == 0)
+            {
+                NetRemoteConnectionsListBox.Items.Add("(No active sockets right now)");
+            }
+            else
+            {
+                foreach (var line in endpoints)
+                {
+                    NetRemoteConnectionsListBox.Items.Add(line);
+                }
+            }
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private void OnNetAdapterChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (IsSuppressed) return;
+        if (ComboNetAdapter.SelectedItem is ComboBoxItem ci && ci.Tag is string id)
+        {
+            _profiles.Settings.Network.SelectedAdapterId = id;
+            _profiles.Save();
+            _networkTraffic.ApplyConfig(_profiles.Settings.Network);
+        }
+    }
+
+    private void OnNetToggleUnitsClick(object sender, RoutedEventArgs e)
+    {
+        _profiles.Settings.Network.UseBitsPerSecond = !_profiles.Settings.Network.UseBitsPerSecond;
+        _profiles.Save();
+        BtnNetToggleUnits.Content = _profiles.Settings.Network.UseBitsPerSecond ? "Units: Mbps" : "Units: MB/s";
+        RefreshPerAppNetworkListUi(force: true);
+    }
+
+    private void OnNetOptionChanged(object sender, RoutedEventArgs e)
+    {
+        if (IsSuppressed) return;
+        var cfg = _profiles.Settings.Network;
+        cfg.ShowFloatingPill = ChkNetFloatingPill.IsChecked == true;
+        cfg.HideFloatingPillWhileGaming = ChkNetHidePillInGame.IsChecked == true;
+        cfg.ExcludeLocalhost = ChkNetExcludeLocalhost.IsChecked == true;
+        cfg.TrackPerAppInBackground = ChkNetTrackBackground.IsChecked == true;
+        cfg.DailyCapAlertEnabled = ChkNetDailyCap.IsChecked == true;
+
+        _perAppNetwork.ExcludeLocalhost = cfg.ExcludeLocalhost;
+        _networkTraffic.ApplyConfig(cfg);
+        _setFloatingPillVisible(cfg.ShowFloatingPill);
+        _profiles.Save();
+
+        if (cfg.TrackPerAppInBackground && !_perAppNetwork.IsRunning && !_gameBooster.Status.IsBoosting)
+        {
+            _ = Task.Run(_perAppNetwork.Start);
+        }
+    }
+
+    private void OnNetDailyCapSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (IsSuppressed || LblNetDailyCapGb == null) return;
+        double gb = Math.Round(SliderNetDailyCapGb.Value);
+        _profiles.Settings.Network.DailyCapGb = gb;
+        LblNetDailyCapGb.Text = $"{gb:F0} GB";
+        _networkTraffic.ApplyConfig(_profiles.Settings.Network);
+        ScheduleSaveSettings();
+    }
+
+    private void OnNetResetSessionClick(object sender, RoutedEventArgs e)
+    {
+        _networkTraffic.ResetSession();
+        NetActionStatusText.Text = "Reset session traffic & peak speed counters.";
+    }
+
+    private void OnNetResetTodayClick(object sender, RoutedEventArgs e)
+    {
+        _networkTraffic.ResetToday();
+        NetActionStatusText.Text = "Reset today's traffic counter.";
+    }
+
+    private void OnNetClearAppsClick(object sender, RoutedEventArgs e)
+    {
+        _perAppNetwork.ResetCounters();
+        _selectedNetGroupKey = null;
+        RefreshPerAppNetworkListUi(force: true);
+        NetActionStatusText.Text = "Cleared per-app network table.";
+    }
+
+    private void OnNetFilterChanged(object sender, TextChangedEventArgs e)
+    {
+        if (IsSuppressed) return;
+        RefreshPerAppNetworkListUi(force: true);
+    }
+
+    private void OnNetExportCsvClick(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Filter = "CSV File (*.csv)|*.csv",
+            FileName = $"NOXToolkit_Network_{DateTime.Now:yyyyMMdd_HHmm}.csv"
+        };
+        if (dlg.ShowDialog() == true)
+        {
+            try
+            {
+                var rows = _perAppNetwork.GetSnapshot();
+                PerAppNetworkMonitor.ExportToCsv(dlg.FileName, rows);
+                NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
+                NetActionStatusText.Text = $"Exported {rows.Count} app(s) to {System.IO.Path.GetFileName(dlg.FileName)}.";
+            }
+            catch (Exception ex)
+            {
+                NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("WarnBrush");
+                NetActionStatusText.Text = $"Export failed: {ex.Message}";
+            }
+        }
+    }
+
+    private void OnNetThrottleSelectedClick(object sender, RoutedEventArgs e)
+    {
+        var row = GetSelectedNetRow();
+        if (row == null) return;
+        var res = _networkActions.ThrottleApp(row.ActivePids, row.DisplayName);
+        NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Success ? "GoodBrush" : "WarnBrush");
+        NetActionStatusText.Text = res.Message;
+    }
+
+    private void OnNetFreezeSelectedClick(object sender, RoutedEventArgs e)
+    {
+        var row = GetSelectedNetRow();
+        if (row == null) return;
+        var res = row.IsSuspended
+            ? _networkActions.ResumeApp(row.ActivePids, row.DisplayName)
+            : _networkActions.SuspendApp(row.ActivePids, row.DisplayName);
+        NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Success ? "GoodBrush" : "WarnBrush");
+        NetActionStatusText.Text = res.Message;
+        RefreshPerAppNetworkListUi(force: true);
+    }
+
+    private void OnNetFirewallToggleClick(object sender, RoutedEventArgs e)
+    {
+        var row = GetSelectedNetRow();
+        if (row == null) return;
+        NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+        NetActionStatusText.Text = $"Updating Windows Firewall rule for {row.DisplayName}...";
+
+        Task.Run(() => _networkActions.ToggleFirewallBlock(row.ExecutablePath, row.DisplayName)).ContinueWith(t =>
+        {
+            if (t.IsFaulted || _allowClose) return;
+            var res = t.Result;
+            NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Success ? "GoodBrush" : "WarnBrush");
+            NetActionStatusText.Text = res.Message;
+            RefreshPerAppNetworkListUi(force: true);
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private void OnNetEndTaskSelectedClick(object sender, RoutedEventArgs e)
+    {
+        var row = GetSelectedNetRow();
+        if (row == null || row.ActivePids.Length == 0) return;
+        int ended = 0;
+        string lastMsg = string.Empty;
+        foreach (int pid in row.ActivePids)
+        {
+            var r = RamCareService.EndProcessSafe(pid, row.ExeName);
+            lastMsg = r.Message;
+            if (r.Success) ended++;
+        }
+        NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource(ended > 0 ? "GoodBrush" : "WarnBrush");
+        NetActionStatusText.Text = ended > 0 ? $"Ended {ended} process(es) for {row.DisplayName}." : lastMsg;
+        RefreshPerAppNetworkListUi(force: true);
+    }
+
+    private void OnNetOpenFolderSelectedClick(object sender, RoutedEventArgs e)
+    {
+        var row = GetSelectedNetRow();
+        if (row == null || string.IsNullOrWhiteSpace(row.ExecutablePath) || !File.Exists(row.ExecutablePath))
+        {
+            NetActionStatusText.Text = "Executable file path is unavailable for this entry.";
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = $"/select,\"{row.ExecutablePath}\"",
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            NetActionStatusText.Text = $"Could not open folder: {ex.Message}";
+        }
+    }
+
     private void OnGameBoostActionClick(object sender, RoutedEventArgs e)
     {
         bool enabled = _profiles.Settings.GameBoost.Enabled;
@@ -3432,6 +3919,15 @@ public partial class MainWindow : Window
             if (header.Equals("Game Booster", StringComparison.OrdinalIgnoreCase))
             {
                 RefreshGameBoostRunningAppsUi();
+            }
+            else if (header.Equals("Network", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!_perAppNetwork.IsRunning && !_gameBooster.Status.IsBoosting)
+                {
+                    _ = Task.Run(_perAppNetwork.Start);
+                }
+                RefreshNetworkTabConfigUi();
+                RefreshPerAppNetworkListUi(force: true);
             }
             else if (header.Equals("CPU Performance", StringComparison.OrdinalIgnoreCase))
             {

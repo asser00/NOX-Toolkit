@@ -1,0 +1,171 @@
+using System.Globalization;
+
+namespace NOXtuner.Core.Models;
+
+public sealed class NetworkMonitorConfig
+{
+    public string SelectedAdapterId { get; set; } = "ALL";
+    public bool UseBitsPerSecond { get; set; } = false;
+    public bool ExcludeLocalhost { get; set; } = true;
+    public bool ShowFloatingPill { get; set; } = false;
+    public double FloatingPillX { get; set; } = -1;
+    public double FloatingPillY { get; set; } = -1;
+    public bool HideFloatingPillWhileGaming { get; set; } = true;
+    public bool TrackPerAppInBackground { get; set; } = true;
+    public bool DailyCapAlertEnabled { get; set; } = false;
+    public double DailyCapGb { get; set; } = 10.0;
+
+    public NetworkMonitorConfig Clone() => new()
+    {
+        SelectedAdapterId = SelectedAdapterId ?? "ALL",
+        UseBitsPerSecond = UseBitsPerSecond,
+        ExcludeLocalhost = ExcludeLocalhost,
+        ShowFloatingPill = ShowFloatingPill,
+        FloatingPillX = FloatingPillX,
+        FloatingPillY = FloatingPillY,
+        HideFloatingPillWhileGaming = HideFloatingPillWhileGaming,
+        TrackPerAppInBackground = TrackPerAppInBackground,
+        DailyCapAlertEnabled = DailyCapAlertEnabled,
+        DailyCapGb = DailyCapGb
+    };
+}
+
+public sealed class DailyTrafficEntry
+{
+    public string DateKey { get; set; } = string.Empty; // yyyy-MM-dd (local date)
+    public long DownloadBytes { get; set; }
+    public long UploadBytes { get; set; }
+    public long TotalBytes => DownloadBytes + UploadBytes;
+}
+
+public sealed class PersistedTrafficStats
+{
+    public string TodayDateKey { get; set; } = string.Empty;
+    public long TodayDownloadBytes { get; set; }
+    public long TodayUploadBytes { get; set; }
+    public string MonthKey { get; set; } = string.Empty;
+    public long MonthDownloadBytes { get; set; }
+    public long MonthUploadBytes { get; set; }
+    public long AllTimeDownloadBytes { get; set; }
+    public long AllTimeUploadBytes { get; set; }
+    public List<DailyTrafficEntry> DailyHistory { get; set; } = [];
+}
+
+public sealed record NetworkAdapterOption(string Id, string Name, string Description, bool IsUp);
+
+public sealed record NetworkSpeedSnapshot(
+    string AdapterId,
+    string AdapterName,
+    double DownloadBytesPerSec,
+    double UploadBytesPerSec,
+    double PeakDownloadBytesPerSec,
+    double PeakUploadBytesPerSec,
+    long SessionDownloadBytes,
+    long SessionUploadBytes,
+    long TodayDownloadBytes,
+    long TodayUploadBytes,
+    long MonthDownloadBytes,
+    long MonthUploadBytes,
+    long AllTimeDownloadBytes,
+    long AllTimeUploadBytes,
+    bool DailyCapExceeded)
+{
+    public long SessionTotalBytes => SessionDownloadBytes + SessionUploadBytes;
+    public long TodayTotalBytes => TodayDownloadBytes + TodayUploadBytes;
+    public long MonthTotalBytes => MonthDownloadBytes + MonthUploadBytes;
+    public long AllTimeTotalBytes => AllTimeDownloadBytes + AllTimeUploadBytes;
+
+    public static NetworkSpeedSnapshot Empty { get; } = new(
+        "ALL", "All Active Adapters", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false);
+}
+
+public sealed record RemoteEndpointInfo(
+    string Protocol,
+    int LocalPort,
+    string RemoteAddress,
+    int RemotePort,
+    string State,
+    string RemoteHost = "");
+
+public sealed record ProcessOriginInfo(
+    int Pid,
+    long CreationFileTime,
+    string ProcessName,
+    string ExecutablePath,
+    string CompanyName,
+    string ProductName,
+    string HostedServiceName,
+    string InitiatedBySummary,
+    string OriginCategory,
+    IReadOnlyList<string> LaunchChain,
+    string CommandLine);
+
+public sealed record PerAppTrafficRow(
+    string GroupKey,
+    string DisplayName,
+    string ExeName,
+    string ExecutablePath,
+    string HostedServiceName,
+    string CompanyName,
+    string InitiatedBySummary,
+    string OriginCategory,
+    double DownloadBytesPerSec,
+    double UploadBytesPerSec,
+    double PeakDownloadBytesPerSec,
+    double PeakUploadBytesPerSec,
+    long TotalDownloadBytes,
+    long TotalUploadBytes,
+    long PacketCount,
+    DateTime FirstActivityUtc,
+    DateTime LastActivityUtc,
+    int[] ActivePids,
+    bool IsSuspended,
+    bool IsFirewallBlocked)
+{
+    public long TotalBytes => TotalDownloadBytes + TotalUploadBytes;
+    public double TotalBytesPerSec => DownloadBytesPerSec + UploadBytesPerSec;
+}
+
+public static class NetworkFormatHelper
+{
+    public static string FormatBytes(long bytes)
+    {
+        if (bytes < 0) bytes = 0;
+        const double kb = 1024.0;
+        const double mb = kb * 1024.0;
+        const double gb = mb * 1024.0;
+        const double tb = gb * 1024.0;
+
+        if (bytes >= tb) return string.Format(CultureInfo.InvariantCulture, "{0:F2} TB", bytes / tb);
+        if (bytes >= gb) return string.Format(CultureInfo.InvariantCulture, "{0:F2} GB", bytes / gb);
+        if (bytes >= mb) return string.Format(CultureInfo.InvariantCulture, "{0:F1} MB", bytes / mb);
+        if (bytes >= kb) return string.Format(CultureInfo.InvariantCulture, "{0:F1} KB", bytes / kb);
+        return $"{bytes} B";
+    }
+
+    public static string FormatSpeed(double bytesPerSec, bool useBitsPerSecond = false)
+    {
+        if (!double.IsFinite(bytesPerSec) || bytesPerSec <= 0)
+        {
+            return useBitsPerSecond ? "0.0 Kbps" : "0.0 KB/s";
+        }
+
+        if (useBitsPerSecond)
+        {
+            double bits = bytesPerSec * 8.0;
+            if (bits >= 1_000_000_000.0) return string.Format(CultureInfo.InvariantCulture, "{0:F2} Gbps", bits / 1_000_000_000.0);
+            if (bits >= 1_000_000.0) return string.Format(CultureInfo.InvariantCulture, "{0:F1} Mbps", bits / 1_000_000.0);
+            if (bits >= 1_000.0) return string.Format(CultureInfo.InvariantCulture, "{0:F0} Kbps", bits / 1_000.0);
+            return string.Format(CultureInfo.InvariantCulture, "{0:F0} bps", bits);
+        }
+
+        const double kb = 1024.0;
+        const double mb = kb * 1024.0;
+        const double gb = mb * 1024.0;
+
+        if (bytesPerSec >= gb) return string.Format(CultureInfo.InvariantCulture, "{0:F2} GB/s", bytesPerSec / gb);
+        if (bytesPerSec >= mb) return string.Format(CultureInfo.InvariantCulture, "{0:F2} MB/s", bytesPerSec / mb);
+        if (bytesPerSec >= kb) return string.Format(CultureInfo.InvariantCulture, "{0:F1} KB/s", bytesPerSec / kb);
+        return string.Format(CultureInfo.InvariantCulture, "{0:F0} B/s", bytesPerSec);
+    }
+}

@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>2.2.4</Version>
-    <InformationalVersion>2.2.4 — Deepest Line-by-Line Audit &amp; Hardening</InformationalVersion>
+    <Version>2.3.0</Version>
+    <InformationalVersion>2.3.0 — Network Traffic &amp; Initiator Suite + Zero-Overhead Gaming Focus</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

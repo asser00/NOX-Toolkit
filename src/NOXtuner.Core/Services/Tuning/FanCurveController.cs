@@ -6,6 +6,7 @@ public sealed class FanCurveController : IDisposable
 {
     private readonly IGpuTuningProvider _provider;
     private readonly Func<double> _readGpuTempC;
+    private readonly bool _enableBackgroundTimer;
     private readonly object _lock = new();
     private GpuTuningConfig _config = new();
     private Timer? _timer;
@@ -22,7 +23,7 @@ public sealed class FanCurveController : IDisposable
 
     public bool IsEnabled
     {
-        get { lock (_lock) return _timer != null && _config.FanCurveEnabled && !_disposed; }
+        get { lock (_lock) return _config.FanCurveEnabled && !_disposed && (!_enableBackgroundTimer || _timer != null); }
     }
 
     public int LastAppliedFanPercent
@@ -31,10 +32,11 @@ public sealed class FanCurveController : IDisposable
     }
     public string LastStatus { get; private set; } = "Auto (Driver Controlled)";
 
-    public FanCurveController(IGpuTuningProvider provider, Func<double> readGpuTempC)
+    public FanCurveController(IGpuTuningProvider provider, Func<double> readGpuTempC, bool enableBackgroundTimer = true)
     {
         _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         _readGpuTempC = readGpuTempC ?? throw new ArgumentNullException(nameof(readGpuTempC));
+        _enableBackgroundTimer = enableBackgroundTimer;
     }
 
     /// <summary>
@@ -216,6 +218,7 @@ public sealed class FanCurveController : IDisposable
 
     private void StartInternal()
     {
+        if (!_enableBackgroundTimer) return;
         if (_timer == null)
         {
             _timer = new Timer(_ => StepOnce(), null, TimeSpan.Zero, TimeSpan.FromSeconds(1.5));

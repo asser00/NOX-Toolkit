@@ -13,7 +13,10 @@ public sealed record GameBoostStatus(
     double FreedRamMb,
     bool HighResTimerActive,
     bool PowerPlanBoosted,
-    string Summary)
+    string Summary,
+    int PausedServicesCount = 0,
+    int FrozenAppsCount = 0,
+    bool HeavyNoxSuspended = false)
 {
     public static GameBoostStatus Idle(bool enabled) => new(
         IsBoosting: false,
@@ -25,7 +28,10 @@ public sealed record GameBoostStatus(
         PowerPlanBoosted: false,
         Summary: enabled
             ? "Watching for games (Universal Intel / AMD / NVIDIA / Custom PC) — 0% idle overhead."
-            : "Auto Game Boost paused.");
+            : "Auto Game Boost paused.",
+        PausedServicesCount: 0,
+        FrozenAppsCount: 0,
+        HeavyNoxSuspended: false);
 }
 
 /// <summary>
@@ -167,11 +173,15 @@ public sealed class GameBoosterService : IDisposable
     private long _cachedPathStartFileTime;
     private string? _cachedPathValue;
     private bool _disposed;
+    private readonly GameFocusCoordinator _focusCoordinator;
     private GameBoostStatus _status = GameBoostStatus.Idle(enabled: true);
 
-    public GameBoosterService(Func<bool>? isThermalGuardThrottled = null)
+    public GameFocusCoordinator FocusCoordinator => _focusCoordinator;
+
+    public GameBoosterService(Func<bool>? isThermalGuardThrottled = null, string? configDirectory = null)
     {
         _isThermalGuardThrottled = isThermalGuardThrottled;
+        _focusCoordinator = new GameFocusCoordinator(configDirectory);
     }
 
     private bool IsThermalGuardActive(bool explicitFlag) =>
@@ -720,6 +730,21 @@ public sealed class GameBoosterService : IDisposable
             catch { }
         }
 
+        // 6. Level-2 Zero-Overhead Gaming Focus: pause safe running Windows services & freeze selected heavy apps
+        var focusRes = _focusCoordinator.Engage(gamePid, cleanName, config);
+        if (focusRes.PausedServiceCount > 0)
+        {
+            notes.Add($"{focusRes.PausedServiceCount} Win svc paused");
+        }
+        if (focusRes.FrozenAppCount > 0)
+        {
+            notes.Add($"{focusRes.FrozenAppCount} app(s) frozen");
+        }
+        if (config.SuspendHeavyNoxFeatures)
+        {
+            notes.Add("NOX Ultra-Lean");
+        }
+
         string detail = notes.Count > 0 ? string.Join("  •  ", notes) : "Focused";
         string modeTag = isManual ? "MANUAL BOOST" : "BOOSTING";
         _status = new GameBoostStatus(
@@ -730,11 +755,17 @@ public sealed class GameBoosterService : IDisposable
             FreedRamMb: _lastFreedRamMb,
             HighResTimerActive: _highResTimerActive,
             PowerPlanBoosted: _powerPlanBoosted,
-            Summary: $"{modeTag}: {cleanName}  |  {detail}");
+            Summary: $"{modeTag}: {cleanName}  |  {detail}",
+            PausedServicesCount: focusRes.PausedServiceCount,
+            FrozenAppsCount: focusRes.FrozenAppCount,
+            HeavyNoxSuspended: config.SuspendHeavyNoxFeatures);
     }
 
     private void RestoreAllInternal(string reason, bool enabled, bool thermalGuardThrottled = false)
     {
+        // 0. Thaw frozen apps & restart any Windows services paused by Level-2 Gaming Focus
+        try { _ = _focusCoordinator.RestoreAll(); } catch { }
+
         // 1. Restore game priority & EcoQoS default
         if (_activeGamePid != 0 && _activeGameSavedState != null)
         {

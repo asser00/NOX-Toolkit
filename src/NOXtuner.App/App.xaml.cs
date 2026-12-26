@@ -7,6 +7,7 @@ using NOXtuner.Core.Services;
 using NOXtuner.Core.Services.Diagnostics;
 using NOXtuner.Core.Services.FrameTiming;
 using NOXtuner.Core.Services.Hardware;
+using NOXtuner.Core.Services.PcCare;
 using NOXtuner.Core.Services.Profiles;
 using NOXtuner.Core.Services.SystemControl;
 using NOXtuner.Core.Services.Tuning;
@@ -26,6 +27,9 @@ public partial class App : System.Windows.Application
     private HardwareTelemetryService? _hardware;
     private EtwFrameRateMonitor? _etw;
     private NetworkPingService? _ping;
+    private NetworkTrafficService? _networkTraffic;
+    private PerAppNetworkMonitor? _perAppNetwork;
+    private NetworkAppActionsService? _networkActions;
     private ThermalGuardService _thermalGuard = new();
     private DisplayScheduleService _displaySchedule = new();
     private DateTime _lastScheduleCheckUtc = DateTime.MinValue;
@@ -37,8 +41,10 @@ public partial class App : System.Windows.Application
     private CpuForceLimiterService? _cpuForceLimiter;
     private GameBoosterService? _gameBooster;
     private bool _wasGameBoosting;
+    private bool _gamingUltraLeanActive;
     private BenchmarkLogger? _benchmark;
     private OverlayWindow? _overlay;
+    private NetworkPillWindow? _networkPill;
     private QuickSwitcherWindow? _quickSwitcher;
     private MainWindow? _mainWindow;
     private WinForms.NotifyIcon? _trayIcon;
@@ -94,15 +100,72 @@ public partial class App : System.Windows.Application
         _etw = new EtwFrameRateMonitor();
         _etw.Start();
         _ping = new NetworkPingService();
+        _networkTraffic = new NetworkTrafficService(_store.ConfigDirectory, _profiles.Settings.Network);
+        _networkTraffic.DailyCapExceeded += (todayBytes, capGb) =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_exiting) return;
+                _trayIcon?.ShowBalloonTip(
+                    4500,
+                    "NOX Toolkit — Daily Data Cap Reached",
+                    $"Today's network traffic reached {NetworkFormatHelper.FormatBytes(todayBytes)} (limit: {capGb:F1} GB).",
+                    WinForms.ToolTipIcon.Warning);
+            });
+        };
+        _perAppNetwork = new PerAppNetworkMonitor
+        {
+            ExcludeLocalhost = _profiles.Settings.Network.ExcludeLocalhost
+        };
+        if (_profiles.Settings.Network.TrackPerAppInBackground)
+        {
+            _perAppNetwork.Start();
+        }
+        _networkActions = new NetworkAppActionsService(_store.ConfigDirectory);
 
         _tuningProvider = CreateTuningProvider(_hardware.SharedNvml);
         _fanCurve = new FanCurveController(_tuningProvider, () => Volatile.Read(ref _lastGpuTempC));
         _cpuForceLimiter = new CpuForceLimiterService();
-        _gameBooster = new GameBoosterService(() => _thermalGuard.IsThrottled);
+        _gameBooster = new GameBoosterService(() => _thermalGuard.IsThrottled, _store.ConfigDirectory);
+        _ = Task.Run(() => _gameBooster.FocusCoordinator.RecoverFromPreviousCrash());
         _benchmark = new BenchmarkLogger(_store.BenchmarksDirectory);
 
         _overlay = new OverlayWindow();
         _overlay.CustomPositionChanged += (x, y) => _mainWindow?.SyncCustomPosition(x, y);
+
+        _networkPill = new NetworkPillWindow(
+            onToggleUnits: () =>
+            {
+                if (_profiles == null) return;
+                _profiles.Settings.Network.UseBitsPerSecond = !_profiles.Settings.Network.UseBitsPerSecond;
+                _profiles.Save();
+                _mainWindow?.SyncNetworkConfigToUi();
+            },
+            onOpenNetworkTab: () =>
+            {
+                ShowMainWindow();
+                _mainWindow?.OpenNetworkTab();
+            },
+            onHideRequested: () =>
+            {
+                if (_profiles == null) return;
+                _profiles.Settings.Network.ShowFloatingPill = false;
+                _profiles.Save();
+                _networkPill?.Hide();
+                _mainWindow?.SyncNetworkConfigToUi();
+            },
+            onPositionChanged: (x, y) =>
+            {
+                if (_profiles == null) return;
+                _profiles.Settings.Network.FloatingPillX = x;
+                _profiles.Settings.Network.FloatingPillY = y;
+                _profiles.Save();
+            });
+        _networkPill.RestorePosition(_profiles.Settings.Network.FloatingPillX, _profiles.Settings.Network.FloatingPillY);
+        if (_profiles.Settings.Network.ShowFloatingPill)
+        {
+            _networkPill.Show();
+        }
 
         _mainWindow = new MainWindow(
             _profiles,
@@ -112,6 +175,10 @@ public partial class App : System.Windows.Application
             _cpuForceLimiter,
             _gameBooster,
             _benchmark,
+            _networkTraffic,
+            _perAppNetwork,
+            _networkActions,
+            SetFloatingPillVisible,
             ApplyOsd,
             ExitApplication);
 
@@ -207,6 +274,57 @@ public partial class App : System.Windows.Application
         });
     }
 
+    private void SetFloatingPillVisible(bool visible)
+    {
+        if (_networkPill == null || _profiles == null) return;
+        _profiles.Settings.Network.ShowFloatingPill = visible;
+        _profiles.Save();
+
+        if (visible && !(_gamingUltraLeanActive && _profiles.Settings.Network.HideFloatingPillWhileGaming))
+        {
+            _networkPill.RestorePosition(_profiles.Settings.Network.FloatingPillX, _profiles.Settings.Network.FloatingPillY);
+            if (!_networkPill.IsVisible) _networkPill.Show();
+        }
+        else if (!visible && _networkPill.IsVisible)
+        {
+            _networkPill.Hide();
+        }
+    }
+
+    private void SyncGamingUltraLeanMode(bool active)
+    {
+        if (_profiles == null) return;
+        if (active == _gamingUltraLeanActive) return;
+        _gamingUltraLeanActive = active;
+
+        if (active)
+        {
+            // Suspend heavy NOX features immediately for 0% in-game overhead
+            _ = Task.Run(() => _perAppNetwork?.Pause());
+            if (_profiles.Settings.Network.HideFloatingPillWhileGaming && _networkPill is { IsVisible: true })
+            {
+                _networkPill.Hide();
+            }
+        }
+        else
+        {
+            // 100% auto-restore NOX features when game closes
+            if (_profiles.Settings.Network.TrackPerAppInBackground || _mainWindow?.IsNetworkTabActive == true)
+            {
+                _ = Task.Run(() => _perAppNetwork?.Start());
+            }
+            if (_profiles.Settings.Network.ShowFloatingPill && _networkPill is { IsVisible: false })
+            {
+                _networkPill.RestorePosition(_profiles.Settings.Network.FloatingPillX, _profiles.Settings.Network.FloatingPillY);
+                _networkPill.Show();
+            }
+            if (_networkTraffic != null)
+            {
+                _networkTraffic.Paused = false;
+            }
+        }
+    }
+
     private void ApplyOsd(OsdConfig config, bool unlocked)
     {
         _overlay?.ApplyConfig(config, unlocked);
@@ -235,20 +353,31 @@ public partial class App : System.Windows.Application
         bool autoRamEnabled = _profiles.Settings.RamCare.AutoTrimEnabled;
         bool gameBoostEnabled = _profiles.Settings.GameBoost.Enabled || _gameBooster?.Status.IsBoosting == true;
         bool autoAttachActive = _profiles.Settings.Profiles.Any(p => !string.IsNullOrWhiteSpace(p.AutoAttachProcessName));
+        bool pillVisible = _networkPill?.IsVisible == true;
         var osd = _profiles.ActiveProfile.Osd;
 
-        // Adaptive low-overhead cadence: slow background wakeups to 2 s when Dashboard & OSD are hidden
-        bool needsFastRefresh = dashboardVisible || osd.OverlayVisible || benchmarkActive;
+        bool gamingUltraLean = _gameBooster?.Status.IsBoosting == true && _profiles.Settings.GameBoost.SuspendHeavyNoxFeatures;
+        SyncGamingUltraLeanMode(gamingUltraLean);
+
+        // Adaptive low-overhead cadence: slow background wakeups to 2 s when Dashboard, OSD & Speed Pill are hidden
+        bool needsFastRefresh = dashboardVisible || osd.OverlayVisible || benchmarkActive || pillVisible;
         UpdatePollInterval(needsFastRefresh ? osd.RefreshIntervalMs : 2000);
 
-        // Pause background ICMP ping when nothing displays network metrics
+        // Ultra-Lean Gaming Mode: keep Ping & total Net Speed ONLY if placed on the active OSD!
         if (_ping != null)
         {
-            _ping.Paused = !dashboardVisible && !benchmarkActive && (!osd.OverlayVisible || !OsdFormatter.NeedsNetwork(osd));
+            _ping.Paused = gamingUltraLean
+                ? !(osd.OverlayVisible && OsdFormatter.NeedsNetworkPing(osd))
+                : !dashboardVisible && !benchmarkActive && (!osd.OverlayVisible || !OsdFormatter.NeedsNetworkPing(osd));
         }
 
-        // Zero idle overhead only when UI, OSD, benchmark, and all background automation features are off
-        if (!dashboardVisible && !osd.OverlayVisible && !benchmarkActive && !fanCurveEnabled &&
+        if (_networkTraffic != null)
+        {
+            _networkTraffic.Paused = gamingUltraLean && !(osd.OverlayVisible && OsdFormatter.NeedsNetworkSpeed(osd));
+        }
+
+        // Zero idle overhead only when UI, OSD, Pill, benchmark, and all background automation features are off
+        if (!dashboardVisible && !osd.OverlayVisible && !pillVisible && !benchmarkActive && !fanCurveEnabled &&
             !thermalGuardEnabled && !scheduleEnabled && !autoRamEnabled && !autoAttachActive && !gameBoostEnabled)
         {
             return;
@@ -273,17 +402,34 @@ public partial class App : System.Windows.Application
 
         var gameBoostCfg = _profiles.Settings.GameBoost.Clone();
         bool tgThrottled = _thermalGuard.IsThrottled;
+        bool needTopAppOsd = osd.OverlayVisible && !gamingUltraLean &&
+            (osd.CustomLines?.Any(l => l?.Items?.Contains(OsdMetricId.NetworkTopApp) == true) == true);
+        bool useBits = _profiles.Settings.Network.UseBitsPerSecond;
+
         var sampleTask = Task.Run(() =>
         {
-            if (_exiting) return (Snapshot: TelemetrySnapshot.Empty, Boost: _gameBooster?.Status ?? GameBoostStatus.Idle(false));
+            if (_exiting)
+            {
+                return (Snapshot: TelemetrySnapshot.Empty, Boost: _gameBooster?.Status ?? GameBoostStatus.Idle(false), NetSnap: NetworkSpeedSnapshot.Empty);
+            }
             var frame = _etw.GetLatestMetrics();
             var (cpu, gpu, ram) = _hardware.Sample(frame.TargetProcessId, frame.TargetProcessName, pollOptions);
-            var net = _ping?.GetLatest() ?? NetworkMetrics.Empty;
-            var snap = new TelemetrySnapshot(DateTime.UtcNow, frame, cpu, gpu, ram, net);
+            var pingNet = _ping?.GetLatest() ?? NetworkMetrics.Empty;
+            var netSnap = _networkTraffic?.GetSnapshot() ?? NetworkSpeedSnapshot.Empty;
+            string topApp = needTopAppOsd ? (_perAppNetwork?.GetTopActiveAppSummary(useBits) ?? string.Empty) : string.Empty;
+            var mergedNet = pingNet with
+            {
+                DownloadMbPerSec = netSnap.DownloadBytesPerSec / (1024.0 * 1024.0),
+                UploadMbPerSec = netSnap.UploadBytesPerSec / (1024.0 * 1024.0),
+                SessionTotalBytes = netSnap.SessionTotalBytes,
+                TodayTotalBytes = netSnap.TodayTotalBytes,
+                TopAppSummary = topApp
+            };
+            var snap = new TelemetrySnapshot(DateTime.UtcNow, frame, cpu, gpu, ram, mergedNet);
             var boostStatus = _gameBooster != null
                 ? _gameBooster.EvaluateTick(frame.TargetProcessId, frame.TargetProcessName, frame.Fps, gameBoostCfg, snap.TimestampUtc, tgThrottled)
                 : GameBoostStatus.Idle(false);
-            return (Snapshot: snap, Boost: boostStatus);
+            return (Snapshot: snap, Boost: boostStatus, NetSnap: netSnap);
         });
         _inFlightSamplingTask = sampleTask;
 
@@ -300,7 +446,11 @@ public partial class App : System.Windows.Application
 
                 var snapshot = t.Result.Snapshot;
                 var boostStatus = t.Result.Boost;
+                var netSnap = t.Result.NetSnap;
                 Volatile.Write(ref _lastGpuTempC, snapshot.Gpu.TempCelsius);
+
+                bool nowUltraLean = boostStatus.IsBoosting && _profiles.Settings.GameBoost.SuspendHeavyNoxFeatures;
+                SyncGamingUltraLeanMode(nowUltraLean);
 
                 if (boostStatus.IsBoosting && !_wasGameBoosting)
                 {
@@ -315,6 +465,7 @@ public partial class App : System.Windows.Application
                     _wasGameBoosting = false;
                 }
 
+                // Thermal Guard safety NEVER pauses during Gaming Mode!
                 var tgAction = _thermalGuard.Evaluate(
                     snapshot.Cpu.HasTempSensor ? snapshot.Cpu.TempCelsius : 0,
                     snapshot.Gpu.HasTempSensor ? snapshot.Gpu.TempCelsius : 0,
@@ -344,43 +495,47 @@ public partial class App : System.Windows.Application
 
                 _benchmark?.Record(snapshot);
 
-                // Scheduled Day / Night Display Auto-Switch (checked every ~30 s)
-                if ((snapshot.TimestampUtc - _lastScheduleCheckUtc).TotalSeconds >= 30.0)
+                // Skip Display Schedule & Auto-RAM periodic scans during Ultra-Lean Gaming Mode to prevent mid-match stutters
+                if (!nowUltraLean)
                 {
-                    _lastScheduleCheckUtc = snapshot.TimestampUtc;
-                    var schedCfg = _profiles.Settings.DisplaySchedule;
-                    string? targetDpName = _displaySchedule.EvaluateProfileToApply(DateTime.Now, schedCfg);
-                    if (!string.IsNullOrEmpty(targetDpName))
+                    // Scheduled Day / Night Display Auto-Switch (checked every ~30 s)
+                    if ((snapshot.TimestampUtc - _lastScheduleCheckUtc).TotalSeconds >= 30.0)
                     {
-                        var dp = _profiles.Settings.DisplayProfiles.FirstOrDefault(
-                            d => d.Name.Equals(targetDpName, StringComparison.OrdinalIgnoreCase))?.Clone();
-                        if (dp != null)
+                        _lastScheduleCheckUtc = snapshot.TimestampUtc;
+                        var schedCfg = _profiles.Settings.DisplaySchedule;
+                        string? targetDpName = _displaySchedule.EvaluateProfileToApply(DateTime.Now, schedCfg);
+                        if (!string.IsNullOrEmpty(targetDpName))
                         {
-                            string targetDisplayId = schedCfg.TargetDisplayId;
-                            _ = Task.Run(() => ScreenBrightnessService.ApplyDisplayProfile(targetDisplayId, dp));
+                            var dp = _profiles.Settings.DisplayProfiles.FirstOrDefault(
+                                d => d.Name.Equals(targetDpName, StringComparison.OrdinalIgnoreCase))?.Clone();
+                            if (dp != null)
+                            {
+                                string targetDisplayId = schedCfg.TargetDisplayId;
+                                _ = Task.Run(() => ScreenBrightnessService.ApplyDisplayProfile(targetDisplayId, dp));
+                            }
                         }
                     }
-                }
 
-                // Auto-RAM Care (checked every 15 s, 60 s cooldown after trimming)
-                if (_profiles.Settings.RamCare.AutoTrimEnabled &&
-                    (snapshot.TimestampUtc - _lastAutoRamCheckUtc).TotalSeconds >= 15.0)
-                {
-                    _lastAutoRamCheckUtc = snapshot.TimestampUtc;
-                    if (snapshot.Ram.UsagePercent >= _profiles.Settings.RamCare.AutoTrimThresholdPercent &&
-                        (snapshot.TimestampUtc - _lastAutoRamTrimUtc).TotalSeconds >= 60.0)
+                    // Auto-RAM Care (checked every 15 s, 60 s cooldown after trimming)
+                    if (_profiles.Settings.RamCare.AutoTrimEnabled &&
+                        (snapshot.TimestampUtc - _lastAutoRamCheckUtc).TotalSeconds >= 15.0)
                     {
-                        _lastAutoRamTrimUtc = snapshot.TimestampUtc;
-                        var excluded = new HashSet<string>(_profiles.Settings.RamCare.ExcludedProcesses, StringComparer.OrdinalIgnoreCase);
-                        int fgPid = snapshot.Frame.TargetProcessId;
-                        _ = Task.Run(() => MemoryOptimizerService.TrimBackgroundProcesses(fgPid, excluded));
+                        _lastAutoRamCheckUtc = snapshot.TimestampUtc;
+                        if (snapshot.Ram.UsagePercent >= _profiles.Settings.RamCare.AutoTrimThresholdPercent &&
+                            (snapshot.TimestampUtc - _lastAutoRamTrimUtc).TotalSeconds >= 60.0)
+                        {
+                            _lastAutoRamTrimUtc = snapshot.TimestampUtc;
+                            var excluded = new HashSet<string>(_profiles.Settings.RamCare.ExcludedProcesses, StringComparer.OrdinalIgnoreCase);
+                            int fgPid = snapshot.Frame.TargetProcessId;
+                            _ = Task.Run(() => MemoryOptimizerService.TrimBackgroundProcesses(fgPid, excluded));
+                        }
                     }
                 }
 
                 // Periodic self-trim while hidden/minimized to keep footprint near ~15–25 MB
                 bool hiddenNow = _mainWindow == null || !_mainWindow.IsVisible || _mainWindow.WindowState == WindowState.Minimized;
                 long lastSelfTrimTicks = Interlocked.Read(ref _lastSelfTrimUtcTicks);
-                if (hiddenNow && (snapshot.TimestampUtc - new DateTime(lastSelfTrimTicks, DateTimeKind.Utc)).TotalSeconds >= 60.0)
+                if (hiddenNow && !nowUltraLean && (snapshot.TimestampUtc - new DateTime(lastSelfTrimTicks, DateTimeKind.Utc)).TotalSeconds >= 60.0)
                 {
                     Interlocked.Exchange(ref _lastSelfTrimUtcTicks, snapshot.TimestampUtc.Ticks);
                     _ = Task.Run(() => MemoryOptimizerService.TrimSelfWorkingSet(aggressiveGc: true));
@@ -403,10 +558,15 @@ public partial class App : System.Windows.Application
                     _overlay?.UpdateTelemetry(snapshot);
                 }
 
+                if (_networkPill is { IsVisible: true })
+                {
+                    _networkPill.UpdateSpeed(netSnap, _profiles.Settings.Network.UseBitsPerSecond);
+                }
+
                 // Skip dashboard layout/rendering work when hidden in tray or minimized
                 if (_mainWindow != null && _mainWindow.IsVisible && _mainWindow.WindowState != WindowState.Minimized)
                 {
-                    _mainWindow.UpdateTelemetry(snapshot, boostStatus);
+                    _mainWindow.UpdateTelemetry(snapshot, boostStatus, netSnap);
                 }
             }
             finally
@@ -440,6 +600,13 @@ public partial class App : System.Windows.Application
         _trayMenu = menu;
         menu.Items.Add("Open NOX Toolkit", null, (_, _) => ShowMainWindow());
         menu.Items.Add("Toggle OSD", null, (_, _) => ToggleOverlay());
+        menu.Items.Add("Toggle Speed Pill", null, (_, _) =>
+        {
+            if (_profiles == null) return;
+            bool next = !_profiles.Settings.Network.ShowFloatingPill;
+            SetFloatingPillVisible(next);
+            _mainWindow?.SyncNetworkConfigToUi();
+        });
         var brightnessMenu = new WinForms.ToolStripMenuItem("Brightness");
         brightnessMenu.DropDownItems.Add("Night (25%)", null, (_, _) => _ = Task.Run(() => ScreenBrightnessService.SetBrightnessAll(25)));
         brightnessMenu.DropDownItems.Add("Work (55%)", null, (_, _) => _ = Task.Run(() => ScreenBrightnessService.SetBrightnessAll(55)));
@@ -614,6 +781,9 @@ public partial class App : System.Windows.Application
         }
         catch { }
         try { _gameBooster?.Dispose(); } catch { }
+        try { _networkActions?.Dispose(); } catch { }
+        try { _perAppNetwork?.Dispose(); } catch { }
+        try { _networkTraffic?.Dispose(); } catch { }
         try { _cpuForceLimiter?.Dispose(); } catch { }
         try { _etw?.Dispose(); } catch { }
         try
@@ -667,11 +837,20 @@ public partial class App : System.Windows.Application
         try { _quickSwitcher?.Close(); } catch { }
         try
         {
+            _networkPill?.AllowShutdown();
+            _networkPill?.Close();
+        }
+        catch { }
+        try
+        {
             _overlay?.AllowShutdown();
             _overlay?.Close();
         }
         catch { }
         try { _ping?.Dispose(); } catch { }
+        try { _perAppNetwork?.Dispose(); } catch { }
+        try { _networkTraffic?.Dispose(); } catch { }
+        try { _networkActions?.Dispose(); } catch { }
 
         _hotkeySource?.RemoveHook(WndProc);
         _hotkeySource = null;
@@ -701,6 +880,9 @@ public partial class App : System.Windows.Application
         catch { }
 
         try { _gameBooster?.Dispose(); } catch { }
+        try { _networkActions?.Dispose(); } catch { }
+        try { _perAppNetwork?.Dispose(); } catch { }
+        try { _networkTraffic?.Dispose(); } catch { }
         try { _cpuForceLimiter?.Dispose(); } catch { }
         try { _etw?.Dispose(); } catch { }
 

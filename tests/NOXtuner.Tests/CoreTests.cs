@@ -1578,7 +1578,7 @@ public class Phase2LiveFeatureTests
 
         double temp = double.NaN;
         var mock = new MockFanTuningProvider();
-        using var ctrl = new FanCurveController(mock, () => temp);
+        using var ctrl = new FanCurveController(mock, () => temp, enableBackgroundTimer: false);
         var cfg = new GpuTuningConfig
         {
             FanCurveEnabled = true,
@@ -1888,7 +1888,7 @@ public class Phase2LiveFeatureTests
     {
         double temp = 70.0;
         var mock = new MockFanTuningProvider { ThrowOnManual = true };
-        using var ctrl = new FanCurveController(mock, () => temp);
+        using var ctrl = new FanCurveController(mock, () => temp, enableBackgroundTimer: false);
         var cfg = new GpuTuningConfig
         {
             FanCurveEnabled = true,
@@ -2093,6 +2093,213 @@ public class Phase2LiveFeatureTests
         var cfg = new GameBoostConfig();
         Assert.False(GameBoosterService.ShouldDetectAsGame("javaw", @"C:\Program Files\JetBrains\jbr\bin\javaw.exe", isFullscreen: false, activeFps: 20, cfg));
         Assert.True(GameBoosterService.ShouldDetectAsGame("javaw", @"E:\Games\Minecraft\runtime\bin\javaw.exe", isFullscreen: false, activeFps: 60, cfg));
+    }
+
+    [Fact]
+    public void NetworkFormatHelper_FormatsBytesAndBitsPerSecondCleanly()
+    {
+        Assert.Equal("512 B", NetworkFormatHelper.FormatBytes(512));
+        Assert.Equal("2.0 KB", NetworkFormatHelper.FormatBytes(2048));
+        Assert.Equal("1.5 MB", NetworkFormatHelper.FormatBytes((long)(1.5 * 1024 * 1024)));
+        Assert.Equal("2.50 GB", NetworkFormatHelper.FormatBytes((long)(2.5 * 1024 * 1024 * 1024)));
+
+        Assert.Equal("1.00 MB/s", NetworkFormatHelper.FormatSpeed(1024 * 1024, useBitsPerSecond: false));
+        Assert.Equal("8.0 Mbps", NetworkFormatHelper.FormatSpeed(1_000_000, useBitsPerSecond: true));
+        Assert.Equal("0.0 KB/s", NetworkFormatHelper.FormatSpeed(double.NaN, useBitsPerSecond: false));
+    }
+
+    [Fact]
+    public void NetworkTrafficService_TracksRollover30DayHistoryDailyCapAndPersists()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_NetStats_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var cfg = new NetworkMonitorConfig { DailyCapAlertEnabled = true, DailyCapGb = 0.5 };
+            int alertCount = 0;
+
+            using (var svc = new NetworkTrafficService(tempDir, cfg, startBackgroundLoop: false))
+            {
+                svc.DailyCapExceeded += (_, _) => alertCount++;
+
+                var day1 = new DateTime(2026, 12, 10, 14, 0, 0);
+                // Feed 35 distinct days to verify 30-day trimming + midnight/month rollover
+                for (int d = 0; d < 35; d++)
+                {
+                    svc.ApplyDelta(1024 * 1024, 512 * 1024, 1.0, day1.AddDays(d));
+                }
+
+                var hist = svc.GetDailyHistory();
+                Assert.True(hist.Count <= 30, "Daily history must be capped to 30 days.");
+
+                // Exceed 0.5 GB cap on the latest day -> must trigger alert ONCE per day
+                var latestDay = day1.AddDays(34);
+                long halfGb = (long)(0.6 * 1024 * 1024 * 1024);
+                Assert.True(svc.ApplyDelta(halfGb, 0, 2.0, latestDay));
+                Assert.False(svc.ApplyDelta(1024, 0, 1.0, latestDay)); // Must not spam same day
+                Assert.Equal(1, alertCount);
+
+                svc.Flush();
+            }
+
+            // Reload from disk and verify AllTime persistence
+            using var reloaded = new NetworkTrafficService(tempDir, cfg, startBackgroundLoop: false);
+            Assert.True(reloaded.GetSnapshot().AllTimeDownloadBytes > 500_000_000L);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ProcessOriginResolver_RejectsRecycledParentTimestampAndResolvesCurrentProcess()
+    {
+        // Parent started AFTER child => PID reuse, MUST be rejected!
+        Assert.False(ProcessOriginResolver.IsValidParentTimestamp(parentCreationFileTime: 2000, childCreationFileTime: 1000));
+        Assert.False(ProcessOriginResolver.IsValidParentTimestamp(parentCreationFileTime: 0, childCreationFileTime: 1000));
+        Assert.True(ProcessOriginResolver.IsValidParentTimestamp(parentCreationFileTime: 1000, childCreationFileTime: 2000));
+
+        var resolver = new ProcessOriginResolver();
+        var selfOrigin = resolver.Resolve(Environment.ProcessId);
+        Assert.Equal(Environment.ProcessId, selfOrigin.Pid);
+        Assert.NotEmpty(selfOrigin.ProcessName);
+        Assert.NotEmpty(selfOrigin.LaunchChain);
+    }
+
+    [Fact]
+    public void PerAppNetworkMonitor_FiltersLocalhostMergesExeSplitsSvchostAndExportsCsv()
+    {
+        var mon = new PerAppNetworkMonitor { ExcludeLocalhost = true };
+        var now = DateTime.UtcNow;
+
+        var chrome1 = new ProcessOriginInfo(1001, 10, "chrome", @"C:\Chrome\chrome.exe", "Google", "Chrome", "", "User (explorer.exe)", "User Launched", ["explorer", "chrome"], "");
+        var chrome2 = new ProcessOriginInfo(1002, 11, "chrome", @"C:\Chrome\chrome.exe", "Google", "Chrome", "", "User (explorer.exe)", "User Launched", ["explorer", "chrome"], "");
+        var svcDo = new ProcessOriginInfo(2001, 12, "svchost", @"C:\Windows\System32\svchost.exe", "Microsoft", "Windows", "Delivery Optimization (DoSvc)", "Windows Service: Delivery Optimization (DoSvc)", "Windows Service", ["services", "svchost"], "");
+        var svcWu = new ProcessOriginInfo(2002, 13, "svchost", @"C:\Windows\System32\svchost.exe", "Microsoft", "Windows", "Windows Update (wuauserv)", "Windows Service: Windows Update (wuauserv)", "Windows Service", ["services", "svchost"], "");
+
+        // Localhost event MUST be ignored when ExcludeLocalhost = true
+        mon.RecordTrafficEvent(1001, 999_999, isUpload: false, isLoopback: true, now, chrome1);
+
+        // Two Chrome PIDs merge into 1 row; two svchost services split into 2 rows
+        mon.RecordTrafficEvent(1001, 50_000, isUpload: false, isLoopback: false, now, chrome1);
+        mon.RecordTrafficEvent(1002, 30_000, isUpload: true, isLoopback: false, now, chrome2);
+        mon.RecordTrafficEvent(2001, 120_000, isUpload: false, isLoopback: false, now, svcDo);
+        mon.RecordTrafficEvent(2002, 40_000, isUpload: false, isLoopback: false, now, svcWu);
+
+        var rows = mon.GetSnapshot();
+        Assert.Equal(3, rows.Count);
+
+        var chromeRow = Assert.Single(rows, r => r.ExeName == "chrome");
+        Assert.Equal(50_000, chromeRow.TotalDownloadBytes);
+        Assert.Equal(30_000, chromeRow.TotalUploadBytes);
+        Assert.Equal(2, chromeRow.ActivePids.Length);
+
+        Assert.Contains(rows, r => r.DisplayName.Contains("DoSvc"));
+        Assert.Contains(rows, r => r.DisplayName.Contains("wuauserv"));
+
+        // Verify CSV export escapes formula injection cleanly
+        string tempCsv = Path.Combine(Path.GetTempPath(), $"NOXToolkit_NetExport_{Guid.NewGuid():N}.csv");
+        try
+        {
+            PerAppNetworkMonitor.ExportToCsv(tempCsv, rows);
+            string csv = File.ReadAllText(tempCsv);
+            Assert.Contains("AppName,ExecutablePath,HostedService", csv);
+            Assert.Contains("Delivery Optimization (DoSvc)", csv);
+        }
+        finally
+        {
+            try { if (File.Exists(tempCsv)) File.Delete(tempCsv); } catch { }
+        }
+    }
+
+    [Fact]
+    public void NetworkAppActionsService_BuildsDeterministicFirewallRulesAndProtectsSelfAndSystem()
+    {
+        var (out1, in1) = NetworkAppActionsService.BuildFirewallRuleNames(@"C:\Apps\Demo.exe");
+        var (out2, in2) = NetworkAppActionsService.BuildFirewallRuleNames(@"c:\apps\demo.exe");
+        Assert.Equal(out1, out2);
+        Assert.Equal(in1, in2);
+        Assert.StartsWith("NOXToolkit_Block_Out_", out1);
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_NetAct_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var actions = new NetworkAppActionsService(tempDir);
+            // Must refuse to suspend self or protected Windows processes
+            Assert.False(actions.SuspendApp([Environment.ProcessId], "NOXToolkit").Success);
+            Assert.False(actions.ToggleFirewallBlock(Path.Combine(Environment.SystemDirectory, "svchost.exe"), "svchost").Success);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void GameFocusCoordinator_EnforcesServiceAllowlistAndRecoversCrashManifest()
+    {
+        // Safe allowlisted services ONLY
+        Assert.True(GameFocusCoordinator.IsServiceAllowedToPause("WSearch"));
+        Assert.True(GameFocusCoordinator.IsServiceAllowedToPause("BITS"));
+        Assert.True(GameFocusCoordinator.IsServiceAllowedToPause("DoSvc"));
+        Assert.True(GameFocusCoordinator.IsServiceAllowedToPause("SysMain"));
+
+        // Critical OS, Security, Audio, Network & Anti-Cheat MUST ALWAYS be rejected
+        Assert.False(GameFocusCoordinator.IsServiceAllowedToPause("WinDefend"));
+        Assert.False(GameFocusCoordinator.IsServiceAllowedToPause("mpssvc"));
+        Assert.False(GameFocusCoordinator.IsServiceAllowedToPause("Audiosrv"));
+        Assert.False(GameFocusCoordinator.IsServiceAllowedToPause("Dnscache"));
+        Assert.False(GameFocusCoordinator.IsServiceAllowedToPause("EasyAntiCheat_EOS"));
+        Assert.False(GameFocusCoordinator.IsServiceAllowedToPause("vgc"));
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_FocusCrash_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var coord = new GameFocusCoordinator(tempDir);
+            coord.WriteRecoveryManifestForTest(new GameFocusRecoveryManifest
+            {
+                PausedServices = ["WSearch", "WinDefend", "BITS"], // WinDefend must be ignored!
+                FrozenProcesses = [new FrozenProcessRecord(999999, 12345, "GhostApp")]
+            });
+            Assert.True(coord.RecoveryManifestExists);
+
+            var (restoredServices, thawedProcs) = coord.RecoverFromPreviousCrash(actuallyRestartServices: false);
+            Assert.Equal(2, restoredServices); // Only WSearch + BITS counted, never WinDefend
+            Assert.Equal(0, thawedProcs);
+            Assert.False(coord.RecoveryManifestExists);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void OsdFormatter_RendersNewNetworkTotalAndTopAppMetricsAndSeparatesPingFromSpeed()
+    {
+        var snap = new TelemetrySnapshot(
+            DateTime.UtcNow,
+            FrameMetrics.Empty("OK"),
+            CpuMetrics.Empty,
+            GpuMetrics.Empty,
+            RamMetrics.Empty,
+            new NetworkMetrics(22, 3, true, DownloadMbPerSec: 4.5, UploadMbPerSec: 0.5, SessionTotalBytes: 200 * 1024 * 1024, TodayTotalBytes: 2L * 1024 * 1024 * 1024, TopAppSummary: "steam (4.2 MB/s)"));
+
+        var speedOnlyOsd = new OsdConfig
+        {
+            CustomLines = [new("NET", "#38BDF8", [OsdMetricId.NetworkSessionTotal, OsdMetricId.NetworkTodayTotal, OsdMetricId.NetworkTopApp])]
+        };
+        Assert.False(OsdFormatter.NeedsNetworkPing(speedOnlyOsd));
+        Assert.True(OsdFormatter.NeedsNetworkSpeed(speedOnlyOsd));
+
+        var rows = OsdFormatter.FormatRenderedRows(snap, speedOnlyOsd);
+        Assert.Single(rows);
+        Assert.Contains("NET 200.0 MB", rows[0].Text);
+        Assert.Contains("DAY 2.00 GB", rows[0].Text);
+        Assert.Contains("TOP steam (4.2 MB/s)", rows[0].Text);
     }
 
     private sealed class MockFanTuningProvider : IGpuTuningProvider

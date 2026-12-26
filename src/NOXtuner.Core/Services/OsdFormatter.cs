@@ -47,6 +47,9 @@ public static class OsdFormatter
         OsdMetricId.NetworkJitter => "Network Jitter (ms)",
         OsdMetricId.NetworkDownload => "Network Down (MB/s)",
         OsdMetricId.NetworkUpload => "Network Up (MB/s)",
+        OsdMetricId.NetworkSessionTotal => "Network Session Total",
+        OsdMetricId.NetworkTodayTotal => "Network Today Total",
+        OsdMetricId.NetworkTopApp => "Top Network App",
         _ => id.ToString()
     };
 
@@ -92,6 +95,9 @@ public static class OsdFormatter
             OsdMetricId.NetworkJitter => snapshot.Network is { IsOnline: true } ? $"JIT {snapshot.Network.JitterMs} ms" : "JIT ---",
             OsdMetricId.NetworkDownload => snapshot.Network != null ? $"DN {snapshot.Network.DownloadMbPerSec:F1} MB/s" : "DN ---",
             OsdMetricId.NetworkUpload => snapshot.Network != null ? $"UP {snapshot.Network.UploadMbPerSec:F1} MB/s" : "UP ---",
+            OsdMetricId.NetworkSessionTotal => snapshot.Network != null ? $"NET {NetworkFormatHelper.FormatBytes(snapshot.Network.SessionTotalBytes)}" : "NET ---",
+            OsdMetricId.NetworkTodayTotal => snapshot.Network != null ? $"DAY {NetworkFormatHelper.FormatBytes(snapshot.Network.TodayTotalBytes)}" : "DAY ---",
+            OsdMetricId.NetworkTopApp => snapshot.Network is { TopAppSummary.Length: > 0 } ? $"TOP {snapshot.Network.TopAppSummary}" : null,
             _ => null
         };
     }
@@ -220,7 +226,10 @@ public static class OsdFormatter
         return (cpu, gpu, ram, proc);
     }
 
-    public static bool NeedsNetwork(OsdConfig config)
+    public static bool NeedsNetwork(OsdConfig config) =>
+        NeedsNetworkPing(config) || NeedsNetworkSpeed(config);
+
+    public static bool NeedsNetworkPing(OsdConfig config)
     {
         var lines = config.CustomLines is { Count: > 0 } ? config.CustomLines : OsdConfig.CreateDefaultLines();
         foreach (var line in lines)
@@ -228,7 +237,25 @@ public static class OsdFormatter
             if (line?.Items == null) continue;
             foreach (var m in line.Items)
             {
-                if (m is OsdMetricId.NetworkPing or OsdMetricId.NetworkJitter or OsdMetricId.NetworkDownload or OsdMetricId.NetworkUpload)
+                if (m is OsdMetricId.NetworkPing or OsdMetricId.NetworkJitter)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public static bool NeedsNetworkSpeed(OsdConfig config)
+    {
+        var lines = config.CustomLines is { Count: > 0 } ? config.CustomLines : OsdConfig.CreateDefaultLines();
+        foreach (var line in lines)
+        {
+            if (line?.Items == null) continue;
+            foreach (var m in line.Items)
+            {
+                if (m is OsdMetricId.NetworkDownload or OsdMetricId.NetworkUpload
+                    or OsdMetricId.NetworkSessionTotal or OsdMetricId.NetworkTodayTotal or OsdMetricId.NetworkTopApp)
                 {
                     return true;
                 }

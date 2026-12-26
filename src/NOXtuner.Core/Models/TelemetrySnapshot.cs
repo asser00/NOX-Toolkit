@@ -71,9 +71,12 @@ public sealed record NetworkMetrics(
     int JitterMs,
     bool IsOnline,
     double DownloadMbPerSec = 0,
-    double UploadMbPerSec = 0)
+    double UploadMbPerSec = 0,
+    long SessionTotalBytes = 0,
+    long TodayTotalBytes = 0,
+    string TopAppSummary = "")
 {
-    public static NetworkMetrics Empty { get; } = new(-1, 0, false, 0, 0);
+    public static NetworkMetrics Empty { get; } = new(-1, 0, false, 0, 0, 0, 0, "");
 }
 
 public sealed record TelemetrySnapshot(

@@ -147,6 +147,21 @@ public sealed class ConfigStore
             .Select(s => s.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+        settings.GameBoost.AppsToFreezeWhileGaming = (settings.GameBoost.AppsToFreezeWhileGaming ?? [])
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        settings.Network ??= new NetworkMonitorConfig();
+        settings.Network.SelectedAdapterId = string.IsNullOrWhiteSpace(settings.Network.SelectedAdapterId)
+            ? "ALL"
+            : settings.Network.SelectedAdapterId.Trim();
+        settings.Network.DailyCapGb = double.IsFinite(settings.Network.DailyCapGb)
+            ? Math.Clamp(settings.Network.DailyCapGb, 0.1, 10_000.0)
+            : 10.0;
+        if (!double.IsFinite(settings.Network.FloatingPillX)) settings.Network.FloatingPillX = -1;
+        if (!double.IsFinite(settings.Network.FloatingPillY)) settings.Network.FloatingPillY = -1;
 
         settings.DisplaySchedule ??= new DisplayScheduleConfig();
         settings.DisplaySchedule.NightStartHour = Math.Clamp(settings.DisplaySchedule.NightStartHour, 0, 23);
