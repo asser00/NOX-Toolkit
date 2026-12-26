@@ -1,0 +1,47 @@
+# NOX Toolkit — Version History & Rollback Guide
+
+Every release is named using **Semantic Versioning** (`vMAJOR.MINOR.PATCH`) + a descriptive codename so you always know what changed and which version to roll back to.
+
+> **Git Snapshot Baseline**: Version tagging in Git begins at **`v2.1.0`**. Every future feature update will be committed and tagged (`v2.2.0`, `v2.3.0`, etc.) so you can roll back cleanly in one command.
+
+---
+
+## Quick Version & Feature Map
+
+| Version | Name | Key Features | Safe Rollback Target? |
+|---|---|---|---|
+| **v2.1.0** *(current)* | **RAM Care & Precision Trim** | Fixed real before/after `Trim All Idle` counter (`≥ 0.25 MB`), live `NOX: XX MB` badge, `Flush Standby`, `Trim NOX` (aggressive GC + LOH compact), safe `End Task`, `Auto-Trim RAM > X%`, Crash Dumps + Browser Cache cleaner (8 targets), `Flush DNS`, `HKCU + HKLM` Startup Manager, low-RAM runtime settings (`ServerGC=false`), **version badge & changelog**, Git baseline tag | ✅ **Git Tag `v2.1.0`** |
+| *v2.0.0* | *NOX Toolkit Suite* | Rebranded to **NOX Toolkit**, 9-mode **Set My PC**, **CPU Performance Lock (30–100% + Turbo Boost)**, **Display Profiles & Schedule**, **Hardware Health (Battery/Disk/SMART/Ping)**, **Thermal Guard**, **Quick Switcher**, **PC Care / Safe Debloater**, **Help & Manuals**, Single-File publisher | Pre-Git milestone |
+| *v1.5.0* | *Custom OSD Builder* | Custom Line & Item Builder (`Max Lines`, `Items / Line` wrap, separator, per-line labels/colors, 23 metrics), zero-allocation pooled overlay, smart sensor skipping | Pre-Git milestone |
+| *v1.4.0* | *Universal Display & Power* | Global Screen Brightness (laptop WMI + external DDC/CI), Windows Power Plan switcher (`powrprof.dll`), initial RAM trim on minimize | Pre-Git milestone |
+| *v1.3.0* | *Strict Undervolt & Razer Fan* | Live GPU Voltage (`mV`), **strict undervolt-only cap (`650–975 mV`)**, **Razer Blade EC USB HID fan control (`VID_1532 PID_0224`)**, `30%` safe floor, `100%` override at `≥ 88°C` | Pre-Git milestone |
+| *v1.2.0* | *Dark UI & Custom Icon* | Multi-res `NOXtuner.ico`, dark `ComboBox` / `ScrollBar` / DWM title bar, VBIOS-locked laptop power limit detection | Pre-Git milestone |
+| *v1.1.0* | *Compact Layout & Single-Instance* | Bold compact multi-line layout, Light/Balanced/Heavy modes, `requireAdministrator` manifest, `SingleInstanceGuard`, fast `ProcessMemoryReader` | Pre-Git milestone |
+| *v1.0.0* | *Initial Release (NOXtuner)* | Anti-cheat-safe borderless OSD, ETW FPS/1% Low/0.1% Low, NVML/NVAPI monitoring & clock offsets, profiles, CSV benchmark logger | Pre-Git milestone |
+
+---
+
+## Versioning Rule for Every Future Update
+
+- **PATCH (`v2.1.x`)**: Bug fixes, minor UI tweaks, sensor fixes.
+- **MINOR (`v2.x.0`)**: New features/tabs (e.g., *v2.2.0 — Private Working Set & Horizontal OSD*, *v2.3.0 — Rust Native Helper*).
+- **MAJOR (`vx.0.0`)**: Big architecture shifts or breaking config changes.
+
+Before starting any new feature, tag the current working state:
+```powershell
+git tag -a vX.Y.Z -m "vX.Y.Z — Feature Name"
+```
+
+---
+
+## How to Roll Back to Any Tagged Version
+
+Use the included helper script:
+```powershell
+# List all saved versions
+.\scripts\Rollback-Version.ps1 -List
+
+# Roll back to a specific version and rebuild Release
+.\scripts\Rollback-Version.ps1 -Version v2.1.0
+```
+*(Or manually with Git: `git checkout -b rollback-v2.1.0 v2.1.0`, then `dotnet build NOXtuner.sln -c Release --no-restore`.)*

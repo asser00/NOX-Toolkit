@@ -1,0 +1,415 @@
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace NOXtuner.Core.Services.Tuning;
+
+/// <summary>
+/// Pure-Windows USB HID fan controller for Razer Blade laptops (VID_1532, e.g. PID_0224).
+/// Uses standard HidD_SetFeature / HidD_GetFeature feature reports (no custom kernel driver).
+/// Always enforces safe RPM bounds (never 0 RPM under manual control) and restores EC Auto on exit.
+/// </summary>
+public sealed class RazerBladeHidFanController : IDisposable
+{
+    public const ushort RazerVendorId = 0x1532;
+    public const int ReportLength = 91; // 1 byte Report ID (0x00) + 90 byte Razer payload
+    public const int SafeMinRpm = 2400;
+    public const int SafeMaxRpm = 5300;
+    public const int SafeMinPercent = 30;
+    public const int SafeMaxPercent = 100;
+
+    private const byte TransactionIdBlade = 0x1F;
+    private const byte CommandClassFan = 0x0D;
+    private const byte CommandIdSetFanMode = 0x02;
+    private const byte CommandIdSetFanRpm = 0x01;
+    private const byte CommandIdGetFanRpm = 0x81;
+
+    private readonly object _ioLock = new();
+    private string? _devicePath;
+    private ushort _productId;
+    private bool _manualActive;
+    private bool _disposed;
+
+    public bool IsSupported { get; private set; }
+    public ushort ProductId => _productId;
+    public string? DevicePath => _devicePath;
+    public int FeatureReportLength { get; private set; }
+    public string StatusMessage { get; private set; } = "No Razer Blade HID control interface detected.";
+
+    public RazerBladeHidFanController()
+    {
+        TryDetectDevice();
+    }
+
+    public bool TryDetectDevice()
+    {
+        try
+        {
+            HidD_GetHidGuid(out Guid hidGuid);
+            IntPtr deviceInfoSet = SetupDiGetClassDevs(ref hidGuid, null, IntPtr.Zero, DigcfPresent | DigcfDeviceInterface);
+            if (deviceInfoSet == IntPtr.Zero || deviceInfoSet == new IntPtr(-1))
+            {
+                StatusMessage = "HID enumeration failed.";
+                return false;
+            }
+
+            try
+            {
+                var ifaceData = new SpDeviceInterfaceData { CbSize = Marshal.SizeOf<SpDeviceInterfaceData>() };
+                uint index = 0;
+
+                while (SetupDiEnumDeviceInterfaces(deviceInfoSet, IntPtr.Zero, ref hidGuid, index++, ref ifaceData))
+                {
+                    _ = SetupDiGetDeviceInterfaceDetail(deviceInfoSet, ref ifaceData, IntPtr.Zero, 0, out int requiredSize, IntPtr.Zero);
+                    if (requiredSize <= 0) continue;
+
+                    IntPtr detailBuf = Marshal.AllocHGlobal(requiredSize);
+                    try
+                    {
+                        Marshal.WriteInt32(detailBuf, IntPtr.Size == 8 ? 8 : 6);
+                        if (!SetupDiGetDeviceInterfaceDetail(deviceInfoSet, ref ifaceData, detailBuf, requiredSize, out _, IntPtr.Zero))
+                        {
+                            continue;
+                        }
+
+                        string path = Marshal.PtrToStringAuto(detailBuf + 4) ?? string.Empty;
+                        if (!path.Contains($"vid_{RazerVendorId:x4}", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        using var handle = OpenHidDevice(path);
+                        if (handle == null || handle.IsInvalid) continue;
+
+                        var attrs = new HiddAttributes { Size = Marshal.SizeOf<HiddAttributes>() };
+                        if (!HidD_GetAttributes(handle, ref attrs)) continue;
+                        if (attrs.VendorID != RazerVendorId) continue;
+
+                        if (!HidD_GetPreparsedData(handle, out IntPtr preparsed)) continue;
+                        try
+                        {
+                            if (HidP_GetCaps(preparsed, out var caps) != HidpStatusSuccess) continue;
+                            if (caps.FeatureReportByteLength >= ReportLength)
+                            {
+                                _devicePath = path;
+                                _productId = attrs.ProductID;
+                                FeatureReportLength = caps.FeatureReportByteLength;
+                                IsSupported = true;
+                                StatusMessage = $"Razer Blade EC ready (VID_1532 PID_{_productId:X4}, ReportLen={FeatureReportLength})";
+                                return true;
+                            }
+                        }
+                        finally
+                        {
+                            _ = HidD_FreePreparsedData(preparsed);
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(detailBuf);
+                    }
+                }
+            }
+            finally
+            {
+                _ = SetupDiDestroyDeviceInfoList(deviceInfoSet);
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Razer HID probe error: {ex.Message}";
+            return false;
+        }
+
+        StatusMessage = "No Razer Blade HID feature-report interface found.";
+        return false;
+    }
+
+    public static int PercentToSafeRpm(int percent)
+    {
+        int clampedPct = Math.Clamp(percent, SafeMinPercent, SafeMaxPercent);
+        double t = (clampedPct - SafeMinPercent) / (double)(SafeMaxPercent - SafeMinPercent);
+        int rpm = (int)Math.Round(SafeMinRpm + t * (SafeMaxRpm - SafeMinRpm));
+        return Math.Clamp((rpm / 100) * 100, SafeMinRpm, SafeMaxRpm);
+    }
+
+    public static int RpmToPercent(int rpm)
+    {
+        if (rpm <= 0) return 0;
+        double t = (rpm - SafeMinRpm) / (double)(SafeMaxRpm - SafeMinRpm);
+        return Math.Clamp((int)Math.Round(SafeMinPercent + t * (SafeMaxPercent - SafeMinPercent)), 0, 100);
+    }
+
+    /// <summary>
+    /// Builds a 91-byte Razer USB HID feature report (Report ID 0x00 + 90-byte payload) with XOR CRC.
+    /// </summary>
+    public static byte[] BuildRazerReport(byte commandClass, byte commandId, byte dataSize, byte[]? args = null, byte transactionId = TransactionIdBlade)
+    {
+        var buf = new byte[ReportLength];
+        buf[0] = 0x00; // HID Report ID
+        buf[1] = 0x00; // Status: new command
+        buf[2] = transactionId;
+        buf[3] = 0x00; // Remaining packets (hi)
+        buf[4] = 0x00; // Remaining packets (lo)
+        buf[5] = 0x00; // Protocol type
+        buf[6] = dataSize;
+        buf[7] = commandClass;
+        buf[8] = commandId;
+
+        if (args != null)
+        {
+            int copy = Math.Min(args.Length, 80);
+            Array.Copy(args, 0, buf, 9, copy);
+        }
+
+        buf[89] = ComputeChecksum(buf);
+        buf[90] = 0x00;
+        return buf;
+    }
+
+    public static byte ComputeChecksum(byte[] report91)
+    {
+        byte crc = 0;
+        // Razer CRC is XOR of payload bytes [2..87] (offset +1 here because buf[0] is Report ID)
+        for (int i = 3; i <= 88; i++)
+        {
+            crc ^= report91[i];
+        }
+        return crc;
+    }
+
+    public int? ReadFanRpm(byte fanZone = 0x01)
+    {
+        if (!IsSupported || string.IsNullOrEmpty(_devicePath)) return null;
+
+        lock (_ioLock)
+        {
+            try
+            {
+                var req = BuildRazerReport(CommandClassFan, CommandIdGetFanRpm, 0x03, [0x01, fanZone, 0x00]);
+                var resp = SendAndReceive(req);
+                if (resp == null || resp.Length < ReportLength) return null;
+
+                // Status byte at buf[1] == 0x02 indicates success; RPM sits at args[2] * 100 or big-endian [11..12]
+                if (resp[1] != 0x02) return null;
+                int rpmByte = resp[11];
+                int rpm = rpmByte * 100;
+                if (rpm is >= 500 and <= 8000) return rpm;
+
+                int rpmBe = (resp[11] << 8) | resp[12];
+                return rpmBe is >= 500 and <= 8000 ? rpmBe : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
+    public TuningResult SetFanPercent(int percent)
+    {
+        if (!IsSupported || string.IsNullOrEmpty(_devicePath))
+        {
+            return TuningResult.Fail(StatusMessage);
+        }
+
+        int targetRpm = PercentToSafeRpm(percent);
+        byte rpmArg = (byte)Math.Clamp(targetRpm / 100, 24, 53);
+
+        lock (_ioLock)
+        {
+            try
+            {
+                // 1) Switch EC fan mode to Manual (0x01) for both fan zones
+                var mode1 = BuildRazerReport(CommandClassFan, CommandIdSetFanMode, 0x03, [0x01, 0x01, 0x01]);
+                var mode2 = BuildRazerReport(CommandClassFan, CommandIdSetFanMode, 0x03, [0x01, 0x02, 0x01]);
+                if (!SendOnly(mode1))
+                {
+                    return TuningResult.Fail("Razer EC rejected manual fan mode command.");
+                }
+                _ = SendOnly(mode2);
+
+                // 2) Set target RPM (both fan zones stay balanced for safe laptop cooling)
+                var set1 = BuildRazerReport(CommandClassFan, CommandIdSetFanRpm, 0x03, [0x01, 0x01, rpmArg]);
+                var set2 = BuildRazerReport(CommandClassFan, CommandIdSetFanRpm, 0x03, [0x01, 0x02, rpmArg]);
+                if (!SendOnly(set1))
+                {
+                    return TuningResult.Fail("Razer EC rejected fan RPM command.");
+                }
+                _ = SendOnly(set2);
+
+                _manualActive = true;
+                StatusMessage = $"Razer Blade EC: {Math.Clamp(percent, SafeMinPercent, SafeMaxPercent)}% (~{targetRpm} RPM)";
+                return TuningResult.Ok(StatusMessage);
+            }
+            catch (Exception ex)
+            {
+                return TuningResult.Fail($"Razer HID fan error: {ex.Message}");
+            }
+        }
+    }
+
+    public TuningResult SetFanAuto()
+    {
+        if (!IsSupported || string.IsNullOrEmpty(_devicePath))
+        {
+            return TuningResult.Ok("EC Auto (no Razer HID control active).");
+        }
+
+        lock (_ioLock)
+        {
+            try
+            {
+                var auto1 = BuildRazerReport(CommandClassFan, CommandIdSetFanMode, 0x03, [0x01, 0x01, 0x00]);
+                var auto2 = BuildRazerReport(CommandClassFan, CommandIdSetFanMode, 0x03, [0x01, 0x02, 0x00]);
+                bool ok = SendOnly(auto1);
+                _ = SendOnly(auto2);
+                _manualActive = false;
+                StatusMessage = ok ? "Auto (Razer EC Controlled)" : "Razer EC auto restore failed.";
+                return ok ? TuningResult.Ok(StatusMessage) : TuningResult.Fail(StatusMessage);
+            }
+            catch (Exception ex)
+            {
+                return TuningResult.Fail($"Razer EC auto restore error: {ex.Message}");
+            }
+        }
+    }
+
+    private bool SendOnly(byte[] report)
+    {
+        using var handle = OpenHidDevice(_devicePath!);
+        if (handle == null || handle.IsInvalid) return false;
+        return HidD_SetFeature(handle, report, report.Length);
+    }
+
+    private byte[]? SendAndReceive(byte[] report)
+    {
+        using var handle = OpenHidDevice(_devicePath!);
+        if (handle == null || handle.IsInvalid) return null;
+        if (!HidD_SetFeature(handle, report, report.Length)) return null;
+        Thread.Sleep(25);
+        var resp = new byte[ReportLength];
+        resp[0] = 0x00;
+        return HidD_GetFeature(handle, resp, resp.Length) ? resp : null;
+    }
+
+    private static SafeFileHandle? OpenHidDevice(string path)
+    {
+        var handle = CreateFile(
+            path,
+            GenericRead | GenericWrite,
+            FileShareRead | FileShareWrite,
+            IntPtr.Zero,
+            OpenExisting,
+            0,
+            IntPtr.Zero);
+        if (!handle.IsInvalid) return handle;
+
+        // Fallback to zero-access query handle for attribute/caps inspection
+        handle.Dispose();
+        handle = CreateFile(path, 0, FileShareRead | FileShareWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        return handle.IsInvalid ? null : handle;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (_manualActive)
+        {
+            _ = SetFanAuto();
+        }
+    }
+
+    private const uint GenericRead = 0x80000000;
+    private const uint GenericWrite = 0x40000000;
+    private const uint FileShareRead = 1;
+    private const uint FileShareWrite = 2;
+    private const uint OpenExisting = 3;
+    private const uint DigcfPresent = 0x02;
+    private const uint DigcfDeviceInterface = 0x10;
+    private const int HidpStatusSuccess = 0x00110000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SpDeviceInterfaceData
+    {
+        public int CbSize;
+        public Guid InterfaceClassGuid;
+        public int Flags;
+        public IntPtr Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HiddAttributes
+    {
+        public int Size;
+        public ushort VendorID;
+        public ushort ProductID;
+        public ushort VersionNumber;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HidpCaps
+    {
+        public ushort Usage;
+        public ushort UsagePage;
+        public ushort InputReportByteLength;
+        public ushort OutputReportByteLength;
+        public ushort FeatureReportByteLength;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)]
+        public ushort[] Reserved;
+        public ushort NumberLinkCollectionNodes;
+        public ushort NumberInputButtonCaps;
+        public ushort NumberInputValueCaps;
+        public ushort NumberInputDataIndices;
+        public ushort NumberOutputButtonCaps;
+        public ushort NumberOutputValueCaps;
+        public ushort NumberOutputDataIndices;
+        public ushort NumberFeatureButtonCaps;
+        public ushort NumberFeatureValueCaps;
+        public ushort NumberFeatureDataIndices;
+    }
+
+    [DllImport("hid.dll")]
+    private static extern void HidD_GetHidGuid(out Guid hidGuid);
+
+    [DllImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool HidD_GetAttributes(SafeFileHandle hidDeviceObject, ref HiddAttributes attributes);
+
+    [DllImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool HidD_GetPreparsedData(SafeFileHandle hidDeviceObject, out IntPtr preparsedData);
+
+    [DllImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool HidD_FreePreparsedData(IntPtr preparsedData);
+
+    [DllImport("hid.dll", SetLastError = true)]
+    private static extern int HidP_GetCaps(IntPtr preparsedData, out HidpCaps capabilities);
+
+    [DllImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool HidD_SetFeature(SafeFileHandle hidDeviceObject, byte[] lpReportBuffer, int reportBufferLength);
+
+    [DllImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool HidD_GetFeature(SafeFileHandle hidDeviceObject, byte[] lpReportBuffer, int reportBufferLength);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    private static extern IntPtr SetupDiGetClassDevs(ref Guid classGuid, string? enumerator, IntPtr hwndParent, uint flags);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetupDiEnumDeviceInterfaces(IntPtr deviceInfoSet, IntPtr deviceInfoData, ref Guid interfaceClassGuid, uint memberIndex, ref SpDeviceInterfaceData deviceInterfaceData);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr deviceInfoSet, ref SpDeviceInterfaceData deviceInterfaceData, IntPtr deviceInterfaceDetailData, int deviceInterfaceDetailDataSize, out int requiredSize, IntPtr deviceInfoData);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+}

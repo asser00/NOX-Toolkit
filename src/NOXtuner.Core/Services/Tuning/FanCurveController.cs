@@ -1,0 +1,208 @@
+using NOXtuner.Core.Models;
+
+namespace NOXtuner.Core.Services.Tuning;
+
+public sealed class FanCurveController : IDisposable
+{
+    private readonly IGpuTuningProvider _provider;
+    private readonly Func<double> _readGpuTempC;
+    private readonly object _lock = new();
+    private GpuTuningConfig _config = new();
+    private Timer? _timer;
+    private int _lastAppliedFanPercent = -1;
+    private double _lastAppliedTempC = double.NaN;
+    private bool _manualActive;
+
+    public bool IsActive => _manualActive;
+    public int LastAppliedFanPercent => _lastAppliedFanPercent;
+    public string LastStatus { get; private set; } = "Auto (Driver Controlled)";
+
+    public FanCurveController(IGpuTuningProvider provider, Func<double> readGpuTempC)
+    {
+        _provider = provider ?? throw new ArgumentNullException(nameof(provider));
+        _readGpuTempC = readGpuTempC ?? throw new ArgumentNullException(nameof(readGpuTempC));
+    }
+
+    /// <summary>
+    /// Pure piecewise-linear evaluation with clamping.
+    /// </summary>
+    public static int EvaluateCurvePercent(double tempCelsius, IReadOnlyList<FanCurvePoint>? points)
+    {
+        if (points == null || points.Count == 0)
+        {
+            return 50;
+        }
+
+        var sorted = points.OrderBy(p => p.TempCelsius).ToList();
+        if (tempCelsius <= sorted[0].TempCelsius)
+        {
+            return Math.Clamp(sorted[0].FanPercent, 0, 100);
+        }
+
+        if (tempCelsius >= sorted[^1].TempCelsius)
+        {
+            return Math.Clamp(sorted[^1].FanPercent, 0, 100);
+        }
+
+        for (int i = 0; i < sorted.Count - 1; i++)
+        {
+            var a = sorted[i];
+            var b = sorted[i + 1];
+            if (tempCelsius >= a.TempCelsius && tempCelsius <= b.TempCelsius)
+            {
+                double span = b.TempCelsius - a.TempCelsius;
+                if (span <= 0.001)
+                {
+                    return Math.Clamp(b.FanPercent, 0, 100);
+                }
+
+                double t = (tempCelsius - a.TempCelsius) / span;
+                double interpolated = a.FanPercent + (b.FanPercent - a.FanPercent) * t;
+                return Math.Clamp((int)Math.Round(interpolated), 0, 100);
+            }
+        }
+
+        return Math.Clamp(sorted[^1].FanPercent, 0, 100);
+    }
+
+    public const double EmergencyTempCelsius = 88.0;
+    public const int SafeManualFloorPercent = 30;
+
+    /// <summary>
+    /// Evaluates target fan speed applying downward hysteresis, safe 30% floor,
+    /// and a hard 100% thermal emergency override at >= 88°C.
+    /// </summary>
+    public static int EvaluateTargetFanPercent(
+        double tempCelsius,
+        int currentFanPercent,
+        double lastTempCelsius,
+        GpuTuningConfig config)
+    {
+        // Hard thermal emergency override — safety first
+        if (tempCelsius >= EmergencyTempCelsius)
+        {
+            return 100;
+        }
+
+        int rawTarget = Math.Max(SafeManualFloorPercent, EvaluateCurvePercent(tempCelsius, config.FanCurvePoints));
+        if (currentFanPercent < 0 || double.IsNaN(lastTempCelsius))
+        {
+            return rawTarget;
+        }
+
+        // Always ramp UP immediately for thermal safety
+        if (rawTarget >= currentFanPercent)
+        {
+            return rawTarget;
+        }
+
+        // Only ramp DOWN if temp has dropped by at least hysteresis below the last applied temp
+        int hysteresis = Math.Max(0, config.FanHysteresisCelsius);
+        if (lastTempCelsius - tempCelsius >= hysteresis)
+        {
+            return rawTarget;
+        }
+
+        return currentFanPercent;
+    }
+
+    public void UpdateConfig(GpuTuningConfig config)
+    {
+        lock (_lock)
+        {
+            _config = config.Clone();
+            if (_config.FanCurveEnabled && _provider.Capabilities.SupportsFanControl)
+            {
+                StartInternal();
+            }
+            else
+            {
+                StopAndRestoreAutoInternal();
+            }
+        }
+    }
+
+    public void StepOnce()
+    {
+        lock (_lock)
+        {
+            if (!_config.FanCurveEnabled || !_provider.Capabilities.SupportsFanControl)
+            {
+                return;
+            }
+
+            double temp = _readGpuTempC();
+            if (temp <= 0)
+            {
+                return;
+            }
+
+            int target = EvaluateTargetFanPercent(temp, _lastAppliedFanPercent, _lastAppliedTempC, _config);
+            if (target == _lastAppliedFanPercent)
+            {
+                return;
+            }
+
+            var result = _provider.SetFanSpeed(target);
+            if (result.Success)
+            {
+                _manualActive = true;
+                _lastAppliedFanPercent = target;
+                _lastAppliedTempC = temp;
+                LastStatus = $"Curve Active: {target}% @ {temp:F0}°C";
+            }
+            else
+            {
+                LastStatus = result.Message;
+            }
+        }
+    }
+
+    public void RestoreAuto()
+    {
+        lock (_lock)
+        {
+            StopAndRestoreAutoInternal();
+        }
+    }
+
+    private void StartInternal()
+    {
+        if (_timer == null)
+        {
+            _timer = new Timer(_ => StepOnce(), null, TimeSpan.Zero, TimeSpan.FromSeconds(1.5));
+        }
+        else
+        {
+            StepOnce();
+        }
+    }
+
+    private void StopAndRestoreAutoInternal()
+    {
+        _timer?.Dispose();
+        _timer = null;
+
+        if (_manualActive)
+        {
+            var res = _provider.SetFanAuto();
+            LastStatus = res.Success ? "Auto (Driver Controlled)" : res.Message;
+            _manualActive = false;
+        }
+        else
+        {
+            LastStatus = "Auto (Driver Controlled)";
+        }
+
+        _lastAppliedFanPercent = -1;
+        _lastAppliedTempC = double.NaN;
+    }
+
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            StopAndRestoreAutoInternal();
+        }
+    }
+}

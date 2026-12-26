@@ -1,0 +1,185 @@
+using System.Windows;
+using System.Windows.Interop;
+using NOXtuner.App.Interop;
+
+namespace NOXtuner.App;
+
+public partial class HelpWindow : Window
+{
+    public HelpWindow(string activeTabHeader)
+    {
+        InitializeComponent();
+
+        SourceInitialized += (_, _) =>
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            Win32Interop.EnableDarkTitleBar(hwnd);
+        };
+
+        var (title, body) = GetTabGuide(activeTabHeader);
+        CurrentTabTitle.Text = title;
+        CurrentTabBody.Text = body;
+
+        GpuManualText.Text = GpuManual;
+        CpuManualText.Text = CpuManual;
+        CareManualText.Text = CareManual;
+    }
+
+    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+
+    private static (string Title, string Body) GetTabGuide(string header)
+    {
+        return header switch
+        {
+            "Dashboard" => (
+                "Dashboard Tab — Live Monitoring & Benchmarks",
+                "• Frame Rate (ETW Safe): Reads FPS, 1% Low, and frame time directly from Windows' graphics stack (DXGI/D3D9/DWM) with ZERO game DLL injection — safe for anti-cheat multiplayer games.\n\n" +
+                "• CPU & GPU Cards: Show live temperatures, clocks (MHz), wattage (W), usage (%), and GPU voltage (mV).\n\n" +
+                "• Memory Strip: Shows System RAM, GPU VRAM, and the exact RAM used by the active foreground app/game.\n\n" +
+                "• Live Frame-Time Graph: Flatter lines = smoother gameplay. Sharp spikes indicate stutter.\n\n" +
+                "• Benchmark Logger & Comparison: Click Start Recording before a match/benchmark, then Stop Recording to save a CSV. Use the Before / After comparison bar to inspect exact Avg FPS, 1% Low, GPU/CPU °C, and Watt deltas."
+            ),
+            "Set My PC" => (
+                "Set My PC Tab — 9 One-Click Modes",
+                "Choose what you are doing right now and NOX Toolkit automatically configures:\n" +
+                "• Windows Power Plan (High Performance / Balanced / Power Saver)\n" +
+                "• CPU Maximum Performance Lock (30%–100%) and Turbo Boost Mode\n" +
+                "• Screen Brightness (laptop WMI + external DDC/CI)\n" +
+                "• OSD Overlay visibility\n" +
+                "• Optional idle background RAM trim\n" +
+                "• Optional GPU reset to stock (e.g. for Battery or Stock mode)\n\n" +
+                "Select any mode card and click 'Apply' for instant switching, or tweak its CPU %, Brightness, and checkboxes in the Customize bar below and click 'Save Mode'."
+            ),
+            "CPU Performance" => (
+                "CPU Performance Tab — Power Plan Lock + Forced Kernel CPU Limiter",
+                "Two layers of CPU control so it ALWAYS works even when laptop BIOS ignores Windows power plans:\n\n" +
+                "• Layer 1 — Windows Power Plan Lock (30%–100%): Sets PROCTHROTTLEMAX, hard PROCFREQMAX MHz cap, Intel Speed Shift EPP, Core Parking limits, and Turbo Boost mode.\n\n" +
+                "• Layer 2 — FORCED CPU LIMITER (Kernel Hard Cap + Cores):\n" +
+                "  - Uses Windows Job Object Hard CPU Rate Control (15%–100%) + Process Core Affinity masking + optional BelowNormal priority.\n" +
+                "  - Works on heavy user apps even when firmware ignores power plan sliders!\n" +
+                "  - Target all heavy user apps safely (never touches critical Windows OS processes) or pick a single heavy process.\n" +
+                "  - Always click 'Release Force Cap' when done (also auto-released cleanly when NOX Toolkit exits)."
+            ),
+            "OSD Layout" => (
+                "OSD Layout Tab — Custom Line & Item Builder",
+                "Build your exact in-game overlay with zero wasted space:\n\n" +
+                "• Max Lines: Limit total rows shown (Auto or 1–12).\n" +
+                "• Items / Line (Wrap): Automatically wrap any line into multiple aligned rows if it exceeds your chosen count.\n" +
+                "• Separator: Switch between Pipe ( | ), Dot ( • ), Slash ( / ), or Space.\n" +
+                "• Line & Item Editor: Add/remove/reorder rows, set custom Labels (CPU, GPU, RAM), pick per-line colors, and choose from all 27 live metrics (including Network Ping, Jitter, Download & Upload MB/s).\n" +
+                "• Performance Mode:\n" +
+                "  - Light: 1000 ms refresh, no shadow/graph/border (lowest overhead).\n" +
+                "  - Balanced: 500 ms refresh, crisp shadow & graph.\n" +
+                "  - Heavy: 200 ms refresh for rapid frame-time monitoring.\n" +
+                "• Hotkey: Press Ctrl + Shift + O anytime to hide/show the overlay.\n" +
+                "• Unlock & Drag: Temporarily disables click-through so you can drag the overlay anywhere on screen."
+            ),
+            "GPU Tuning" => (
+                "GPU Tuning Tab — Safe Overclock, Strict Undervolt & Fan Curve",
+                "• Power Limit: Raises/lowers max wattage on desktop GPUs (locked by VBIOS on most laptops).\n" +
+                "• Temp Limit: Tells the GPU when to start slowing down to protect itself (safe: 80–86°C).\n" +
+                "• Core / Memory Clock Offsets: Shift GPU clock speed safely in small steps (+25 MHz Core, +50–100 MHz Mem).\n" +
+                "• Strict Undervolt (No Overvolt): Hard-capped at 650–975 mV — overvolting is strictly blocked in code.\n" +
+                "• Custom Fan Curve: Software curve with safe 30% minimum floor and a hard 100% emergency override at ≥ 88°C. Always restores Auto EC/driver control on exit.\n" +
+                "• Reset to Defaults: Instantly restores stock clocks, clears voltage cap, and returns fan to Auto."
+            ),
+            "PC Care" => (
+                "PC Care Tab — RAM Care, Cleaner & Safe Debloater",
+                "• RAM Care (Top Apps): Lists the highest-RAM apps currently running. Select one and click 'Trim Selected' or use 'Trim All Idle' to reclaim memory safely.\n\n" +
+                "• PC Cleaner (Dry-Run Preview): Always click 'Scan' first to preview exact MB before cleaning. Prefetch is UNCHECKED by default because Windows uses it to open apps faster — only clear it occasionally if troubleshooting.\n\n" +
+                "• Safe Debloater & Startup Manager:\n" +
+                "  - Click 'Create Restore Point' before making system tweaks.\n" +
+                "  - Toggle reversible Windows tweaks (Telemetry, Game DVR, Tips, Bing Search, Background Apps).\n" +
+                "  - Enable/Disable startup apps cleanly without deleting them.\n" +
+                "  - Optional Bloatware removal strictly targets non-critical preinstalled apps — Windows Store, Defender, and Windows Update are NEVER touched."
+            ),
+            "System & Display" => (
+                "System & Display Tab — Multi-Screen Display Studio, Power Plans & Thermal Guard",
+                "• Multi-Screen Display Studio:\n" +
+                "  - Auto-Detects all connected monitors (internal laptop panels + external displays). Click 'Detect Screens' anytime after plugging in a monitor.\n" +
+                "  - Target Screen: Choose 'All Screens' or an individual screen (e.g. Screen 1 or Screen 2).\n" +
+                "  - Panel Type: Set each screen to IPS, OLED, VA, or TN.\n" +
+                "  - Quick Modes: 'Configure as OLED' (true black toe + rich balance), 'Enhance Color' (photographic S-curve vibrancy), and 'IPS → OLED-Like' (unlocked for IPS panels ONLY).\n" +
+                "  - Brightness (WMI / DDC-CI), Contrast (DDC-CI + Color LUT), Warmth / Blue-Light Filter, Gamma, RGB Color Balance (50–150%), Deep Black Floor (0–20%), and Color Enhancement S-Curve (0–100%).\n" +
+                "  - Save Current Screen Settings: Persists per-screen tuning and optionally auto-restores every saved screen on startup.\n" +
+                "  - Display Profiles: Pick from 8 built-in presets, or type a custom name to Save / Update / Delete your own profiles. Use 'Reset Screen to Stock' anytime.\n\n" +
+                "• Windows Power Plan: Lists every installed power plan on ANY Windows PC and switches in < 1 ms.\n\n" +
+                "• Memory Maintenance: Safely trims working sets of idle background apps while skipping critical Windows processes and your active game. NOX Toolkit also trims its own RAM automatically whenever minimized to the system tray.\n\n" +
+                "• Hardware Health, Schedule & Thermal Guard: View laptop battery wear, SSD free space & SMART temp/wear, auto-switch Day/Night display profiles on a schedule, and optionally alert or auto-cap CPU to 85% if hot for 10 seconds."
+            ),
+            "Profiles" => (
+                "Profiles Tab — Automatic Per-Game / Per-App Switching",
+                "Save different combinations of OSD layouts, GPU tuning, brightness, and power plans as named profiles.\n\n" +
+                "• Auto-Switch Rules: Enter a process name like 'javaw', 'cs2', or 'Cyberpunk2077'. Optionally auto-switch your Display Profile (e.g. IPS → OLED-Like) and CPU Max % lock automatically when that app launches.\n" +
+                "• Silent Auto-Start (No UAC Popup): Enable 'Start NOX Toolkit with Windows' to launch elevated & minimized to the system tray at login via Windows Task Scheduler.\n" +
+                "• Quick Switcher (Ctrl + Shift + M): Switch PC modes, Display profiles, Brightness, OSD, Trim RAM, or toggle Force CPU 30% in 1 second.\n" +
+                "• Minimize to Tray: Keeps NOX Toolkit running quietly in the taskbar tray (with near-zero CPU/RAM usage) when you close the window."
+            ),
+            _ => (
+                "NOX Toolkit Overview",
+                "Use the tabs at the top to monitor hardware (Dashboard), switch your PC between 9 task presets (Set My PC), cap CPU power from 30–100% (CPU Performance), customize every line of your overlay (OSD Layout), tune/undervolt your GPU (GPU Tuning), manage brightness/power/RAM (System & Display), and automate profiles (Profiles)."
+            )
+        };
+    }
+
+    private const string GpuManual =
+        "SAFE GPU OVERCLOCKING & UNDERVOLTING MANUAL\n" +
+        "══════════════════════════════════════════\n\n" +
+        "1. WILL OVERCLOCKING OR UNDERVOLTING KILL MY GPU?\n" +
+        "No. Modern GPUs have strict hardware protections built into the chip and VBIOS. Software tuning CANNOT bypass thermal shutdown, and NOX Toolkit strictly blocks overvolting (hard-capped at 975 mV max). If you push a clock offset too high, the driver simply resets or the game closes — a reboot always restores stock behavior.\n\n" +
+        "2. STEP 1 — GET YOUR STOCK BASELINE (3–5 MIN)\n" +
+        "• Launch a demanding game or GPU benchmark with NOX Toolkit's OSD visible (enable Voltage mV on GPU if desired).\n" +
+        "• Wait 3–5 minutes for temps to settle. Write down:\n" +
+        "  - GPU Temp (°C), Core Clock (MHz), Power (W), Voltage (mV), FPS & 1% Low.\n" +
+        "• If stock temp is already > 85°C on a laptop, elevate the back or clean dust from the vents first.\n\n" +
+        "3. STEP 2 — CORE CLOCK OFFSET (KEEP MEMORY AT 0 MHz)\n" +
+        "• Keep Temp Limit at 83–86°C.\n" +
+        "• Start at +50 MHz Core → Apply Tuning → test 2–3 minutes.\n" +
+        "• Step up +25 MHz at a time (+75, +100, +125...).\n" +
+        "• STOP if you see flashing pixels, stretched textures, flicker, or a game crash.\n" +
+        "• Back off 25–30 MHz from the first unstable step.\n\n" +
+        "4. STEP 3 — MEMORY CLOCK OFFSET\n" +
+        "• Keep your stable Core offset, then raise Memory in +100 MHz steps.\n" +
+        "• Watch BOTH artifacts AND FPS: GDDR memory silently retries errors before crashing, which causes FPS to drop.\n" +
+        "• Back off 50–100 MHz from your highest fast, clean step.\n\n" +
+        "5. STEP 4 — STRICT UNDERVOLTING (COOLER & QUIETER)\n" +
+        "• Check 'Enable Max Voltage Cap (Undervolt Only)' and start at 900 mV (or 875 mV).\n" +
+        "• Pair with a modest Core offset (e.g. +50 to +100 MHz) so you keep strong boost clocks at lower voltage.\n" +
+        "• HOW TO VERIFY IT WORKS: Under 95–99% 3D load, watch live GPU Voltage (mV) — instead of climbing to ~1000–1050 mV, it should cap near your target (~893–900 mV) with 5–15 W lower power and 3–8°C lower temperature.\n\n" +
+        "6. EMERGENCY RESET\n" +
+        "Click 'Reset to Defaults' anytime (or reboot Windows) to return to stock clocks, stock dynamic voltage, and automatic fan control.";
+
+    private const string CpuManual =
+        "CPU PERFORMANCE & THERMAL MANAGEMENT GUIDE\n" +
+        "══════════════════════════════════════════\n\n" +
+        "1. WHY LIMIT CPU MAX %?\n" +
+        "Most laptops and some desktops boost aggressively to 100%, spiking heat and fan noise even when browsing, coding, or watching movies. Windows lets you control the exact processor ceiling (30%–100%) safely with zero drivers.\n\n" +
+        "2. RECOMMENDED VALUES\n" +
+        "• 30% – 50% (Turbo Disabled): Movies, reading, max battery life, nearly silent fans.\n" +
+        "• 75% – 85% (Efficient Enabled): Office work, calls, web browsing — fast and cool.\n" +
+        "• 99% (Secret Laptop Cooling Trick): On most Intel/AMD CPUs, setting Max CPU to 99% disables Turbo Boost while keeping full base frequency. Temps frequently drop 10–15°C with minimal FPS impact in GPU-bound games!\n" +
+        "• 100% (Aggressive): Full speed for heavy CPU games, compiling code, or 3D rendering.\n\n" +
+        "3. UNDERCLOCK / COOLING VS UNDERVOLT\n" +
+        "• On older Intel laptops (like i7-7700HQ), lowering Max % or turning Turbo Boost to Disabled/Efficient Enabled immediately reduces voltage and heat automatically because higher boost multipliers require exponentially higher voltage.\n" +
+        "• Keep vents unobstructed, elevate the rear of laptops by 1–2 cm, and clean dust filters every 6–12 months.";
+
+    private const string CareManual =
+        "RAM, DATA, BROWSER & PC CARE GUIDE\n" +
+        "══════════════════════════════════\n\n" +
+        "1. HOW TO MANAGE RAM\n" +
+        "• Unused RAM is wasted RAM — Windows caches recent files there automatically and drops them when games need memory.\n" +
+        "• What slows you down is idle background apps holding active memory pages.\n" +
+        "• Use 'Trim Background RAM' before launching heavy games or builds. NOX Toolkit never touches critical Windows services or your active game.\n\n" +
+        "2. KEEPING BROWSERS & WEB APPS LIGHT\n" +
+        "• Close unused video/stream tabs before gaming — a single heavy tab can consume 300–1200 MB RAM and keep the GPU partially awake.\n" +
+        "• Enable 'Memory Saver' / 'Sleeping Tabs' in Chrome, Edge, or Brave.\n" +
+        "• Disable unnecessary browser extensions running in the background.\n\n" +
+        "3. MANAGING YOUR DATA & STORAGE HEALTH\n" +
+        "• Keep at least 15–20% FREE SPACE on your Windows SSD — full SSDs slow down dramatically and wear out faster.\n" +
+        "• Clean temporary files, Recycle Bin, and old installers regularly (never delete personal files without checking first).\n" +
+        "• Avoid constantly clearing Windows Prefetch — Windows uses it to make apps open faster. Only clear it occasionally if troubleshooting.\n" +
+        "• Back up important projects/saves to a second drive or cloud storage.\n\n" +
+        "4. STARTUP & BACKGROUND HYGIENE\n" +
+        "• Disable launchers, updaters, and chat apps you don't need at boot.\n" +
+        "• Use the 'Set My PC' tab to switch cleanly between Gaming, Work, Programming, Movie, and Battery modes so your PC only uses maximum power when you actually need it.";
+}

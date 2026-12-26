@@ -1,0 +1,531 @@
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using NOXtuner.App.Interop;
+using NOXtuner.Core.Models;
+using NOXtuner.Core.Services;
+using NOXtuner.Core.Services.Diagnostics;
+using NOXtuner.Core.Services.FrameTiming;
+using NOXtuner.Core.Services.Hardware;
+using NOXtuner.Core.Services.Profiles;
+using NOXtuner.Core.Services.SystemControl;
+using NOXtuner.Core.Services.Tuning;
+using Drawing = System.Drawing;
+using WinForms = System.Windows.Forms;
+
+namespace NOXtuner.App;
+
+public partial class App : System.Windows.Application
+{
+    private const int HotkeyId = 9001;
+    private const int QuickSwitcherHotkeyId = 9002;
+
+    private SingleInstanceGuard? _singleInstance;
+    private ConfigStore? _store;
+    private ProfileManager? _profiles;
+    private HardwareTelemetryService? _hardware;
+    private EtwFrameRateMonitor? _etw;
+    private NetworkPingService? _ping;
+    private ThermalGuardService _thermalGuard = new();
+    private DisplayScheduleService _displaySchedule = new();
+    private DateTime _lastScheduleCheckUtc = DateTime.MinValue;
+    private DateTime _lastAutoRamCheckUtc = DateTime.MinValue;
+    private DateTime _lastAutoRamTrimUtc = DateTime.MinValue;
+    private DateTime _lastSelfTrimUtc = DateTime.MinValue;
+    private IGpuTuningProvider? _tuningProvider;
+    private FanCurveController? _fanCurve;
+    private CpuForceLimiterService? _cpuForceLimiter;
+    private BenchmarkLogger? _benchmark;
+    private OverlayWindow? _overlay;
+    private QuickSwitcherWindow? _quickSwitcher;
+    private MainWindow? _mainWindow;
+    private WinForms.NotifyIcon? _trayIcon;
+    private DispatcherTimer? _pollTimer;
+    private HwndSource? _hotkeySource;
+    private double _lastGpuTempC;
+    private string _lastAutoSwitchedProcess = string.Empty;
+    private int _pollInFlight;
+    private bool _exiting;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+
+        DispatcherUnhandledException += (_, args) =>
+        {
+            LogCrash("DispatcherUnhandledException", args.Exception);
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            if (args.ExceptionObject is Exception ex)
+            {
+                LogCrash("AppDomainUnhandledException", ex);
+            }
+        };
+
+        _singleInstance = new SingleInstanceGuard();
+        if (!_singleInstance.IsPrimaryInstance)
+        {
+            _singleInstance.SignalExistingInstance();
+            _singleInstance.Dispose();
+            _singleInstance = null;
+            Shutdown(0);
+            return;
+        }
+        _singleInstance.ActivationRequested += () => Dispatcher.BeginInvoke(ShowMainWindow);
+
+        _store = new ConfigStore();
+        _profiles = new ProfileManager(_store);
+        _hardware = new HardwareTelemetryService(deferHeavyInit: true);
+        _etw = new EtwFrameRateMonitor();
+        _etw.Start();
+        _ping = new NetworkPingService();
+
+        _tuningProvider = CreateTuningProvider(_hardware.SharedNvml);
+        _fanCurve = new FanCurveController(_tuningProvider, () => _lastGpuTempC);
+        _cpuForceLimiter = new CpuForceLimiterService();
+        _benchmark = new BenchmarkLogger(_store.BenchmarksDirectory);
+
+        _overlay = new OverlayWindow();
+        _overlay.CustomPositionChanged += (x, y) => _mainWindow?.SyncCustomPosition(x, y);
+
+        _mainWindow = new MainWindow(
+            _profiles,
+            _store,
+            _tuningProvider,
+            _fanCurve,
+            _cpuForceLimiter,
+            _benchmark,
+            ApplyOsd,
+            ExitApplication);
+
+        MainWindow = _mainWindow;
+        SetupTrayIcon();
+        SetupGlobalHotkey();
+
+        _profiles.ActiveProfileChanged += p =>
+        {
+            Dispatcher.Invoke(() =>
+            {
+                _mainWindow.LoadActiveProfileIntoUi();
+                UpdatePollInterval(p.Osd.RefreshIntervalMs);
+                if (p.System.ApplyBrightnessOnSwitch)
+                {
+                    _ = ScreenBrightnessService.SetBrightnessAll(p.System.TargetBrightnessPercent);
+                }
+                if (p.System.ApplyPowerPlanOnSwitch && !string.IsNullOrWhiteSpace(p.System.TargetPowerPlanGuid))
+                {
+                    _ = PowerPlanService.SetActivePlan(p.System.TargetPowerPlanGuid);
+                }
+                if (p.System.ApplyDisplayProfileOnSwitch && !string.IsNullOrWhiteSpace(p.System.TargetDisplayProfileName))
+                {
+                    var dp = _profiles.Settings.DisplayProfiles.FirstOrDefault(
+                        d => d.Name.Equals(p.System.TargetDisplayProfileName, StringComparison.OrdinalIgnoreCase));
+                    if (dp != null)
+                    {
+                        _ = ScreenBrightnessService.ApplyDisplayProfile(dp.TargetDisplayId, dp);
+                    }
+                }
+                if (p.System.ApplyCpuCapOnSwitch)
+                {
+                    _ = CpuPerformanceService.SetMaxProcessorPercent(p.System.TargetCpuCapPercent);
+                }
+            });
+        };
+
+        ApplyOsd(_profiles.ActiveProfile.Osd, unlocked: false);
+        _fanCurve.UpdateConfig(_profiles.ActiveProfile.Tuning);
+
+        // Auto-restore saved per-screen display settings (OLED / IPS-OLED / Color / Brightness)
+        if (_profiles.Settings.AutoRestoreScreenSettingsOnStartup && _profiles.Settings.SavedScreenSettings.Count > 0)
+        {
+            foreach (var kv in _profiles.Settings.SavedScreenSettings)
+            {
+                try { _ = ScreenBrightnessService.ApplyDisplayProfile(kv.Key, kv.Value); } catch { }
+            }
+        }
+
+        bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+        if (startMinimized)
+        {
+            MemoryOptimizerService.TrimSelfWorkingSet();
+        }
+        else
+        {
+            _mainWindow.Show();
+        }
+
+        // Background-safe fast polling timer (updates UI & overlay smoothly)
+        _pollTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(Math.Clamp(_profiles.ActiveProfile.Osd.RefreshIntervalMs, 100, 2000))
+        };
+        _pollTimer.Tick += (_, _) => PollTelemetryTick();
+        _pollTimer.Start();
+
+        // Initial immediate sample
+        PollTelemetryTick();
+
+        // Trim startup allocations once initialization settles so NOX Toolkit stays ~15–25 MB resident
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(5000);
+            if (!_exiting)
+            {
+                MemoryOptimizerService.TrimSelfWorkingSet(aggressiveGc: true);
+                _lastSelfTrimUtc = DateTime.UtcNow;
+            }
+        });
+    }
+
+    private void ApplyOsd(OsdConfig config, bool unlocked)
+    {
+        _overlay?.ApplyConfig(config, unlocked);
+        UpdatePollInterval(config.RefreshIntervalMs);
+    }
+
+    private void UpdatePollInterval(int intervalMs)
+    {
+        if (_pollTimer == null) return;
+        var next = TimeSpan.FromMilliseconds(Math.Clamp(intervalMs, 100, 2000));
+        if (_pollTimer.Interval != next)
+        {
+            _pollTimer.Interval = next;
+        }
+    }
+
+    private void PollTelemetryTick()
+    {
+        if (_hardware == null || _etw == null || _profiles == null || _exiting) return;
+
+        bool dashboardVisible = _mainWindow != null && _mainWindow.IsVisible && _mainWindow.WindowState != WindowState.Minimized;
+        bool benchmarkActive = _benchmark?.IsRecording == true;
+        var osd = _profiles.ActiveProfile.Osd;
+
+        // Zero idle overhead when dashboard is hidden, OSD is off, and no benchmark is recording
+        if (!dashboardVisible && !osd.OverlayVisible && !benchmarkActive && _fanCurve?.IsActive != true)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _pollInFlight, 1, 0) != 0) return;
+
+        TelemetryPollOptions pollOptions;
+        if (dashboardVisible || benchmarkActive)
+        {
+            pollOptions = TelemetryPollOptions.All;
+        }
+        else
+        {
+            var (needCpu, needGpu, needRam, needProc) = OsdFormatter.GetRequiredSensors(osd);
+            pollOptions = new TelemetryPollOptions(
+                PollCpu: needCpu,
+                PollGpu: needGpu || _fanCurve?.IsActive == true,
+                PollSystemRam: needRam,
+                PollProcessRam: needProc);
+        }
+
+        Task.Run(() =>
+        {
+            var frame = _etw.GetLatestMetrics();
+            var (cpu, gpu, ram) = _hardware.Sample(frame.TargetProcessId, frame.TargetProcessName, pollOptions);
+            var net = _ping?.GetLatest() ?? NetworkMetrics.Empty;
+            return new TelemetrySnapshot(DateTime.UtcNow, frame, cpu, gpu, ram, net);
+        }).ContinueWith(t =>
+        {
+            try
+            {
+                if (t.IsFaulted)
+                {
+                    if (t.Exception != null) LogCrash("TelemetryPoll", t.Exception);
+                    return;
+                }
+                if (_exiting) return;
+
+                var snapshot = t.Result;
+                _lastGpuTempC = snapshot.Gpu.TempCelsius;
+
+                var tgAction = _thermalGuard.Evaluate(
+                    snapshot.Cpu.HasTempSensor ? snapshot.Cpu.TempCelsius : 0,
+                    snapshot.Gpu.HasTempSensor ? snapshot.Gpu.TempCelsius : 0,
+                    _profiles.Settings.ThermalGuard,
+                    snapshot.TimestampUtc);
+                if (tgAction == ThermalGuardAction.ThrottleCpu)
+                {
+                    int safePct = CpuPerformanceService.ClampMaxPercent(_profiles.Settings.ThermalGuard.ThrottleCpuPercent);
+                    _ = CpuPerformanceService.SetMaxProcessorPercent(safePct);
+                    _trayIcon?.ShowBalloonTip(4000, "NOX Toolkit — Thermal Guard", $"High temperature detected! CPU capped to {safePct}% for safety.", WinForms.ToolTipIcon.Warning);
+                }
+                else if (tgAction == ThermalGuardAction.AlertOnly)
+                {
+                    _trayIcon?.ShowBalloonTip(4000, "NOX Toolkit — Thermal Alert", $"Temperature exceeded {_profiles.Settings.ThermalGuard.ThresholdCelsius}°C.", WinForms.ToolTipIcon.Warning);
+                }
+
+                _benchmark?.Record(snapshot);
+
+                // Scheduled Day / Night Display Auto-Switch (checked every ~30 s)
+                if ((snapshot.TimestampUtc - _lastScheduleCheckUtc).TotalSeconds >= 30.0)
+                {
+                    _lastScheduleCheckUtc = snapshot.TimestampUtc;
+                    var schedCfg = _profiles.Settings.DisplaySchedule;
+                    string? targetDpName = _displaySchedule.EvaluateProfileToApply(DateTime.Now, schedCfg);
+                    if (!string.IsNullOrEmpty(targetDpName))
+                    {
+                        var dp = _profiles.Settings.DisplayProfiles.FirstOrDefault(
+                            d => d.Name.Equals(targetDpName, StringComparison.OrdinalIgnoreCase));
+                        if (dp != null)
+                        {
+                            _ = ScreenBrightnessService.ApplyDisplayProfile(schedCfg.TargetDisplayId, dp);
+                        }
+                    }
+                }
+
+                // Auto-RAM Care (checked every 15 s, 60 s cooldown after trimming)
+                if (_profiles.Settings.RamCare.AutoTrimEnabled &&
+                    (snapshot.TimestampUtc - _lastAutoRamCheckUtc).TotalSeconds >= 15.0)
+                {
+                    _lastAutoRamCheckUtc = snapshot.TimestampUtc;
+                    if (snapshot.Ram.UsagePercent >= _profiles.Settings.RamCare.AutoTrimThresholdPercent &&
+                        (snapshot.TimestampUtc - _lastAutoRamTrimUtc).TotalSeconds >= 60.0)
+                    {
+                        _lastAutoRamTrimUtc = snapshot.TimestampUtc;
+                        var excluded = new HashSet<string>(_profiles.Settings.RamCare.ExcludedProcesses, StringComparer.OrdinalIgnoreCase);
+                        int fgPid = snapshot.Frame.TargetProcessId;
+                        _ = Task.Run(() => MemoryOptimizerService.TrimBackgroundProcesses(fgPid, excluded));
+                    }
+                }
+
+                // Periodic self-trim while hidden/minimized to keep footprint near ~15–25 MB
+                bool hiddenNow = _mainWindow == null || !_mainWindow.IsVisible || _mainWindow.WindowState == WindowState.Minimized;
+                if (hiddenNow && (snapshot.TimestampUtc - _lastSelfTrimUtc).TotalSeconds >= 60.0)
+                {
+                    _lastSelfTrimUtc = snapshot.TimestampUtc;
+                    _ = Task.Run(() => MemoryOptimizerService.TrimSelfWorkingSet(aggressiveGc: true));
+                }
+
+                // Auto-switch profile when foreground process matches
+                string procName = snapshot.Frame.TargetProcessName;
+                if (!string.IsNullOrEmpty(procName) && !procName.Equals(_lastAutoSwitchedProcess, StringComparison.OrdinalIgnoreCase))
+                {
+                    _lastAutoSwitchedProcess = procName;
+                    var match = _profiles.MatchProcess(procName);
+                    if (match != null && !match.Name.Equals(_profiles.ActiveProfile.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _profiles.Activate(match.Name);
+                    }
+                }
+
+                if (osd.OverlayVisible)
+                {
+                    _overlay?.UpdateTelemetry(snapshot);
+                }
+
+                // Skip dashboard layout/rendering work when hidden in tray or minimized
+                if (_mainWindow != null && _mainWindow.IsVisible && _mainWindow.WindowState != WindowState.Minimized)
+                {
+                    _mainWindow.UpdateTelemetry(snapshot);
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _pollInFlight, 0);
+            }
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private void LogCrash(string context, Exception ex)
+    {
+        try
+        {
+            string dir = _store?.ConfigDirectory ?? System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "NOXtuner");
+            System.IO.Directory.CreateDirectory(dir);
+            string logPath = System.IO.Path.Combine(dir, "crash.log");
+            string entry = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{context}] {ex}{Environment.NewLine}{new string('-', 60)}{Environment.NewLine}";
+            System.IO.File.AppendAllText(logPath, entry);
+        }
+        catch
+        {
+            // Never throw inside crash logger
+        }
+    }
+
+    private void SetupTrayIcon()
+    {
+        var menu = new WinForms.ContextMenuStrip();
+        menu.Items.Add("Open NOX Toolkit", null, (_, _) => ShowMainWindow());
+        menu.Items.Add("Toggle OSD", null, (_, _) => ToggleOverlay());
+        var brightnessMenu = new WinForms.ToolStripMenuItem("Brightness");
+        brightnessMenu.DropDownItems.Add("Night (25%)", null, (_, _) => _ = ScreenBrightnessService.SetBrightnessAll(25));
+        brightnessMenu.DropDownItems.Add("Work (55%)", null, (_, _) => _ = ScreenBrightnessService.SetBrightnessAll(55));
+        brightnessMenu.DropDownItems.Add("Game (85%)", null, (_, _) => _ = ScreenBrightnessService.SetBrightnessAll(85));
+        brightnessMenu.DropDownItems.Add("Max (100%)", null, (_, _) => _ = ScreenBrightnessService.SetBrightnessAll(100));
+        menu.Items.Add(brightnessMenu);
+        menu.Items.Add("Trim Background RAM", null, (_, _) => _ = Task.Run(() => MemoryOptimizerService.TrimBackgroundProcesses(_etw?.ForegroundProcessId ?? 0)));
+        menu.Items.Add(new WinForms.ToolStripSeparator());
+        menu.Items.Add("Exit", null, (_, _) => ExitApplication());
+
+        Drawing.Icon? appIcon = null;
+        try
+        {
+            if (!string.IsNullOrEmpty(Environment.ProcessPath))
+            {
+                appIcon = Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath);
+            }
+        }
+        catch { }
+
+        _trayIcon = new WinForms.NotifyIcon
+        {
+            Icon = appIcon ?? Drawing.SystemIcons.Application,
+            Text = "NOX Toolkit — Performance, Display & PC Care",
+            ContextMenuStrip = menu,
+            Visible = true
+        };
+        _trayIcon.DoubleClick += (_, _) => ShowMainWindow();
+    }
+
+    private void SetupGlobalHotkey()
+    {
+        if (_mainWindow == null || _profiles == null) return;
+        var helper = new WindowInteropHelper(_mainWindow);
+        IntPtr hwnd = helper.EnsureHandle();
+        _hotkeySource = HwndSource.FromHwnd(hwnd);
+        _hotkeySource?.AddHook(WndProc);
+
+        var osd = _profiles.ActiveProfile.Osd;
+        Win32Interop.RegisterGlobalHotKey(hwnd, HotkeyId, osd.HotkeyModifiers, osd.HotkeyKey);
+        // Ctrl + Shift + M for Quick Floating Mode Switcher
+        Win32Interop.RegisterGlobalHotKey(hwnd, QuickSwitcherHotkeyId, Win32Interop.ModControl | Win32Interop.ModShift, 0x4D);
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == Win32Interop.WmHotKey)
+        {
+            int id = wParam.ToInt32();
+            if (id == HotkeyId)
+            {
+                ToggleOverlay();
+                handled = true;
+            }
+            else if (id == QuickSwitcherHotkeyId)
+            {
+                ShowQuickSwitcher();
+                handled = true;
+            }
+        }
+        return IntPtr.Zero;
+    }
+
+    private void ShowQuickSwitcher()
+    {
+        if (_profiles == null || _mainWindow == null) return;
+        _quickSwitcher ??= new QuickSwitcherWindow(
+            () => _profiles.Settings.ComputerModes,
+            mode => _mainWindow.ApplyModeFromExternal(mode),
+            () => _profiles.Settings.DisplayProfiles,
+            dp => _ = ScreenBrightnessService.ApplyDisplayProfile(dp.TargetDisplayId, dp),
+            () => _cpuForceLimiter?.IsActive == true,
+            () =>
+            {
+                if (_cpuForceLimiter == null) return "CPU limiter unavailable";
+                if (_cpuForceLimiter.IsActive)
+                {
+                    _ = _cpuForceLimiter.ReleaseAllLimits();
+                    return "CPU cap released";
+                }
+                var res = _cpuForceLimiter.ApplyForceLimit(30, Math.Max(1, Environment.ProcessorCount / 2), null, true);
+                return res.JobCapActive ? "Forced 30% CPU cap" : "Affinity applied";
+            },
+            ToggleOverlay);
+        _quickSwitcher.RefreshAndShow();
+    }
+
+    private void ShowMainWindow()
+    {
+        if (_mainWindow == null) return;
+        if (!_mainWindow.IsVisible) _mainWindow.Show();
+        if (_mainWindow.WindowState == WindowState.Minimized) _mainWindow.WindowState = WindowState.Normal;
+        _mainWindow.Activate();
+    }
+
+    private void ToggleOverlay()
+    {
+        if (_profiles == null || _overlay == null) return;
+        var osd = _profiles.ActiveProfile.Osd;
+        osd.OverlayVisible = !osd.OverlayVisible;
+        _profiles.Save();
+        _overlay.ApplyConfig(osd, !osd.ClickThrough);
+        _mainWindow?.SetOverlayToggleState(osd.OverlayVisible);
+    }
+
+    private static IGpuTuningProvider CreateTuningProvider(NvmlNative sharedNvml)
+    {
+        var nvidia = new NvidiaGpuTuningProvider(sharedNvml);
+        if (nvidia.Capabilities.IsSupported)
+        {
+            return nvidia;
+        }
+        nvidia.Dispose();
+
+        var amd = new AmdAdlxTuningProvider();
+        return amd;
+    }
+
+    private void ExitApplication()
+    {
+        if (_exiting) return;
+        _exiting = true;
+
+        _pollTimer?.Stop();
+
+        if (_mainWindow != null)
+        {
+            _mainWindow.AllowShutdown();
+            var hwnd = new WindowInteropHelper(_mainWindow).Handle;
+            Win32Interop.UnregisterGlobalHotKey(hwnd, HotkeyId);
+            Win32Interop.UnregisterGlobalHotKey(hwnd, QuickSwitcherHotkeyId);
+        }
+
+        try { _quickSwitcher?.Close(); } catch { }
+        try { _ping?.Dispose(); } catch { }
+
+        _hotkeySource?.RemoveHook(WndProc);
+        _hotkeySource = null;
+
+        try
+        {
+            _benchmark?.Dispose();
+        }
+        catch { }
+
+        try
+        {
+            if (_profiles?.Settings.RestoreAutoFanOnExit != false)
+            {
+                _fanCurve?.RestoreAuto();
+            }
+            _fanCurve?.Dispose();
+        }
+        catch { }
+
+        try { _cpuForceLimiter?.Dispose(); } catch { }
+        try { _etw?.Dispose(); } catch { }
+        try { _tuningProvider?.Dispose(); } catch { }
+        try { _hardware?.Dispose(); } catch { }
+        try { _profiles?.Save(); } catch { }
+        try { _singleInstance?.Dispose(); } catch { }
+        _singleInstance = null;
+
+        if (_trayIcon != null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _trayIcon = null;
+        }
+
+        Shutdown();
+    }
+}

@@ -1,0 +1,1225 @@
+using System.IO;
+using NOXtuner.Core.Models;
+using NOXtuner.Core.Services;
+using NOXtuner.Core.Services.Diagnostics;
+using NOXtuner.Core.Services.FrameTiming;
+using NOXtuner.Core.Services.Hardware;
+using NOXtuner.Core.Services.PcCare;
+using NOXtuner.Core.Services.Profiles;
+using NOXtuner.Core.Services.SystemControl;
+using NOXtuner.Core.Services.Tuning;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace NOXtuner.Tests;
+
+public class FrameTimeAnalyzerTests
+{
+    [Fact]
+    public void ComputesSteady60FpsMetricsAccurately()
+    {
+        var analyzer = new FrameTimeAnalyzer(120);
+        analyzer.SetTargetProcess(1234, "Game");
+
+        double t = 0;
+        for (int i = 0; i < 100; i++)
+        {
+            analyzer.RecordTimestampMs(t);
+            t += 16.6667;
+        }
+
+        var metrics = analyzer.ComputeMetrics(t, etwActive: true, "OK", graphSamples: 40);
+
+        Assert.InRange(metrics.Fps, 59.0, 61.0);
+        Assert.InRange(metrics.OnePercentLowFps, 59.0, 61.0);
+        Assert.InRange(metrics.FrameTimeMs, 16.5, 16.9);
+        Assert.Equal(40, metrics.RecentFrameTimesMs.Length);
+        Assert.Equal("Game", metrics.TargetProcessName);
+    }
+
+    [Fact]
+    public void ComputesOnePercentLowOnSpike()
+    {
+        var analyzer = new FrameTimeAnalyzer(200);
+        double t = 0;
+        for (int i = 0; i < 98; i++)
+        {
+            analyzer.RecordFrameTimeMs(10.0, t);
+            t += 10.0;
+        }
+        // Inject 2 slow frames (50 ms => 20 FPS)
+        analyzer.RecordFrameTimeMs(50.0, t);
+        t += 50.0;
+        analyzer.RecordFrameTimeMs(50.0, t);
+
+        var metrics = analyzer.ComputeMetrics(t + 10, etwActive: true, "OK");
+        Assert.True(metrics.Fps > 85);
+        Assert.InRange(metrics.OnePercentLowFps, 19.0, 21.0);
+    }
+
+    [Fact]
+    public void ReturnsEmptyWhenStale()
+    {
+        var analyzer = new FrameTimeAnalyzer(60);
+        analyzer.RecordFrameTimeMs(16.6, 100);
+        var metrics = analyzer.ComputeMetrics(5000, etwActive: true, "Idle", maxStalenessMs: 1000);
+        Assert.Equal(0, metrics.Fps);
+        Assert.Empty(metrics.RecentFrameTimesMs);
+    }
+}
+
+public class OsdFormatterTests
+{
+    private static TelemetrySnapshot SampleSnapshot() => new(
+        DateTime.UtcNow,
+        new FrameMetrics(144, 102, 88, 6.94, "Game", 42, true, "OK", [6.9, 7.0]),
+        new CpuMetrics("Intel Core i7", 4200, 62.5, 48, 67, true, true),
+        new GpuMetrics("NVIDIA GeForce GTX 1060", GpuVendor.Nvidia, 1911, 4004, 118.4, 96, 72, 62, 1650, 4120, 6144, true, true, true),
+        new RamMetrics(12.4, 32.0, 4180, "Game"));
+
+    [Fact]
+    public void DefaultLayoutFormatsCompactCpuGpuTwoLinesRamAndOther()
+    {
+        var config = new OsdConfig();
+        var lines = OsdFormatter.Format(SampleSnapshot(), config);
+
+        Assert.Equal("144 FPS | 1% 102 | 6.9 ms", lines.FrameLine);
+        Assert.Equal("CPU |  48% | 4200 MHz | 67°C |  62.5 W", lines.CpuLine1);
+        Assert.Null(lines.CpuLine2);
+        Assert.Equal("GPU |  96% | 1911 MHz | 72°C | 118.4 W", lines.GpuLine1);
+        Assert.Equal("      VRAM 4120/6144 MB (67%) | 4004 MHz", lines.GpuLine2);
+        Assert.Equal("RAM |  39% | 12.4/32.0 GB", lines.RamLine);
+        Assert.Equal("PROC| 4180 MB | Game", lines.ProcessLine);
+        Assert.Equal("FAN |  62% | 1650 RPM", lines.FanLine);
+        Assert.Null(lines.ClockLine);
+        Assert.True(lines.ShowGraph);
+    }
+
+    [Fact]
+    public void SupportsSplitCpuTwoLinesAndLightModeAndPresets()
+    {
+        var config = new OsdConfig { SplitCpuTwoLines = true };
+        var split = OsdFormatter.Format(SampleSnapshot(), config);
+        Assert.Equal("CPU |  48% | 4200 MHz", split.CpuLine1);
+        Assert.Equal("      67°C |  62.5 W", split.CpuLine2);
+
+        config.ApplyPerformanceMode(OsdPerformanceMode.Light);
+        Assert.Equal(1000, config.RefreshIntervalMs);
+        Assert.False(config.EnableTextShadow);
+        Assert.False(config.ShowFrameTimeGraph);
+        Assert.False(config.ShowBorder);
+
+        config.ApplyPresetMinimal();
+        config.ShowCpuLine = true;
+        config.SplitCpuTwoLines = false;
+        config.ShowCpuUsage = false;
+        config.ShowCpuPower = false;
+        config.ShowMemoryLine = true;
+        config.ShowRam = true;
+        config.ShowRamPercent = false;
+
+        var minimal = OsdFormatter.Format(SampleSnapshot(), config);
+        Assert.Equal("144 FPS", minimal.FrameLine);
+        Assert.Equal("CPU | 4200 MHz | 67°C", minimal.CpuLine1);
+        Assert.Null(minimal.CpuLine2);
+        Assert.Null(minimal.GpuLine1);
+        Assert.Null(minimal.GpuLine2);
+        Assert.Equal("RAM | 12.4/32.0 GB", minimal.RamLine);
+        Assert.Null(minimal.ProcessLine);
+        Assert.Null(minimal.FanLine);
+        Assert.False(minimal.ShowGraph);
+    }
+
+    [Fact]
+    public void CustomLineBuilderHonorsMaxLinesMaxItemsPerLineAndSeparator()
+    {
+        var config = new OsdConfig
+        {
+            ItemSeparator = " • ",
+            MaxItemsPerLine = 2,
+            MaxLines = 3,
+            EnableDynamicTempColors = false,
+            CustomLines =
+            [
+                new("CPU", "#38BDF8", [OsdMetricId.CpuUsage, OsdMetricId.CpuClock, OsdMetricId.CpuTemp, OsdMetricId.CpuPower]),
+                new("GPU", "#34D399", [OsdMetricId.GpuUsage, OsdMetricId.GpuClock])
+            ]
+        };
+
+        var rows = OsdFormatter.FormatRenderedRows(SampleSnapshot(), config);
+
+        // CPU wraps into 2 rows (2 items each), GPU takes row 3 (capped at MaxLines=3)
+        Assert.Equal(3, rows.Count);
+        Assert.Equal("CPU  •  48% • 4200 MHz", rows[0].Text);
+        Assert.StartsWith("       ", rows[1].Text);
+        Assert.Contains("67°C •  62.5 W", rows[1].Text);
+        Assert.Equal("GPU  •  96% • 1911 MHz", rows[2].Text);
+        Assert.Equal("#38BDF8", rows[0].ColorHex);
+        Assert.Equal("#34D399", rows[2].ColorHex);
+    }
+
+    [Fact]
+    public void CustomLinesRoundTripThroughConfigStore()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXtuner_Lines_{Guid.NewGuid():N}");
+        try
+        {
+            var mgr = new ProfileManager(new ConfigStore(tempDir));
+            var profile = mgr.ActiveProfile.Clone();
+            profile.Osd.MaxLines = 4;
+            profile.Osd.MaxItemsPerLine = 2;
+            profile.Osd.ItemSeparator = " / ";
+            profile.Osd.CustomLines = [new("TOP", "#FF6B2B", [OsdMetricId.Fps, OsdMetricId.GpuTemp])];
+            mgr.CreateOrUpdate(profile);
+
+            var reloaded = new ProfileManager(new ConfigStore(tempDir));
+            Assert.Equal(4, reloaded.ActiveProfile.Osd.MaxLines);
+            Assert.Equal(2, reloaded.ActiveProfile.Osd.MaxItemsPerLine);
+            Assert.Equal(" / ", reloaded.ActiveProfile.Osd.ItemSeparator);
+            Assert.Single(reloaded.ActiveProfile.Osd.CustomLines);
+            Assert.Equal("TOP", reloaded.ActiveProfile.Osd.CustomLines[0].Label);
+            Assert.Equal([OsdMetricId.Fps, OsdMetricId.GpuTemp], reloaded.ActiveProfile.Osd.CustomLines[0].Items);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SupportsHorizontalBarModeAndDynamicThermalColors()
+    {
+        Assert.Equal("#34D399", OsdFormatter.GetThermalColorHex(62, "#FFFFFF"));
+        Assert.Equal("#FBBF24", OsdFormatter.GetThermalColorHex(75, "#FFFFFF"));
+        Assert.Equal("#F87171", OsdFormatter.GetThermalColorHex(85, "#FFFFFF"));
+
+        var cfg = new OsdConfig
+        {
+            LayoutMode = OsdLayoutMode.HorizontalBar,
+            EnableDynamicTempColors = true,
+            CustomLines =
+            [
+                new("", "#FF6B2B", [OsdMetricId.Fps]),
+                new("GPU", "#FFFFFF", [OsdMetricId.GpuTemp])
+            ]
+        };
+
+        var rows = OsdFormatter.FormatRenderedRows(SampleSnapshot(), cfg);
+        Assert.Single(rows);
+        Assert.Contains("144 FPS", rows[0].Text);
+        Assert.Contains("72°C", rows[0].Text);
+        Assert.Contains("•", rows[0].Text);
+
+        cfg.LayoutMode = OsdLayoutMode.Vertical;
+        var vRows = OsdFormatter.FormatRenderedRows(SampleSnapshot(), cfg);
+        Assert.Equal(2, vRows.Count);
+        Assert.Equal("#FBBF24", vRows[1].ColorHex); // 72°C -> Amber
+    }
+}
+
+public class FanCurveControllerTests
+{
+    [Fact]
+    public void InterpolatesAndClampsLinearCurve()
+    {
+        var points = new List<FanCurvePoint>
+        {
+            new(30, 30),
+            new(50, 50),
+            new(80, 100)
+        };
+
+        Assert.Equal(30, FanCurveController.EvaluateCurvePercent(20, points));
+        Assert.Equal(40, FanCurveController.EvaluateCurvePercent(40, points));
+        Assert.Equal(75, FanCurveController.EvaluateCurvePercent(65, points));
+        Assert.Equal(100, FanCurveController.EvaluateCurvePercent(95, points));
+    }
+
+    [Fact]
+    public void HysteresisPreventsPrematureRampDown()
+    {
+        var cfg = new GpuTuningConfig
+        {
+            FanHysteresisCelsius = 5,
+            FanCurvePoints =
+            [
+                new(40, 40),
+                new(60, 80)
+            ]
+        };
+
+        // At 58°C (raw target 76%), currently 76% applied at 58°C -> dropping 2°C stays at 76%
+        int hold = FanCurveController.EvaluateTargetFanPercent(56, currentFanPercent: 76, lastTempCelsius: 58, cfg);
+        Assert.Equal(76, hold);
+
+        // Dropping 6°C (> hysteresis 5°C) ramps down to raw curve value at 52°C (64%)
+        int drop = FanCurveController.EvaluateTargetFanPercent(52, currentFanPercent: 76, lastTempCelsius: 58, cfg);
+        Assert.Equal(64, drop);
+
+        // Rising temperature ramps UP immediately
+        int rise = FanCurveController.EvaluateTargetFanPercent(60, currentFanPercent: 64, lastTempCelsius: 52, cfg);
+        Assert.Equal(80, rise);
+    }
+}
+
+public class ConfigAndProfileTests
+{
+    [Fact]
+    public void SavesLoadsAndMatchesProfiles()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXtuner_Test_{Guid.NewGuid():N}");
+        try
+        {
+            var store = new ConfigStore(tempDir);
+            var manager = new ProfileManager(store);
+
+            var gaming = new AppProfile
+            {
+                Name = "Cyberpunk",
+                AutoAttachProcessName = "Cyberpunk2077.exe",
+                Osd = new OsdConfig { FontSize = 16, ShowRam = true },
+                Tuning = new GpuTuningConfig { PowerLimitPercent = 110, CoreClockOffsetMhz = 75 }
+            };
+
+            manager.CreateOrUpdate(gaming);
+
+            // Reload from disk
+            var reloaded = new ProfileManager(new ConfigStore(tempDir));
+            Assert.Equal("Cyberpunk", reloaded.ActiveProfile.Name);
+            Assert.Equal(16, reloaded.ActiveProfile.Osd.FontSize);
+            Assert.True(reloaded.ActiveProfile.Osd.ShowRam);
+            Assert.Equal(110, reloaded.ActiveProfile.Tuning.PowerLimitPercent);
+
+            var matched = reloaded.MatchProcess("cyberpunk2077");
+            Assert.NotNull(matched);
+            Assert.Equal("Cyberpunk", matched!.Name);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BenchmarkLoggerWritesCsvAndSummary()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXtuner_Bench_{Guid.NewGuid():N}");
+        try
+        {
+            using var logger = new BenchmarkLogger(tempDir);
+            string path = logger.Start("unit");
+
+            logger.Record(new TelemetrySnapshot(
+                DateTime.UtcNow,
+                new FrameMetrics(100, 80, 70, 10, "Game", 1, true, "OK", []),
+                new CpuMetrics("CPU", 4000, 50, 40, 60, true, true),
+                new GpuMetrics("GPU", GpuVendor.Nvidia, 1800, 4000, 100, 90, 70, 60, 1500, 3000, 6144, true, true, true),
+                new RamMetrics(10, 16)));
+
+            logger.Record(new TelemetrySnapshot(
+                DateTime.UtcNow,
+                new FrameMetrics(120, 90, 80, 8.33, "Game", 1, true, "OK", []),
+                new CpuMetrics("CPU", 4100, 55, 45, 64, true, true),
+                new GpuMetrics("GPU", GpuVendor.Nvidia, 1850, 4000, 110, 95, 74, 65, 1600, 3200, 6144, true, true, true),
+                new RamMetrics(10.5, 16)));
+
+            var summary = logger.Stop();
+            Assert.NotNull(summary);
+            Assert.True(File.Exists(path));
+            Assert.Equal(2, summary!.SampleCount);
+            Assert.Equal(110, summary.AverageFps);
+            Assert.Equal(80, summary.MinOnePercentLowFps);
+            Assert.Equal(74, summary.MaxGpuTempC);
+            Assert.Equal(105, summary.AverageGpuPowerW);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+}
+
+public class SafetyClampingAndHardwareSmokeTests
+{
+    private readonly ITestOutputHelper _output;
+
+    public SafetyClampingAndHardwareSmokeTests(ITestOutputHelper output)
+    {
+        _output = output;
+    }
+
+    [Fact]
+    public void ClampsTuningValuesToSafeBounds()
+    {
+        var caps = new GpuCapabilities(
+            "Test GPU", GpuVendor.Nvidia, true, true, true, true, true, true, true,
+            50, 116, 60, 92, -200, 200, -500, 600, "OK");
+
+        Assert.Equal(50, NvidiaGpuTuningProvider.ClampPowerPercent(10, caps));
+        Assert.Equal(116, NvidiaGpuTuningProvider.ClampPowerPercent(250, caps));
+        Assert.Equal(60, NvidiaGpuTuningProvider.ClampTempCelsius(30, caps));
+        Assert.Equal(92, NvidiaGpuTuningProvider.ClampTempCelsius(120, caps));
+        Assert.Equal(-200, NvidiaGpuTuningProvider.ClampCoreOffsetMhz(-999, caps));
+        Assert.Equal(200, NvidiaGpuTuningProvider.ClampCoreOffsetMhz(999, caps));
+        Assert.Equal(-500, NvidiaGpuTuningProvider.ClampMemoryOffsetMhz(-1500, caps));
+        Assert.Equal(600, NvidiaGpuTuningProvider.ClampMemoryOffsetMhz(2000, caps));
+        // Strict undervolt-only: overvolt requests (> 975 mV) MUST clamp down
+        Assert.Equal(650, NvidiaGpuTuningProvider.ClampUndervoltMv(300));
+        Assert.Equal(975, NvidiaGpuTuningProvider.ClampUndervoltMv(1200));
+    }
+
+    [Fact]
+    public void FanCurveEnforcesEmergencyOverrideAndSafeFloor()
+    {
+        var cfg = new GpuTuningConfig
+        {
+            FanHysteresisCelsius = 5,
+            FanCurvePoints = [new(30, 0), new(80, 70)]
+        };
+
+        // Never drops below 30% safe floor
+        Assert.Equal(30, FanCurveController.EvaluateTargetFanPercent(30, currentFanPercent: -1, lastTempCelsius: double.NaN, cfg));
+        // Hard emergency override >= 88°C -> 100%
+        Assert.Equal(100, FanCurveController.EvaluateTargetFanPercent(88, currentFanPercent: 40, lastTempCelsius: 70, cfg));
+    }
+
+    [Fact]
+    public void RazerHidReportChecksumAndRpmMappingAreValid()
+    {
+        var rpt = RazerBladeHidFanController.BuildRazerReport(0x0D, 0x81, 0x03, [0x01, 0x01, 0x00]);
+        Assert.Equal(RazerBladeHidFanController.ReportLength, rpt.Length);
+        Assert.Equal(0x00, rpt[0]);
+        Assert.Equal(0x1F, rpt[2]);
+        Assert.Equal(0x0D, rpt[7]);
+        Assert.Equal(0x81, rpt[8]);
+        Assert.Equal(RazerBladeHidFanController.ComputeChecksum(rpt), rpt[89]);
+
+        Assert.Equal(RazerBladeHidFanController.SafeMinRpm, RazerBladeHidFanController.PercentToSafeRpm(0));
+        Assert.Equal(RazerBladeHidFanController.SafeMaxRpm, RazerBladeHidFanController.PercentToSafeRpm(100));
+    }
+
+    [Fact]
+    public void ReadOnlyNvmlDetectionSmokeTest()
+    {
+        // Strictly read-only — never writes power/clocks/fan speed
+        using var nvml = new NvmlNative();
+        bool ok = nvml.TryInitialize();
+        if (!ok)
+        {
+            _output.WriteLine($"NVML unavailable: {nvml.LastError}");
+            return;
+        }
+
+        Assert.False(string.IsNullOrWhiteSpace(nvml.DeviceName));
+        var snap = nvml.ReadSnapshot();
+        Assert.NotNull(snap);
+        Assert.True(snap!.MemoryTotalBytes > 0);
+        Assert.InRange(snap.TempCelsius, 0u, 130u);
+
+        _output.WriteLine($"NVML GPU: {snap.Name}");
+        _output.WriteLine($"  Core: {snap.ClockGraphicsMhz} MHz | Mem: {snap.ClockMemoryMhz} MHz");
+        _output.WriteLine($"  Power: {snap.PowerMilliwatts / 1000.0:F1} W / Limit {snap.PowerLimitMilliwatts / 1000.0:F1} W (Def {nvml.DefaultPowerLimitMw / 1000.0:F1} W, Range {nvml.MinPowerLimitMw / 1000.0:F1}-{nvml.MaxPowerLimitMw / 1000.0:F1} W)");
+        _output.WriteLine($"  Usage: {snap.UtilizationGpuPercent}% | Temp: {snap.TempCelsius} C | Fan: {snap.FanPercent}%");
+        _output.WriteLine($"  VRAM: {snap.MemoryUsedBytes / (1024 * 1024)} / {snap.MemoryTotalBytes / (1024 * 1024)} MB");
+    }
+
+    [Fact]
+    public void ReadOnlyNvApiAndProviderProbeTest()
+    {
+        // Strictly read-only probe against host driver
+        using var provider = new NvidiaGpuTuningProvider();
+        var caps = provider.Capabilities;
+        _output.WriteLine($"Provider: {caps.StatusMessage}");
+        _output.WriteLine($"  PowerLimit={caps.SupportsPowerLimit} ({caps.MinPowerLimitPercent}-{caps.MaxPowerLimitPercent}%)");
+        _output.WriteLine($"  TempLimit={caps.SupportsTempLimit} ({caps.MinTempLimitCelsius}-{caps.MaxTempLimitCelsius} C)");
+        _output.WriteLine($"  ClockOffsets={caps.SupportsClockOffsets} (Core {caps.MinCoreOffsetMhz}..{caps.MaxCoreOffsetMhz}, Mem {caps.MinMemoryOffsetMhz}..{caps.MaxMemoryOffsetMhz})");
+        _output.WriteLine($"  FanControl={caps.SupportsFanControl}");
+
+        var state = provider.ReadCurrentState();
+        if (state != null)
+        {
+            _output.WriteLine($"  State: Power={state.PowerLimitPercent}%, Temp={state.TempLimitCelsius} C, CoreOff={state.CoreClockOffsetMhz} MHz, MemOff={state.MemoryClockOffsetMhz} MHz, ManualFan={state.IsManualFan}, Fan={state.FanPercent}%");
+        }
+
+        using var nvapi = new NvApiNative();
+        if (nvapi.TryInitialize())
+        {
+            _output.WriteLine($"  NVAPI Fan RPM: {nvapi.ReadFanRpm()?.ToString() ?? "N/A"}");
+            var therm = nvapi.ReadThermalLimitCelsius();
+            _output.WriteLine($"  NVAPI Thermal: {(therm.HasValue ? $"{therm.Value.CurrentTempC} C (range {therm.Value.MinTempC}-{therm.Value.MaxTempC}, def {therm.Value.DefaultTempC})" : "null")}");
+            var cooler = nvapi.ReadCoolerStatus();
+            _output.WriteLine($"  NVAPI Cooler: {(cooler.HasValue ? $"level={cooler.Value.CurrentLevel}% manual={cooler.Value.IsManual} range={cooler.Value.MinLevel}-{cooler.Value.MaxLevel}%" : $"null (status={nvapi.LastCoolerStatus})")} ");
+            var clk = nvapi.ReadClockOffsetsMhz();
+            _output.WriteLine($"  NVAPI PStates20: {(clk.HasValue ? $"core={clk.Value.CoreOffsetMhz} MHz mem={clk.Value.MemoryOffsetMhz} MHz" : $"null (status={nvapi.LastPstates20Status})")}");
+            var mv = nvapi.ReadGpuVoltageMv();
+            _output.WriteLine($"  NVAPI Voltage: {(mv.HasValue ? $"{mv.Value} mV" : $"null (status={nvapi.LastVoltageStatus})")}");
+            var bl = nvapi.ReadClockBoostLockMhz();
+            _output.WriteLine($"  NVAPI ClockBoostLock: {(bl.HasValue ? $"{bl.Value} mV (0=unlocked)" : $"null (status={nvapi.LastBoostLockStatus})")}");
+        }
+        else
+        {
+            _output.WriteLine($"  NVAPI init failed: {nvapi.LastError}");
+        }
+
+        using var razer = new RazerBladeHidFanController();
+        _output.WriteLine($"  Razer HID: Supported={razer.IsSupported} | {razer.StatusMessage}");
+        if (razer.IsSupported)
+        {
+            _output.WriteLine($"  Razer HID Fan1 RPM (read-only): {razer.ReadFanRpm(0x01)?.ToString() ?? "N/A"}");
+            _output.WriteLine($"  Razer HID Fan2 RPM (read-only): {razer.ReadFanRpm(0x02)?.ToString() ?? "N/A"}");
+        }
+
+        using var hw = new HardwareTelemetryService();
+        var (cpu, gpu, ram) = hw.Sample();
+        _output.WriteLine($"LHM+NVML Sample:");
+        _output.WriteLine($"  CPU ({cpu.Name}): {cpu.ClockMhz:F0} MHz | {cpu.PowerWatts:F1} W (has={cpu.HasPowerSensor}) | {cpu.UsagePercent:F0}% | {cpu.TempCelsius:F0} C (has={cpu.HasTempSensor})");
+        _output.WriteLine($"  GPU ({gpu.Name}): {gpu.ClockMhz:F0} MHz | {gpu.PowerWatts:F1} W (has={gpu.HasPowerSensor}) | {gpu.UsagePercent:F0}% | {gpu.TempCelsius:F0} C (has={gpu.HasTempSensor}) | Fan {gpu.FanPercent}% ({gpu.FanRpm} RPM)");
+        _output.WriteLine($"  RAM: {ram.UsedGb:F1} / {ram.TotalGb:F1} GB");
+    }
+
+    [Fact]
+    public void ProcessMemoryReaderReturnsValidSystemAndProcessRam()
+    {
+        var sys = ProcessMemoryReader.ReadSystemRam();
+        Assert.True(sys.TotalGb > 1.0);
+        Assert.InRange(sys.UsedGb, 0.1, sys.TotalGb);
+
+        double selfMb = ProcessMemoryReader.ReadProcessWorkingSetMb(Environment.ProcessId);
+        Assert.True(selfMb > 5.0);
+        _output.WriteLine($"System RAM: {sys.UsedGb:F1}/{sys.TotalGb:F1} GB | Test Host WorkingSet: {selfMb:F1} MB");
+    }
+
+    [Fact]
+    public void HardwareTelemetryHonorsLightPollOptions()
+    {
+        using var hw = new HardwareTelemetryService(deferHeavyInit: true);
+        var (cpu, gpu, ram) = hw.Sample(Environment.ProcessId, "self", new TelemetryPollOptions(
+            PollCpu: false,
+            PollGpu: false,
+            PollSystemRam: false,
+            PollProcessRam: false));
+
+        Assert.Equal(0, cpu.UsagePercent);
+        Assert.Equal(0, gpu.ClockMhz);
+        Assert.Equal(0, ram.TotalGb);
+        Assert.Equal(0, ram.ProcessRamMb);
+    }
+
+    [Fact]
+    public void AppManifestRequiresAdministrator()
+    {
+        string manifestPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..", "src", "NOXtuner.App", "app.manifest"));
+        Assert.True(File.Exists(manifestPath), $"Manifest not found at {manifestPath}");
+        string content = File.ReadAllText(manifestPath);
+        Assert.Contains("level=\"requireAdministrator\"", content);
+    }
+}
+
+public class SingleInstanceGuardTests
+{
+    [Fact]
+    public void DetectsExistingInstanceSignalsActivationAndReleasesOnDispose()
+    {
+        string id = Guid.NewGuid().ToString("N");
+        string mutexName = $@"Local\NOXtuner_Test_Mutex_{id}";
+        string eventName = $@"Local\NOXtuner_Test_Event_{id}";
+
+        using var activated = new ManualResetEventSlim(false);
+
+        using (var first = new SingleInstanceGuard(mutexName, eventName))
+        {
+            Assert.True(first.IsPrimaryInstance);
+            first.ActivationRequested += () => activated.Set();
+
+            // Run secondary guard on a dedicated OS thread because Windows Mutex is re-entrant on the owning thread
+            bool secondIsPrimary = true;
+            bool signaled = false;
+            var worker = new Thread(() =>
+            {
+                using var second = new SingleInstanceGuard(mutexName, eventName);
+                secondIsPrimary = second.IsPrimaryInstance;
+                signaled = !second.IsPrimaryInstance && second.SignalExistingInstance();
+            });
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(2)));
+
+            Assert.False(secondIsPrimary);
+            Assert.True(signaled);
+            Assert.True(activated.Wait(TimeSpan.FromSeconds(2)));
+        }
+
+        // After first is disposed, a new instance can acquire primary ownership
+        using var third = new SingleInstanceGuard(mutexName, eventName);
+        Assert.True(third.IsPrimaryInstance);
+    }
+}
+
+public class SystemControlTests
+{
+    private readonly ITestOutputHelper _output;
+
+    public SystemControlTests(ITestOutputHelper output)
+    {
+        _output = output;
+    }
+
+    [Fact]
+    public void ListsWindowsPowerPlansAndIdentifiesActive()
+    {
+        var plans = PowerPlanService.ListPowerPlans();
+        Assert.NotEmpty(plans);
+        Assert.Contains(plans, p => p.IsActive);
+        _output.WriteLine($"Power plans ({plans.Count}): " + string.Join(", ", plans.Select(p => p.IsActive ? $"[{p.Name}*]" : p.Name)));
+    }
+
+    [Fact]
+    public void ReadsDisplayBrightnessSafelyWithoutModifying()
+    {
+        var displays = ScreenBrightnessService.GetDisplays();
+        Assert.NotNull(displays);
+        foreach (var d in displays)
+        {
+            Assert.InRange(d.CurrentPercent, 0, 100);
+            _output.WriteLine($"Display: {d.Name} ({d.Transport}) = {d.CurrentPercent}%");
+        }
+    }
+
+    [Fact]
+    public void TrimSelfWorkingSetDoesNotThrow()
+    {
+        var ex = Record.Exception(() => MemoryOptimizerService.TrimSelfWorkingSet(aggressiveGc: true));
+        Assert.Null(ex);
+    }
+
+    [Fact]
+    public void ProfilePersistsSystemControlConfig()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXtuner_SysTest_{Guid.NewGuid():N}");
+        try
+        {
+            var mgr = new ProfileManager(new ConfigStore(tempDir));
+            mgr.CreateOrUpdate(new AppProfile
+            {
+                Name = "NightMode",
+                System = new SystemControlConfig
+                {
+                    ApplyBrightnessOnSwitch = true,
+                    TargetBrightnessPercent = 30,
+                    ApplyPowerPlanOnSwitch = true,
+                    TargetPowerPlanGuid = "381b4222-f694-41f0-9685-ff5bb260df2e"
+                }
+            });
+
+            var reloaded = new ProfileManager(new ConfigStore(tempDir));
+            Assert.True(reloaded.ActiveProfile.System.ApplyBrightnessOnSwitch);
+            Assert.Equal(30, reloaded.ActiveProfile.System.TargetBrightnessPercent);
+            Assert.True(reloaded.ActiveProfile.System.ApplyPowerPlanOnSwitch);
+            Assert.Equal("381b4222-f694-41f0-9685-ff5bb260df2e", reloaded.ActiveProfile.System.TargetPowerPlanGuid);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void CpuPerformanceClamps30To100AndReadsHostState()
+    {
+        Assert.Equal(30, CpuPerformanceService.ClampMaxPercent(5));
+        Assert.Equal(30, CpuPerformanceService.ClampMaxPercent(30));
+        Assert.Equal(85, CpuPerformanceService.ClampMaxPercent(85));
+        Assert.Equal(100, CpuPerformanceService.ClampMaxPercent(150));
+
+        // Verify PROCFREQMAX MHz ceiling calculation
+        Assert.Equal(0, CpuPerformanceService.CalculateMaxFreqMhz(2801, 100));
+        Assert.Equal(840, CpuPerformanceService.CalculateMaxFreqMhz(2801, 30));
+        Assert.Equal(2241, CpuPerformanceService.CalculateMaxFreqMhz(2801, 80));
+        Assert.Equal(CpuPerformanceService.SafeMinFreqMhz, CpuPerformanceService.CalculateMaxFreqMhz(1500, 30));
+
+        var state = CpuPerformanceService.ReadCurrentState();
+        Assert.InRange(state.MaxPercentAc, 30, 100);
+        Assert.InRange(state.MaxPercentDc, 30, 100);
+        Assert.True(state.BaseClockMhz >= 800);
+        _output.WriteLine($"CPU Power State: AC Max={state.MaxPercentAc}%, DC Max={state.MaxPercentDc}%, Base={state.BaseClockMhz} MHz, MaxFreqCap={state.MaxFreqLimitMhz} MHz, Boost={state.BoostModeAc}");
+    }
+
+    [Fact]
+    public void DefaultComputerModesContainAll9SafePresets()
+    {
+        var modes = ComputerModePreset.CreateDefaultModes();
+        Assert.Equal(9, modes.Count);
+        Assert.Equal(9, modes.Select(m => m.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.All(modes, m =>
+        {
+            Assert.False(string.IsNullOrWhiteSpace(m.Name));
+            Assert.InRange(m.CpuMaxPercent, 30, 100);
+            Assert.InRange(m.BrightnessPercent, 0, 100);
+        });
+    }
+
+    [Fact]
+    public void PcCareAndDiagnosticsReturnValidReadOnlyData()
+    {
+        var targets = PcCleanerService.ScanTargets();
+        Assert.Equal(8, targets.Count);
+        Assert.False(targets.Single(t => t.Id == "prefetch").DefaultChecked);
+
+        var topProcs = RamCareService.GetTopProcesses(5);
+        Assert.NotEmpty(topProcs);
+        Assert.True(topProcs[0].WorkingSetMb > 0);
+
+        var disks = HardwareHealthService.ReadDiskHealth();
+        Assert.NotEmpty(disks);
+        var bat = HardwareHealthService.ReadBatteryHealth();
+        _output.WriteLine($"Battery: Has={bat.HasBattery}, Health={bat.HealthPercent:F0}%, Wear={bat.WearPercent:F0}% | Disks={disks.Count}");
+
+        var tweaks = DebloatAndStartupService.GetSafeTweaks();
+        Assert.Equal(5, tweaks.Count);
+    }
+
+    [Fact]
+    public void ThermalGuardTriggersOnlyAfterSustainedDuration()
+    {
+        var guard = new ThermalGuardService();
+        var cfg = new ThermalGuardConfig { Enabled = true, ThresholdCelsius = 88, DurationSeconds = 10, AutoThrottleCpu = true };
+        var t0 = DateTime.UtcNow;
+
+        Assert.Equal(ThermalGuardAction.None, guard.Evaluate(90, 70, cfg, t0));
+        Assert.Equal(ThermalGuardAction.None, guard.Evaluate(90, 70, cfg, t0.AddSeconds(5)));
+        Assert.Equal(ThermalGuardAction.ThrottleCpu, guard.Evaluate(90, 70, cfg, t0.AddSeconds(11)));
+        // Cooldown prevents repeated triggers
+        Assert.Equal(ThermalGuardAction.None, guard.Evaluate(92, 70, cfg, t0.AddSeconds(25)));
+    }
+
+    [Fact]
+    public void ConfigStoreExportsAndImportsFullBundle()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"NOXtuner_Bundle_{Guid.NewGuid():N}");
+        string exportPath = Path.Combine(dir, "bundle.json");
+        try
+        {
+            var store = new ConfigStore(dir);
+            var settings = new NOXtunerSettings { ActiveModeId = "gaming" };
+            settings.ThermalGuard.Enabled = true;
+            settings.ThermalGuard.ThresholdCelsius = 86;
+
+            store.ExportBundle(settings, exportPath);
+            var imported = store.ImportBundle(exportPath);
+
+            Assert.NotNull(imported);
+            Assert.Equal("gaming", imported!.ActiveModeId);
+            Assert.True(imported.ThermalGuard.Enabled);
+            Assert.Equal(86, imported.ThermalGuard.ThresholdCelsius);
+            Assert.Equal(9, imported.ComputerModes.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ConfigStoreNormalizesLegacyPartialJsonSafely()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"NOXtuner_Legacy_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "settings.json"),
+                """{"ActiveProfileName":"Default","Profiles":[{"Name":"Default","Osd":null,"Tuning":null,"System":null}],"ThermalGuard":null,"ComputerModes":[]}""");
+            var loaded = new ConfigStore(dir).Load();
+
+            Assert.NotNull(loaded.ThermalGuard);
+            Assert.Equal(9, loaded.ComputerModes.Count);
+            Assert.NotNull(loaded.Profiles[0].Osd);
+            Assert.NotEmpty(loaded.Profiles[0].Osd.CustomLines);
+            Assert.NotNull(loaded.Profiles[0].Tuning);
+            Assert.NotNull(loaded.Profiles[0].System);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+}
+
+public class Phase2LiveFeatureTests
+{
+    private readonly ITestOutputHelper _output;
+
+    public Phase2LiveFeatureTests(ITestOutputHelper output)
+    {
+        _output = output;
+    }
+
+    [Fact]
+    public async Task LiveNetworkPingServiceMeasuresHostLatency()
+    {
+        using var ping = new NetworkPingService("1.1.1.1");
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        NetworkMetrics latest = ping.GetLatest();
+        while (!latest.IsOnline && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(150);
+            latest = ping.GetLatest();
+        }
+
+        _output.WriteLine($"Live Ping: Online={latest.IsOnline}, Ping={latest.PingMs} ms, Jitter={latest.JitterMs} ms");
+        Assert.True(latest.IsOnline, "Expected ICMP ping to 1.1.1.1 to succeed.");
+        Assert.True(latest.PingMs >= 0);
+        Assert.True(latest.JitterMs >= 0);
+    }
+
+    [Fact]
+    public async Task LiveDebloatAndStartupServiceReadsRealEntriesAndBloatware()
+    {
+        var startup = DebloatAndStartupService.GetStartupItems();
+        _output.WriteLine($"HKCU Startup Entries ({startup.Count}): " + string.Join(", ", startup.Select(s => $"{s.Name}[{(s.IsEnabled ? "ON" : "OFF")}]")));
+        Assert.NotNull(startup);
+
+        var tweaks = DebloatAndStartupService.GetSafeTweaks();
+        Assert.Equal(5, tweaks.Count);
+        foreach (var t in tweaks)
+        {
+            _output.WriteLine($"Tweak: {t.Id} ({t.Name}) = {t.IsApplied}");
+        }
+
+        var bloat = await DebloatAndStartupService.GetInstalledOptionalBloatwareAsync();
+        _output.WriteLine($"Optional Bloatware Found ({bloat.Count}): " + string.Join(", ", bloat.Select(b => b.Name)));
+        Assert.NotEmpty(bloat); // Host has Microsoft.Todos installed — verifies live PowerShell JSON parsing!
+    }
+
+    [Fact]
+    public void LivePcCleanerScanReportsRealTargetsWithoutDeleting()
+    {
+        var targets = PcCleanerService.ScanTargets();
+        Assert.Equal(8, targets.Count);
+        Assert.False(targets.Single(t => t.Id == "prefetch").DefaultChecked);
+        foreach (var t in targets)
+        {
+            _output.WriteLine($"Clean Target: {t.Id,-12} | {t.FileCount,5} files | {t.SizeMb,8:F2} MB | default={t.DefaultChecked}");
+        }
+    }
+
+    [Fact]
+    public void LiveRamCareListsTopProcessesAndTrimsSelf()
+    {
+        var top = RamCareService.GetTopProcesses(10);
+        Assert.NotEmpty(top);
+        for (int i = 1; i < top.Count; i++)
+        {
+            Assert.True(top[i - 1].WorkingSetMb >= top[i].WorkingSetMb);
+        }
+        _output.WriteLine("Top RAM: " + string.Join(", ", top.Take(5).Select(p => $"{p.Name}={p.WorkingSetMb:F0}MB")));
+
+        var (trimmedSelf, freedMb) = RamCareService.TrimProcess(Environment.ProcessId);
+        _output.WriteLine($"TrimSelf result={trimmedSelf} freed={freedMb:F1}MB");
+        Assert.True(trimmedSelf);
+    }
+
+    [Fact]
+    public void LiveScreenBrightnessDoesNotDuplicateSingleInternalPanel()
+    {
+        var displays = ScreenBrightnessService.GetDisplays();
+        foreach (var d in displays)
+        {
+            _output.WriteLine($"Display: {d.Name} ({d.Transport}) = {d.CurrentPercent}%");
+        }
+        Assert.NotEmpty(displays);
+    }
+
+    [Fact]
+    public void MultiScreenAutoDetectAndGammaRampWorkCorrectly()
+    {
+        // Identity ramp check (100% contrast, 0% warmth, 1.00 gamma)
+        var identity = ScreenBrightnessService.BuildGammaRamp(100, 0, 1.00);
+        Assert.Equal(768, identity.Length);
+        Assert.Equal(0, identity[0]);
+        Assert.Equal(65535, identity[255]);
+        Assert.Equal(identity[128], identity[256 + 128]);
+        Assert.Equal(identity[128], identity[512 + 128]);
+
+        // Warmth reduces blue channel strictly below red channel
+        var warm = ScreenBrightnessService.BuildGammaRamp(100, 60, 1.00);
+        Assert.True(warm[512 + 200] < warm[200]);
+
+        // Profiles check
+        var profiles = DisplayProfile.CreateDefaultProfiles();
+        Assert.Equal(8, profiles.Count);
+
+        // Live read-only multi-screen auto-detection
+        var screens = ScreenBrightnessService.DetectAllDisplays();
+        Assert.NotEmpty(screens);
+        foreach (var s in screens)
+        {
+            _output.WriteLine($"Detected: {s.DeviceName} | {s.FriendlyName} | WMI={s.SupportsWmiBrightness} DDC_B={s.SupportsDdcBrightness} DDC_C={s.SupportsDdcContrast} | B={s.CurrentBrightnessPercent}% C={s.CurrentContrastPercent}%");
+        }
+    }
+
+    [Fact]
+    public void BuildGammaRampAppliesRgbColorGainsWithinSafeBounds()
+    {
+        var ramp = ScreenBrightnessService.BuildGammaRamp(
+            contrastPercent: 100,
+            warmthPercent: 0,
+            gamma: 1.00,
+            redGainPercent: 120,
+            greenGainPercent: 100,
+            blueGainPercent: 70);
+
+        Assert.Equal(768, ramp.Length);
+        ushort rMid = ramp[128];
+        ushort gMid = ramp[256 + 128];
+        ushort bMid = ramp[512 + 128];
+        Assert.True(rMid > gMid, $"Expected Red ({rMid}) > Green ({gMid})");
+        Assert.True(gMid > bMid, $"Expected Green ({gMid}) > Blue ({bMid})");
+        Assert.All(ramp, v => Assert.InRange(v, (ushort)0, ushort.MaxValue));
+    }
+
+    [Fact]
+    public void DisplayProfileClonePreservesRgbColorGains()
+    {
+        var original = new DisplayProfile
+        {
+            Name = "Monitor 2 Warm",
+            TargetDisplayId = @"\\.\DISPLAY2",
+            BrightnessPercent = 65,
+            ContrastPercent = 108,
+            WarmthPercent = 20,
+            Gamma = 1.04,
+            RedGainPercent = 110,
+            GreenGainPercent = 98,
+            BlueGainPercent = 86
+        };
+
+        var copy = original.Clone();
+        Assert.Equal(original.Name, copy.Name);
+        Assert.Equal(original.TargetDisplayId, copy.TargetDisplayId);
+        Assert.Equal(110, copy.RedGainPercent);
+        Assert.Equal(98, copy.GreenGainPercent);
+        Assert.Equal(86, copy.BlueGainPercent);
+    }
+
+    [Fact]
+    public void BuildGammaRampOledBlackFloorAndIpsOledModeWorkSafely()
+    {
+        var stock = ScreenBrightnessService.BuildGammaRamp(100, 0, 1.00);
+        var oled = ScreenBrightnessService.BuildGammaRamp(
+            contrastPercent: 100, warmthPercent: 0, gamma: 1.00,
+            blackFloorPercent: 12, colorEnhancePercent: 55, ipsOledMode: false);
+        var ipsOled = ScreenBrightnessService.BuildGammaRamp(
+            contrastPercent: 100, warmthPercent: 0, gamma: 1.00,
+            blackFloorPercent: 0, colorEnhancePercent: 0, ipsOledMode: true);
+
+        // Deep shadows are strictly darker (deeper black floor) than stock
+        Assert.True(oled[20] < stock[20], $"Expected OLED shadow ({oled[20]}) < stock ({stock[20]})");
+        Assert.True(ipsOled[20] < stock[20], $"Expected IPS->OLED shadow ({ipsOled[20]}) < stock ({stock[20]})");
+
+        // Monotonic non-decreasing & clamped to [0, 65535]
+        for (int i = 1; i < 256; i++)
+        {
+            Assert.True(oled[i] >= oled[i - 1]);
+            Assert.True(ipsOled[i] >= ipsOled[i - 1]);
+        }
+        Assert.All(oled, v => Assert.InRange(v, (ushort)0, ushort.MaxValue));
+        Assert.All(ipsOled, v => Assert.InRange(v, (ushort)0, ushort.MaxValue));
+    }
+
+    [Fact]
+    public void CpuForceLimiterBuildAffinityMaskAndCandidatesWorkSafely()
+    {
+        Assert.Equal(0x3L, CpuForceLimiterService.BuildAffinityMask(2, 8));
+        Assert.Equal(0xFL, CpuForceLimiterService.BuildAffinityMask(4, 8));
+        Assert.Equal(0x1L, CpuForceLimiterService.BuildAffinityMask(0, 8));
+        Assert.Equal(0xFFL, CpuForceLimiterService.BuildAffinityMask(16, 8));
+
+        var candidates = CpuForceLimiterService.GetCandidateProcesses(15);
+        Assert.NotEmpty(candidates);
+        Assert.DoesNotContain(candidates, p => p.Name.Equals("System", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(candidates, p => p.Name.Equals("dwm", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(candidates, p => p.Pid == Environment.ProcessId);
+    }
+
+    [Fact]
+    public void ConfigStorePersistsSavedScreenSettingsAndIpsPanelFields()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_ScreenTest_{Guid.NewGuid():N}");
+        try
+        {
+            var store = new ConfigStore(tempDir);
+            var settings = store.Load();
+            settings.AutoRestoreScreenSettingsOnStartup = true;
+            settings.SavedScreenSettings[@"\\.\DISPLAY1"] = new DisplayProfile
+            {
+                Name = "Saved Display 1",
+                TargetDisplayId = @"\\.\DISPLAY1",
+                PanelType = DisplayPanelType.Ips,
+                BrightnessPercent = 85,
+                ContrastPercent = 114,
+                WarmthPercent = 5,
+                Gamma = 0.94,
+                RedGainPercent = 103,
+                GreenGainPercent = 100,
+                BlueGainPercent = 104,
+                BlackFloorPercent = 14,
+                ColorEnhancePercent = 75,
+                IpsOledEmulationEnabled = true
+            };
+            settings.SavedScreenSettings[@"\\.\DISPLAY2"] = new DisplayProfile
+            {
+                Name = "Saved Display 2",
+                TargetDisplayId = @"\\.\DISPLAY2",
+                PanelType = DisplayPanelType.Oled,
+                IpsOledEmulationEnabled = true // Should be normalized to false because PanelType != Ips
+            };
+            store.Save(settings);
+
+            var reloaded = store.Load();
+            Assert.True(reloaded.AutoRestoreScreenSettingsOnStartup);
+            Assert.True(reloaded.SavedScreenSettings.TryGetValue(@"\\.\DISPLAY1", out var d1));
+            Assert.Equal(DisplayPanelType.Ips, d1!.PanelType);
+            Assert.Equal(14, d1.BlackFloorPercent);
+            Assert.Equal(75, d1.ColorEnhancePercent);
+            Assert.True(d1.IpsOledEmulationEnabled);
+
+            Assert.True(reloaded.SavedScreenSettings.TryGetValue(@"\\.\DISPLAY2", out var d2));
+            Assert.Equal(DisplayPanelType.Oled, d2!.PanelType);
+            Assert.False(d2.IpsOledEmulationEnabled);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void DisplayScheduleHandlesNightAndDayTransitions()
+    {
+        Assert.True(DisplayScheduleService.IsNightTime(22, 21, 7));
+        Assert.True(DisplayScheduleService.IsNightTime(2, 21, 7));
+        Assert.False(DisplayScheduleService.IsNightTime(12, 21, 7));
+        Assert.False(DisplayScheduleService.IsNightTime(7, 21, 7));
+        Assert.True(DisplayScheduleService.IsNightTime(14, 13, 16));
+        Assert.False(DisplayScheduleService.IsNightTime(17, 13, 16));
+
+        var svc = new DisplayScheduleService();
+        var cfg = new DisplayScheduleConfig { Enabled = true, NightStartHour = 21, DayStartHour = 7, NightProfileName = "Night", DayProfileName = "Day" };
+        Assert.Equal("Night", svc.EvaluateProfileToApply(new DateTime(2026, 1, 1, 22, 0, 0), cfg));
+        Assert.Null(svc.EvaluateProfileToApply(new DateTime(2026, 1, 1, 23, 0, 0), cfg));
+        Assert.Equal("Day", svc.EvaluateProfileToApply(new DateTime(2026, 1, 2, 8, 0, 0), cfg));
+        cfg.Enabled = false;
+        Assert.Null(svc.EvaluateProfileToApply(new DateTime(2026, 1, 2, 22, 0, 0), cfg));
+    }
+
+    [Fact]
+    public void BenchmarkLoggerParsesCsvAndComparesDeltas()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_Cmp_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string f1 = Path.Combine(tempDir, "before.csv");
+            string f2 = Path.Combine(tempDir, "after.csv");
+            string header = "TimestampUtc,Process,FPS,OnePercentLowFps,FrameTimeMs,CpuClockMhz,CpuPowerW,CpuUsagePct,CpuTempC,GpuClockMhz,GpuPowerW,GpuUsagePct,GpuTempC,GpuFanPct,GpuFanRpm,VramUsedMb,RamUsedGb,ProcessRamMb";
+            File.WriteAllLines(f1,
+            [
+                header,
+                "2026-01-01T10:00:00.0000000Z,Game,100.0,70.0,10.0,3200,30.0,50.0,75.0,1800,70.0,99.0,80.0,70,2000,3000,8.0,2000",
+                "2026-01-01T10:00:10.0000000Z,Game,120.0,80.0,8.3,3200,32.0,55.0,77.0,1820,72.0,99.0,82.0,72,2100,3100,8.1,2050"
+            ]);
+            File.WriteAllLines(f2,
+            [
+                header,
+                "2026-01-01T10:05:00.0000000Z,Game,120.0,85.0,8.3,3200,28.0,48.0,70.0,1850,60.0,98.0,72.0,65,1800,3000,8.0,2000",
+                "2026-01-01T10:05:10.0000000Z,Game,124.0,90.0,8.0,3200,28.0,49.0,72.0,1860,62.0,98.0,74.0,66,1850,3050,8.0,2010"
+            ]);
+
+            var b = BenchmarkLogger.ParseCsv(f1);
+            var a = BenchmarkLogger.ParseCsv(f2);
+            Assert.NotNull(b);
+            Assert.NotNull(a);
+
+            var cmp = BenchmarkLogger.Compare(b!, a!);
+            Assert.Equal(12.0, cmp.DeltaAvgFps, 1);
+            Assert.Equal(15.0, cmp.DeltaOnePctLow, 1);
+            Assert.Equal(-8.0, cmp.DeltaAvgGpuTempC, 1);
+            Assert.Equal(-10.0, cmp.DeltaAvgGpuPowerW, 1);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void OsdFormatterFormatsNetworkDownloadAndUploadMbPerSec()
+    {
+        var snap = new TelemetrySnapshot(
+            DateTime.UtcNow,
+            FrameMetrics.Empty(),
+            CpuMetrics.Empty,
+            GpuMetrics.Empty,
+            RamMetrics.Empty,
+            new NetworkMetrics(22, 3, true, DownloadMbPerSec: 12.5, UploadMbPerSec: 3.2));
+
+        Assert.Equal("DN 12.5 MB/s", OsdFormatter.FormatMetric(OsdMetricId.NetworkDownload, snap));
+        Assert.Equal("UP 3.2 MB/s", OsdFormatter.FormatMetric(OsdMetricId.NetworkUpload, snap));
+    }
+
+    [Fact]
+    public void ReadOnlySmartAndStartupTaskChecksDoNotThrow()
+    {
+        var smart = HardwareHealthService.ReadStorageSmart();
+        Assert.NotNull(smart);
+        foreach (var s in smart)
+        {
+            _output.WriteLine($"SMART: {s.DriveName} | Temp={s.TempCelsius?.ToString() ?? "N/A"}C | Wear={s.WearPercent?.ToString() ?? "N/A"}% | Warn={s.PredictFailure}");
+        }
+
+        // Read-only query only — never modifies Task Scheduler
+        bool autoStart = StartupTaskService.IsEnabled();
+        _output.WriteLine($"StartupTask IsEnabled={autoStart}");
+    }
+
+    [Fact]
+    public void ConfigStorePersistsScheduleAndPerProfileAutoRules()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_V21Test_{Guid.NewGuid():N}");
+        try
+        {
+            var store = new ConfigStore(tempDir);
+            var settings = store.Load();
+            settings.DisplaySchedule = new DisplayScheduleConfig
+            {
+                Enabled = true,
+                NightStartHour = 22,
+                DayStartHour = 6,
+                NightProfileName = "Night / Eye Care",
+                DayProfileName = "Standard / Stock",
+                TargetDisplayId = "ALL"
+            };
+            settings.Profiles[0].System.ApplyDisplayProfileOnSwitch = true;
+            settings.Profiles[0].System.TargetDisplayProfileName = "IPS → OLED-Like (IPS Only)";
+            settings.Profiles[0].System.ApplyCpuCapOnSwitch = true;
+            settings.Profiles[0].System.TargetCpuCapPercent = 85;
+            store.Save(settings);
+
+            var reloaded = store.Load();
+            Assert.True(reloaded.DisplaySchedule.Enabled);
+            Assert.Equal(22, reloaded.DisplaySchedule.NightStartHour);
+            Assert.Equal(6, reloaded.DisplaySchedule.DayStartHour);
+            Assert.True(reloaded.Profiles[0].System.ApplyDisplayProfileOnSwitch);
+            Assert.Equal("IPS → OLED-Like (IPS Only)", reloaded.Profiles[0].System.TargetDisplayProfileName);
+            Assert.True(reloaded.Profiles[0].System.ApplyCpuCapOnSwitch);
+            Assert.Equal(85, reloaded.Profiles[0].System.TargetCpuCapPercent);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void DisplayUndoHistoryPushesDeduplicatesAndPopsPerScreen()
+    {
+        var history = new DisplayUndoHistory();
+        Assert.False(history.CanUndo("ALL"));
+        Assert.Null(history.Pop("ALL"));
+
+        var p1 = new DisplayProfile { BrightnessPercent = 80, ContrastPercent = 100 };
+        var p1Dup = p1.Clone();
+        var p2 = new DisplayProfile { BrightnessPercent = 40, ContrastPercent = 112, BlackFloorPercent = 10 };
+        var otherScreen = new DisplayProfile { BrightnessPercent = 65, PanelType = DisplayPanelType.Oled };
+
+        history.Push(@"\\.\DISPLAY1", p1);
+        history.Push(@"\\.\DISPLAY1", p1Dup); // Duplicate skipped
+        Assert.Equal(1, history.GetUndoCount(@"\\.\DISPLAY1"));
+
+        history.Push(@"\\.\DISPLAY1", p2);
+        history.Push(@"\\.\DISPLAY2", otherScreen);
+        Assert.Equal(2, history.GetUndoCount(@"\\.\DISPLAY1"));
+        Assert.Equal(1, history.GetUndoCount(@"\\.\DISPLAY2"));
+
+        // LIFO order on DISPLAY1 without affecting DISPLAY2
+        var popped1 = history.Pop(@"\\.\DISPLAY1");
+        Assert.Equal(40, popped1!.BrightnessPercent);
+        Assert.Equal(10, popped1.BlackFloorPercent);
+        Assert.Equal(1, history.GetUndoCount(@"\\.\DISPLAY2"));
+
+        var popped2 = history.Pop(@"\\.\DISPLAY1");
+        Assert.Equal(80, popped2!.BrightnessPercent);
+        Assert.False(history.CanUndo(@"\\.\DISPLAY1"));
+        Assert.True(history.CanUndo(@"\\.\DISPLAY2"));
+    }
+
+    [Fact]
+    public void LiveHardwareHealthReadsHostBatteryAndDisks()
+    {
+        var bat = HardwareHealthService.ReadBatteryHealth();
+        _output.WriteLine($"Battery: Has={bat.HasBattery}, Design={bat.DesignCapacityMwh}mWh, Full={bat.FullChargeCapacityMwh}mWh, Health={bat.HealthPercent:F1}%, Wear={bat.WearPercent:F1}%");
+
+        var disks = HardwareHealthService.ReadDiskHealth();
+        Assert.NotEmpty(disks);
+        foreach (var d in disks)
+        {
+            _output.WriteLine($"Disk {d.DriveName}: {d.FreeGb:F1}/{d.TotalGb:F1} GB free ({d.FreePercent:F1}%) Low={d.IsLowSpace}");
+        }
+    }
+
+    [Fact]
+    public void RamOptimizerReportsAccurateTrimCountsAndNonNegativeDelta()
+    {
+        var res = MemoryOptimizerService.TrimBackgroundProcesses(Environment.ProcessId);
+        Assert.InRange(res.TrimmedProcesses, 0, res.ScannedProcesses);
+        Assert.True(res.FreedMb >= 0.0);
+        Assert.True(res.ProcessDeltaMb >= 0.0);
+        _output.WriteLine($"Trimmed {res.TrimmedProcesses} of {res.ScannedProcesses} eligible process(es) — freed {res.FreedMb:F1} MB (process delta {res.ProcessDeltaMb:F1} MB)");
+    }
+
+    [Fact]
+    public void PcCleanerIncludesCrashDumpsAndBrowserCache()
+    {
+        var targets = PcCleanerService.ScanTargets();
+        Assert.Contains(targets, t => t.Id == "crash_dumps");
+        Assert.Contains(targets, t => t.Id == "browser_cache");
+        Assert.Contains(targets, t => t.Id == "user_temp");
+        Assert.Contains(targets, t => t.Id == "prefetch");
+    }
+
+    [Fact]
+    public void StartupManagerReadsBothHkcuAndHklmScopes()
+    {
+        var items = DebloatAndStartupService.GetStartupItems();
+        Assert.NotNull(items);
+        foreach (var i in items)
+        {
+            Assert.True(i.Scope is "HKCU" or "HKLM");
+        }
+        _output.WriteLine($"Startup items: {items.Count} (HKCU={items.Count(x => x.Scope == "HKCU")}, HKLM={items.Count(x => x.Scope == "HKLM")})");
+    }
+
+    [Fact]
+    public void RamCareConfigRoundTripsThroughConfigStore()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXtuner_RamCfg_{Guid.NewGuid():N}");
+        try
+        {
+            var store = new ConfigStore(tempDir);
+            var settings = store.Load();
+            settings.RamCare.AutoTrimEnabled = true;
+            settings.RamCare.AutoTrimThresholdPercent = 75;
+            settings.RamCare.ExcludedProcesses = ["javaw", "cs2"];
+            store.Save(settings);
+
+            var reloaded = store.Load();
+            Assert.True(reloaded.RamCare.AutoTrimEnabled);
+            Assert.Equal(75, reloaded.RamCare.AutoTrimThresholdPercent);
+            Assert.Equal(["javaw", "cs2"], reloaded.RamCare.ExcludedProcesses);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+}

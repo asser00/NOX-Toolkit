@@ -1,0 +1,86 @@
+namespace NOXtuner.Core.Models;
+
+public sealed class SystemControlConfig
+{
+    public bool ApplyBrightnessOnSwitch { get; set; } = false;
+    public int TargetBrightnessPercent { get; set; } = 85;
+    public bool ApplyPowerPlanOnSwitch { get; set; } = false;
+    public string TargetPowerPlanGuid { get; set; } = string.Empty;
+    public bool ApplyDisplayProfileOnSwitch { get; set; } = false;
+    public string TargetDisplayProfileName { get; set; } = string.Empty;
+    public bool ApplyCpuCapOnSwitch { get; set; } = false;
+    public int TargetCpuCapPercent { get; set; } = 100;
+
+    public SystemControlConfig Clone() => new()
+    {
+        ApplyBrightnessOnSwitch = ApplyBrightnessOnSwitch,
+        TargetBrightnessPercent = TargetBrightnessPercent,
+        ApplyPowerPlanOnSwitch = ApplyPowerPlanOnSwitch,
+        TargetPowerPlanGuid = TargetPowerPlanGuid,
+        ApplyDisplayProfileOnSwitch = ApplyDisplayProfileOnSwitch,
+        TargetDisplayProfileName = TargetDisplayProfileName,
+        ApplyCpuCapOnSwitch = ApplyCpuCapOnSwitch,
+        TargetCpuCapPercent = TargetCpuCapPercent
+    };
+}
+
+public sealed class DisplayScheduleConfig
+{
+    public bool Enabled { get; set; } = false;
+    public int NightStartHour { get; set; } = 21;
+    public int DayStartHour { get; set; } = 7;
+    public string NightProfileName { get; set; } = "Night / Eye Care";
+    public string DayProfileName { get; set; } = "Standard / Stock";
+    public string TargetDisplayId { get; set; } = "ALL";
+}
+
+public sealed class AppProfile
+{
+    public string Name { get; set; } = "Default";
+    public string AutoAttachProcessName { get; set; } = string.Empty;
+    public OsdConfig Osd { get; set; } = new();
+    public GpuTuningConfig Tuning { get; set; } = new();
+    public SystemControlConfig System { get; set; } = new();
+
+    public AppProfile Clone() => new()
+    {
+        Name = Name,
+        AutoAttachProcessName = AutoAttachProcessName,
+        Osd = Osd.Clone(),
+        Tuning = Tuning.Clone(),
+        System = System.Clone()
+    };
+}
+
+public sealed class ThermalGuardConfig
+{
+    public bool Enabled { get; set; } = false;
+    public int ThresholdCelsius { get; set; } = 88;
+    public int DurationSeconds { get; set; } = 10;
+    public bool AutoThrottleCpu { get; set; } = true;
+    public int ThrottleCpuPercent { get; set; } = 85;
+}
+
+public sealed class RamCareConfig
+{
+    public bool AutoTrimEnabled { get; set; } = false;
+    public int AutoTrimThresholdPercent { get; set; } = 80;
+    public List<string> ExcludedProcesses { get; set; } = [];
+}
+
+public sealed class NOXtunerSettings
+{
+    public string ActiveProfileName { get; set; } = "Default";
+    public string ActiveModeId { get; set; } = "stock";
+    public bool MinimizeToTray { get; set; } = true;
+    public bool AutoStartOverlay { get; set; } = true;
+    public bool RestoreAutoFanOnExit { get; set; } = true;
+    public bool AutoRestoreScreenSettingsOnStartup { get; set; } = true;
+    public ThermalGuardConfig ThermalGuard { get; set; } = new();
+    public RamCareConfig RamCare { get; set; } = new();
+    public DisplayScheduleConfig DisplaySchedule { get; set; } = new();
+    public List<AppProfile> Profiles { get; set; } = [new AppProfile()];
+    public List<ComputerModePreset> ComputerModes { get; set; } = ComputerModePreset.CreateDefaultModes();
+    public List<DisplayProfile> DisplayProfiles { get; set; } = DisplayProfile.CreateDefaultProfiles();
+    public Dictionary<string, DisplayProfile> SavedScreenSettings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}

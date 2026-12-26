@@ -1,0 +1,337 @@
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace NOXtuner.Core.Services.Tuning;
+
+public enum NvmlReturn : int
+{
+    Success = 0,
+    Uninitialized = 1,
+    InvalidArgument = 2,
+    NotSupported = 3,
+    NoPermission = 4,
+    AlreadyInitialized = 5,
+    NotFound = 6,
+    InsufficientSize = 7,
+    InsufficientPower = 8,
+    DriverNotLoaded = 9,
+    Timeout = 10,
+    IrqIssue = 11,
+    LibraryNotFound = 12,
+    FunctionNotFound = 13,
+    CorruptedInfoRom = 14,
+    GpuIsLost = 15,
+    ResetRequired = 16,
+    OperatingSystem = 17,
+    LibRmVersionMismatch = 18,
+    InUse = 19,
+    Memory = 20,
+    NoData = 21,
+    Unknown = 999
+}
+
+public enum NvmlTemperatureSensor : int
+{
+    Gpu = 0
+}
+
+public enum NvmlClockType : int
+{
+    Graphics = 0,
+    Sm = 1,
+    Mem = 2,
+    Video = 3
+}
+
+public enum NvmlTemperatureThreshold : int
+{
+    Shutdown = 0,
+    Slowdown = 1,
+    MemMax = 2,
+    GpuMax = 3
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NvmlUtilization
+{
+    public uint Gpu;
+    public uint Memory;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NvmlMemory
+{
+    public ulong Total;
+    public ulong Free;
+    public ulong Used;
+}
+
+public sealed record NvmlSnapshot(
+    string Name,
+    uint ClockGraphicsMhz,
+    uint ClockMemoryMhz,
+    uint PowerMilliwatts,
+    uint PowerLimitMilliwatts,
+    uint UtilizationGpuPercent,
+    uint TempCelsius,
+    uint FanPercent,
+    ulong MemoryUsedBytes,
+    ulong MemoryTotalBytes,
+    bool HasPower,
+    bool HasTemp,
+    bool HasFan);
+
+/// <summary>
+/// Safe P/Invoke wrapper around Windows System32\nvml.dll.
+/// Works without admin rights for monitoring and with admin rights for power limit changes.
+/// </summary>
+public sealed class NvmlNative : IDisposable
+{
+    private const string NvmlDll = "nvml.dll";
+    private bool _initialized;
+    private IntPtr _deviceHandle;
+    private bool _disposed;
+
+    public bool IsInitialized => _initialized && _deviceHandle != IntPtr.Zero;
+    public string DeviceName { get; private set; } = string.Empty;
+    public uint DefaultPowerLimitMw { get; private set; }
+    public uint MinPowerLimitMw { get; private set; }
+    public uint MaxPowerLimitMw { get; private set; }
+    public bool HasPowerLimitConstraints => MinPowerLimitMw > 0 && MaxPowerLimitMw >= MinPowerLimitMw && DefaultPowerLimitMw > 0;
+    public string? LastError { get; private set; }
+
+    public bool TryInitialize(uint gpuIndex = 0)
+    {
+        if (_initialized)
+        {
+            return _deviceHandle != IntPtr.Zero;
+        }
+
+        try
+        {
+            var initResult = nvmlInit_v2();
+            if (initResult != NvmlReturn.Success && initResult != NvmlReturn.AlreadyInitialized)
+            {
+                LastError = $"nvmlInit_v2 failed: {initResult}";
+                return false;
+            }
+
+            _initialized = true;
+
+            var devResult = nvmlDeviceGetHandleByIndex_v2(gpuIndex, out _deviceHandle);
+            if (devResult != NvmlReturn.Success || _deviceHandle == IntPtr.Zero)
+            {
+                LastError = $"nvmlDeviceGetHandleByIndex_v2 failed: {devResult}";
+                return false;
+            }
+
+            var nameBuf = new StringBuilder(96);
+            if (nvmlDeviceGetName(_deviceHandle, nameBuf, (uint)nameBuf.Capacity) == NvmlReturn.Success)
+            {
+                DeviceName = nameBuf.ToString();
+            }
+            else
+            {
+                DeviceName = "NVIDIA GPU";
+            }
+
+            if (nvmlDeviceGetPowerManagementDefaultLimit(_deviceHandle, out uint defLimit) == NvmlReturn.Success)
+            {
+                DefaultPowerLimitMw = defLimit;
+            }
+
+            if (nvmlDeviceGetPowerManagementLimitConstraints(_deviceHandle, out uint minLimit, out uint maxLimit) == NvmlReturn.Success)
+            {
+                MinPowerLimitMw = minLimit;
+                MaxPowerLimitMw = maxLimit;
+            }
+
+            return true;
+        }
+        catch (DllNotFoundException)
+        {
+            LastError = "nvml.dll not found on this system.";
+            return false;
+        }
+        catch (Exception ex)
+        {
+            LastError = ex.Message;
+            return false;
+        }
+    }
+
+    public NvmlSnapshot? ReadSnapshot()
+    {
+        if (!IsInitialized)
+        {
+            return null;
+        }
+
+        try
+        {
+            uint gfxClk = 0, memClk = 0, powerMw = 0, powerLimitMw = 0, temp = 0, fan = 0;
+            bool hasPower = false, hasTemp = false, hasFan = false;
+
+            nvmlDeviceGetClockInfo(_deviceHandle, NvmlClockType.Graphics, out gfxClk);
+            nvmlDeviceGetClockInfo(_deviceHandle, NvmlClockType.Mem, out memClk);
+
+            if (nvmlDeviceGetPowerUsage(_deviceHandle, out powerMw) == NvmlReturn.Success)
+            {
+                hasPower = true;
+            }
+
+            nvmlDeviceGetPowerManagementLimit(_deviceHandle, out powerLimitMw);
+
+            nvmlDeviceGetUtilizationRates(_deviceHandle, out var util);
+
+            if (nvmlDeviceGetTemperature(_deviceHandle, NvmlTemperatureSensor.Gpu, out temp) == NvmlReturn.Success)
+            {
+                hasTemp = true;
+            }
+
+            if (nvmlDeviceGetFanSpeed(_deviceHandle, out fan) == NvmlReturn.Success)
+            {
+                hasFan = true;
+            }
+
+            nvmlDeviceGetMemoryInfo(_deviceHandle, out var memInfo);
+
+            return new NvmlSnapshot(
+                DeviceName,
+                gfxClk,
+                memClk,
+                powerMw,
+                powerLimitMw,
+                util.Gpu,
+                temp,
+                fan,
+                memInfo.Used,
+                memInfo.Total,
+                hasPower,
+                hasTemp,
+                hasFan);
+        }
+        catch (Exception ex)
+        {
+            LastError = ex.Message;
+            return null;
+        }
+    }
+
+    public uint? GetCurrentPowerLimitMw()
+    {
+        if (!IsInitialized) return null;
+        try
+        {
+            return nvmlDeviceGetPowerManagementLimit(_deviceHandle, out uint limitMw) == NvmlReturn.Success
+                ? limitMw
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public TuningResult SetPowerLimitMw(uint limitMw)
+    {
+        if (!IsInitialized) return TuningResult.Fail("NVML not initialized.");
+        try
+        {
+            if (HasPowerLimitConstraints)
+            {
+                limitMw = Math.Clamp(limitMw, MinPowerLimitMw, MaxPowerLimitMw);
+            }
+
+            var res = nvmlDeviceSetPowerManagementLimit(_deviceHandle, limitMw);
+            return res switch
+            {
+                NvmlReturn.Success => TuningResult.Ok($"Power limit set to {limitMw / 1000.0:F1} W."),
+                NvmlReturn.NotSupported => TuningResult.Fail("Power limit is locked by this GPU's VBIOS (NotSupported)."),
+                NvmlReturn.NoPermission => TuningResult.Fail("Power limit requires Administrator privileges."),
+                _ => TuningResult.Fail($"NVML power limit failed: {res}.")
+            };
+        }
+        catch (Exception ex)
+        {
+            return TuningResult.Fail($"NVML power limit error: {ex.Message}");
+        }
+    }
+
+    public uint? GetGpuMaxTempThreshold()
+    {
+        if (!IsInitialized) return null;
+        try
+        {
+            return nvmlDeviceGetTemperatureThreshold(_deviceHandle, NvmlTemperatureThreshold.GpuMax, out uint threshold) == NvmlReturn.Success
+                ? threshold
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        if (_initialized)
+        {
+            try
+            {
+                nvmlShutdown();
+            }
+            catch { }
+            _initialized = false;
+            _deviceHandle = IntPtr.Zero;
+        }
+    }
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern NvmlReturn nvmlInit_v2();
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern NvmlReturn nvmlShutdown();
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern NvmlReturn nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr device);
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern NvmlReturn nvmlDeviceGetName(IntPtr device, StringBuilder name, uint length);
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern NvmlReturn nvmlDeviceGetTemperature(IntPtr device, NvmlTemperatureSensor sensorType, out uint temp);
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern NvmlReturn nvmlDeviceGetTemperatureThreshold(IntPtr device, NvmlTemperatureThreshold thresholdType, out uint temp);
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern NvmlReturn nvmlDeviceGetPowerUsage(IntPtr device, out uint power);
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern NvmlReturn nvmlDeviceGetPowerManagementLimit(IntPtr device, out uint limit);
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern NvmlReturn nvmlDeviceGetPowerManagementDefaultLimit(IntPtr device, out uint defaultLimit);
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern NvmlReturn nvmlDeviceGetPowerManagementLimitConstraints(IntPtr device, out uint minLimit, out uint maxLimit);
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern NvmlReturn nvmlDeviceSetPowerManagementLimit(IntPtr device, uint limit);
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern NvmlReturn nvmlDeviceGetClockInfo(IntPtr device, NvmlClockType type, out uint clock);
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern NvmlReturn nvmlDeviceGetUtilizationRates(IntPtr device, out NvmlUtilization utilization);
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern NvmlReturn nvmlDeviceGetMemoryInfo(IntPtr device, out NvmlMemory memory);
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern NvmlReturn nvmlDeviceGetFanSpeed(IntPtr device, out uint speed);
+}

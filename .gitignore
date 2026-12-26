@@ -1,0 +1,16 @@
+# .NET build & publish outputs
+bin/
+obj/
+publish/
+
+# Visual Studio / IDE
+.vs/
+*.user
+*.suo
+*.cache
+*.log
+*.tmp
+
+# OS files
+Thumbs.db
+Desktop.ini
