@@ -136,18 +136,19 @@ public sealed record PerAppTrafficRow(
 
 public static class NetworkFormatHelper
 {
+    public const double BytesPerKb = 1_000.0;
+    public const double BytesPerMb = 1_000_000.0;
+    public const double BytesPerGb = 1_000_000_000.0;
+    public const double BytesPerTb = 1_000_000_000_000.0;
+
     public static string FormatBytes(long bytes)
     {
         if (bytes < 0) bytes = 0;
-        const double kb = 1024.0;
-        const double mb = kb * 1024.0;
-        const double gb = mb * 1024.0;
-        const double tb = gb * 1024.0;
 
-        if (bytes >= tb) return string.Format(CultureInfo.InvariantCulture, "{0:F2} TB", bytes / tb);
-        if (bytes >= gb) return string.Format(CultureInfo.InvariantCulture, "{0:F2} GB", bytes / gb);
-        if (bytes >= mb) return string.Format(CultureInfo.InvariantCulture, "{0:F1} MB", bytes / mb);
-        if (bytes >= kb) return string.Format(CultureInfo.InvariantCulture, "{0:F1} KB", bytes / kb);
+        if (bytes >= BytesPerTb) return string.Format(CultureInfo.InvariantCulture, "{0:F2} TB", bytes / BytesPerTb);
+        if (bytes >= BytesPerGb) return string.Format(CultureInfo.InvariantCulture, "{0:F2} GB", bytes / BytesPerGb);
+        if (bytes >= BytesPerMb) return string.Format(CultureInfo.InvariantCulture, "{0:F1} MB", bytes / BytesPerMb);
+        if (bytes >= BytesPerKb) return string.Format(CultureInfo.InvariantCulture, "{0:F1} KB", bytes / BytesPerKb);
         return $"{bytes} B";
     }
 
@@ -167,13 +168,9 @@ public static class NetworkFormatHelper
             return string.Format(CultureInfo.InvariantCulture, "{0:F0} bps", bits);
         }
 
-        const double kb = 1024.0;
-        const double mb = kb * 1024.0;
-        const double gb = mb * 1024.0;
-
-        if (bytesPerSec >= gb) return string.Format(CultureInfo.InvariantCulture, "{0:F2} GB/s", bytesPerSec / gb);
-        if (bytesPerSec >= mb) return string.Format(CultureInfo.InvariantCulture, "{0:F2} MB/s", bytesPerSec / mb);
-        if (bytesPerSec >= kb) return string.Format(CultureInfo.InvariantCulture, "{0:F1} KB/s", bytesPerSec / kb);
+        if (bytesPerSec >= BytesPerGb) return string.Format(CultureInfo.InvariantCulture, "{0:F2} GB/s", bytesPerSec / BytesPerGb);
+        if (bytesPerSec >= BytesPerMb) return string.Format(CultureInfo.InvariantCulture, "{0:F2} MB/s", bytesPerSec / BytesPerMb);
+        if (bytesPerSec >= BytesPerKb) return string.Format(CultureInfo.InvariantCulture, "{0:F1} KB/s", bytesPerSec / BytesPerKb);
         return string.Format(CultureInfo.InvariantCulture, "{0:F0} B/s", bytesPerSec);
     }
 

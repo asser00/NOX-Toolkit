@@ -50,7 +50,7 @@ public partial class HelpWindow : Window
                 "  4. Fastest available Power Plan (Ultimate / AMD Ryzen High Performance / High Performance) + 100% CPU (respects Thermal Guard safety if hot).\n" +
                 "  5. High-Resolution 1 ms Windows Timer for smoother frame pacing and higher 1% lows.\n\n" +
                 "• Running Apps Picker: Manually boost any running app with one click or add it permanently to your Extra Custom Games list.\n" +
-                "• Level-2 Zero-Overhead Gaming Focus (100% Auto-Undo + Crash Recovery): Automatically suspends NOX Toolkit's heavy background monitors (Per-App Network ETW, Floating Speed Pill, Auto-RAM scans, Display Schedule), safely pauses running Windows Search (WSearch) & Windows Update background transfers (BITS / DoSvc), and optionally freezes selected heavy apps while gaming — then restores 100% of services, apps, priorities, power plan & timer the second the game exits (or on next startup if power was lost)."
+                "• Level-2 Zero-Overhead Gaming Focus & SwapGuard (100% Auto-Undo + Crash Recovery): Automatically suspends NOX Toolkit's heavy background monitors (Per-App Network ETW, Taskbar/Floating speed widgets, Auto-RAM scans, Display Schedule), safely pauses running Windows Search (WSearch) & Windows Update transfers (BITS / DoSvc), runs Swap-Safe Physical Page Combining + Standby Purge, pulls your active game's memory out of pagefile.sys back into fast physical RAM (PrefetchVirtualMemory with a strict 2.5 GB RAM safety reserve), and optionally freezes OR gracefully closes & auto-relaunches selected heavy apps (freeing real Commit Charge / swap) + shuts down idle WSL2 (vmmem) — then restores 100% of services, apps, priorities, power plan & timer the second the game exits (or on next startup if power was lost)."
             ),
             "Network" => (
                 "Network Tab — Live Speed, Persistent Traffic & Per-App Initiator Monitor",
@@ -105,14 +105,18 @@ public partial class HelpWindow : Window
                 "• Reset to Defaults: Instantly restores stock clocks, clears voltage cap, and returns fan to Auto."
             ),
             "PC Care" => (
-                "PC Care Tab — RAM Care, Cleaner & Safe Debloater",
-                "• RAM Care (Top Apps): Lists the highest-RAM apps currently running. Select one and click 'Trim Selected' or use 'Trim All Idle' to reclaim memory safely.\n\n" +
-                "• PC Cleaner (Dry-Run Preview): Always click 'Scan' first to preview exact MB before cleaning. Prefetch is UNCHECKED by default because Windows uses it to open apps faster — only clear it occasionally if troubleshooting.\n\n" +
-                "• Safe Debloater & Startup Manager:\n" +
-                "  - Click 'Create Restore Point' before making system tweaks.\n" +
-                "  - Toggle reversible Windows tweaks (Telemetry, Game DVR, Tips, Bing Search, Background Apps).\n" +
-                "  - Enable/Disable startup apps cleanly without deleting them.\n" +
-                "  - Optional Bloatware removal strictly targets non-critical preinstalled apps — Windows Store, Defender, and Windows Update are NEVER touched."
+                "PC Care Tab — RAM Care, SwapGuard, Per-Process RAM Cap, Cleaner & Safe Debloater",
+                "• RAM Care & SwapGuard (Replaces McRamCleaner + SwapGuard):\n" +
+                "  - Live Memory Strip shows Physical RAM %, Total Windows Commit %, and exact pagefile.sys usage.\n" +
+                "  - Toggle 'Sort: RAM' ↔ 'Sort: Swap' to see which background apps are bloating your pagefile.\n" +
+                "  - 'Swap-Safe Purge' combines identical physical RAM pages across processes + runs a 2-pass Standby purge WITHOUT dumping active apps into pagefile.sys.\n" +
+                "  - 'Deep Clean' adds System File Cache & Modified Page List flushing (manual only).\n" +
+                "  - 'WSL Off' cleanly shuts down idle WSL2 (vmmem) if running.\n\n" +
+                "• Per-Process RAM Cap:\n" +
+                "  - Soft RAM Cap (Recommended): Caps an app's resident physical Working Set via SetProcessWorkingSetSizeEx — excess spills safely to swap without crashing the app.\n" +
+                "  - Hard Job Cap (Optional): Assigns a Windows Job Object memory limit to stop runaway memory leaks. All caps are auto-released when NOX Toolkit exits.\n\n" +
+                "• Windows Pagefile Policy: View/set System Managed vs Fixed Cap (4–32 GB) and ClearPageFileAtShutdown (requires Admin; reboot to apply).\n\n" +
+                "• PC Cleaner, Safe Debloater & Startup Manager: Dry-run preview before deleting temp/cache files, create a System Restore Point, toggle reversible tweaks, manage HKCU+HKLM startup apps, and remove optional bloatware safely."
             ),
             "System & Display" => (
                 "System & Display Tab — Multi-Screen Display Studio, Power Plans & Thermal Guard",

@@ -65,6 +65,8 @@ public sealed class RamCareConfig
 {
     public bool AutoTrimEnabled { get; set; } = false;
     public int AutoTrimThresholdPercent { get; set; } = 80;
+    public bool CombinePagesOnAutoTrim { get; set; } = true;
+    public bool AutoShutdownWslOnHighSwap { get; set; } = false;
     public List<string> ExcludedProcesses { get; set; } = [];
 }
 
@@ -86,6 +88,14 @@ public sealed class GameBoostConfig
     public bool FreezeSelectedApps { get; set; } = false;
     public List<string> AppsToFreezeWhileGaming { get; set; } = [];
 
+    // SwapGuard & McGameFocus Suite (v2.5.0)
+    public bool ForceHighPerfGpuPreference { get; set; } = true;
+    public bool PullGameFromPagefile { get; set; } = true;
+    public bool ShutdownWslWhileGaming { get; set; } = false;
+    public bool CloseAndRelaunchSelectedApps { get; set; } = false;
+    public bool AutoCloseHeavySwapApps { get; set; } = false;
+    public List<string> AppsToCloseAndRelaunchWhileGaming { get; set; } = [];
+
     public List<string> CustomGameProcesses { get; set; } = [];
     public List<string> ExcludedBackgroundApps { get; set; } = ["discord", "obs64", "obs", "streamlabs obs", "voicemeeter"];
 
@@ -104,6 +114,12 @@ public sealed class GameBoostConfig
         PauseSysMain = PauseSysMain,
         FreezeSelectedApps = FreezeSelectedApps,
         AppsToFreezeWhileGaming = [.. (AppsToFreezeWhileGaming ?? [])],
+        ForceHighPerfGpuPreference = ForceHighPerfGpuPreference,
+        PullGameFromPagefile = PullGameFromPagefile,
+        ShutdownWslWhileGaming = ShutdownWslWhileGaming,
+        CloseAndRelaunchSelectedApps = CloseAndRelaunchSelectedApps,
+        AutoCloseHeavySwapApps = AutoCloseHeavySwapApps,
+        AppsToCloseAndRelaunchWhileGaming = [.. (AppsToCloseAndRelaunchWhileGaming ?? [])],
         CustomGameProcesses = [.. (CustomGameProcesses ?? [])],
         ExcludedBackgroundApps = [.. (ExcludedBackgroundApps ?? [])]
     };

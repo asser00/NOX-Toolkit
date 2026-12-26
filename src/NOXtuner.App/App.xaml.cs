@@ -39,6 +39,7 @@ public partial class App : System.Windows.Application
     private IGpuTuningProvider? _tuningProvider;
     private FanCurveController? _fanCurve;
     private CpuForceLimiterService? _cpuForceLimiter;
+    private ProcessRamCapService? _ramCapService;
     private GameBoosterService? _gameBooster;
     private bool _wasGameBoosting;
     private bool _gamingUltraLeanActive;
@@ -127,6 +128,7 @@ public partial class App : System.Windows.Application
         _tuningProvider = CreateTuningProvider(_hardware.SharedNvml);
         _fanCurve = new FanCurveController(_tuningProvider, () => Volatile.Read(ref _lastGpuTempC));
         _cpuForceLimiter = new CpuForceLimiterService();
+        _ramCapService = new ProcessRamCapService();
         _gameBooster = new GameBoosterService(() => _thermalGuard.IsThrottled, _store.ConfigDirectory);
         _ = Task.Run(() => _gameBooster.FocusCoordinator.RecoverFromPreviousCrash());
         _benchmark = new BenchmarkLogger(_store.BenchmarksDirectory);
@@ -475,8 +477,8 @@ public partial class App : System.Windows.Application
             string topApp = needTopAppOsd ? (_perAppNetwork?.GetTopActiveAppSummary(useBits) ?? string.Empty) : string.Empty;
             var mergedNet = pingNet with
             {
-                DownloadMbPerSec = netSnap.DownloadBytesPerSec / (1024.0 * 1024.0),
-                UploadMbPerSec = netSnap.UploadBytesPerSec / (1024.0 * 1024.0),
+                DownloadMbPerSec = netSnap.DownloadBytesPerSec / NetworkFormatHelper.BytesPerMb,
+                UploadMbPerSec = netSnap.UploadBytesPerSec / NetworkFormatHelper.BytesPerMb,
                 SessionTotalBytes = netSnap.SessionTotalBytes,
                 TodayTotalBytes = netSnap.TodayTotalBytes,
                 TopAppSummary = topApp
@@ -572,18 +574,32 @@ public partial class App : System.Windows.Application
                         }
                     }
 
-                    // Auto-RAM Care (checked every 15 s, 60 s cooldown after trimming)
+                    // Auto-RAM Care + SwapGuard (checked every 15 s, 60 s cooldown after trimming)
                     if (_profiles.Settings.RamCare.AutoTrimEnabled &&
                         (snapshot.TimestampUtc - _lastAutoRamCheckUtc).TotalSeconds >= 15.0)
                     {
                         _lastAutoRamCheckUtc = snapshot.TimestampUtc;
-                        if (snapshot.Ram.UsagePercent >= _profiles.Settings.RamCare.AutoTrimThresholdPercent &&
+                        int threshold = _profiles.Settings.RamCare.AutoTrimThresholdPercent;
+                        bool combinePages = _profiles.Settings.RamCare.CombinePagesOnAutoTrim;
+                        bool autoWsl = _profiles.Settings.RamCare.AutoShutdownWslOnHighSwap;
+                        if (snapshot.Ram.UsagePercent >= threshold &&
                             (snapshot.TimestampUtc - _lastAutoRamTrimUtc).TotalSeconds >= 60.0)
                         {
                             _lastAutoRamTrimUtc = snapshot.TimestampUtc;
                             var excluded = new HashSet<string>(_profiles.Settings.RamCare.ExcludedProcesses, StringComparer.OrdinalIgnoreCase);
                             int fgPid = snapshot.Frame.TargetProcessId;
-                            _ = Task.Run(() => MemoryOptimizerService.TrimBackgroundProcesses(fgPid, excluded));
+                            _ = Task.Run(() =>
+                            {
+                                _ = MemoryOptimizerService.TrimBackgroundProcesses(fgPid, excluded);
+                                if (combinePages)
+                                {
+                                    _ = SwapGuardService.RunSmartSwapPurge();
+                                }
+                                if (autoWsl && SwapGuardService.ReadLiveSnapshot().CommitUsagePercent >= threshold)
+                                {
+                                    _ = SwapGuardService.TryShutdownIdleWsl();
+                                }
+                            });
                         }
                     }
                 }
@@ -682,6 +698,7 @@ public partial class App : System.Windows.Application
         brightnessMenu.DropDownItems.Add("Max (100%)", null, (_, _) => _ = Task.Run(() => ScreenBrightnessService.SetBrightnessAll(100)));
         menu.Items.Add(brightnessMenu);
         menu.Items.Add("Trim Background RAM", null, (_, _) => _ = Task.Run(() => MemoryOptimizerService.TrimBackgroundProcesses(_etw?.ForegroundProcessId ?? 0)));
+        menu.Items.Add("Swap-Safe Purge + Combine", null, (_, _) => _ = Task.Run(SwapGuardService.RunSmartSwapPurge));
         menu.Items.Add("Restore Game Boost", null, (_, _) => _ = Task.Run(() => _gameBooster?.RestoreNow(_profiles?.Settings.GameBoost.Enabled ?? true, _thermalGuard.IsThrottled)));
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitApplication());
@@ -809,6 +826,7 @@ public partial class App : System.Windows.Application
             _tuningProvider!,
             _fanCurve!,
             _cpuForceLimiter!,
+            _ramCapService!,
             _gameBooster!,
             _benchmark!,
             _networkTraffic!,
@@ -916,6 +934,7 @@ public partial class App : System.Windows.Application
         try { _perAppNetwork?.Dispose(); } catch { }
         try { _networkTraffic?.Dispose(); } catch { }
         try { _cpuForceLimiter?.Dispose(); } catch { }
+        try { _ramCapService?.Dispose(); } catch { }
         try { _etw?.Dispose(); } catch { }
         try
         {
@@ -1027,6 +1046,7 @@ public partial class App : System.Windows.Application
         try { _perAppNetwork?.Dispose(); } catch { }
         try { _networkTraffic?.Dispose(); } catch { }
         try { _cpuForceLimiter?.Dispose(); } catch { }
+        try { _ramCapService?.Dispose(); } catch { }
         try { _etw?.Dispose(); } catch { }
 
         try

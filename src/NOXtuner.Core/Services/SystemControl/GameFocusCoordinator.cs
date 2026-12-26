@@ -9,17 +9,22 @@ namespace NOXtuner.Core.Services.SystemControl;
 
 public sealed record FrozenProcessRecord(int Pid, long CreationFileTime, string Name);
 
+public sealed record ClosedAppRecoveryRecord(string ProcessName, string ExecutablePath, double FreedMb);
+
 public sealed class GameFocusRecoveryManifest
 {
     public DateTime CapturedUtc { get; set; } = DateTime.UtcNow;
     public List<string> PausedServices { get; set; } = [];
     public List<FrozenProcessRecord> FrozenProcesses { get; set; } = [];
+    public List<ClosedAppRecoveryRecord> ClosedApps { get; set; } = [];
 }
 
 public sealed record GameFocusEngageResult(
     int PausedServiceCount,
     int FrozenAppCount,
-    IReadOnlyList<string> PausedServices);
+    IReadOnlyList<string> PausedServices,
+    int ClosedAppCount = 0,
+    double ClosedAppsFreedMb = 0);
 
 /// <summary>
 /// Level-2 Zero-Overhead Gaming Focus coordinator:
@@ -62,11 +67,13 @@ public sealed class GameFocusCoordinator : IDisposable
     private readonly object _lock = new();
     private readonly List<string> _pausedServices = [];
     private readonly List<FrozenProcessRecord> _frozenProcesses = [];
+    private readonly List<ClosedAppRecoveryRecord> _closedApps = [];
     private bool _active;
 
     public bool IsActive { get { lock (_lock) return _active; } }
     public int PausedServiceCount { get { lock (_lock) return _pausedServices.Count; } }
     public int FrozenProcessCount { get { lock (_lock) return _frozenProcesses.Count; } }
+    public int ClosedAppCount { get { lock (_lock) return _closedApps.Count; } }
 
     public GameFocusCoordinator(string? configDirectory = null)
     {
@@ -91,7 +98,12 @@ public sealed class GameFocusCoordinator : IDisposable
         {
             if (_active)
             {
-                return new GameFocusEngageResult(_pausedServices.Count, _frozenProcesses.Count, [.. _pausedServices]);
+                return new GameFocusEngageResult(
+                    _pausedServices.Count,
+                    _frozenProcesses.Count,
+                    [.. _pausedServices],
+                    _closedApps.Count,
+                    _closedApps.Sum(c => c.FreedMb));
             }
 
             var wantedServices = new List<string>(4);
@@ -112,13 +124,43 @@ public sealed class GameFocusCoordinator : IDisposable
                 }
             }
 
+            string normGame = GameBoosterService.NormalizeProcessName(activeGameName);
+
+            // Gracefully close & remember selected heavy apps (and optional SwapGuard heavy swap apps) to free 100% of their Commit Charge / pagefile.sys
+            double closedFreedMb = 0;
+            bool closeSelected = config.CloseAndRelaunchSelectedApps && config.AppsToCloseAndRelaunchWhileGaming is { Count: > 0 };
+            if (closeSelected || config.AutoCloseHeavySwapApps)
+            {
+                var closeTargets = new HashSet<string>(
+                    closeSelected
+                        ? config.AppsToCloseAndRelaunchWhileGaming.Select(GameBoosterService.NormalizeProcessName).Where(s => !string.IsNullOrEmpty(s))
+                        : [],
+                    StringComparer.OrdinalIgnoreCase);
+                closeTargets.Remove(normGame);
+
+                var excludedApps = new HashSet<string>(
+                    (config.ExcludedBackgroundApps ?? []).Select(GameBoosterService.NormalizeProcessName).Where(s => !string.IsNullOrEmpty(s)),
+                    StringComparer.OrdinalIgnoreCase);
+                foreach (var g in config.CustomGameProcesses ?? [])
+                {
+                    string ng = GameBoosterService.NormalizeProcessName(g);
+                    if (!string.IsNullOrEmpty(ng)) excludedApps.Add(ng);
+                }
+                excludedApps.Add(normGame);
+
+                if (closeTargets.Count > 0 || config.AutoCloseHeavySwapApps)
+                {
+                    closedFreedMb = CloseSelectedAppsGracefullyUnlocked(closeTargets, excludedApps, config.AutoCloseHeavySwapApps, activeGamePid);
+                }
+            }
+
             if (config.FreezeSelectedApps && config.AppsToFreezeWhileGaming is { Count: > 0 })
             {
                 var targets = new HashSet<string>(
                     config.AppsToFreezeWhileGaming.Select(GameBoosterService.NormalizeProcessName).Where(s => !string.IsNullOrEmpty(s)),
                     StringComparer.OrdinalIgnoreCase);
-                string normGame = GameBoosterService.NormalizeProcessName(activeGameName);
                 targets.Remove(normGame); // Never freeze the active game itself!
+                foreach (var c in _closedApps) targets.Remove(c.ProcessName);
 
                 if (targets.Count > 0)
                 {
@@ -126,13 +168,18 @@ public sealed class GameFocusCoordinator : IDisposable
                 }
             }
 
-            _active = _pausedServices.Count > 0 || _frozenProcesses.Count > 0;
+            _active = _pausedServices.Count > 0 || _frozenProcesses.Count > 0 || _closedApps.Count > 0;
             if (_active)
             {
                 WriteRecoveryManifestLocked();
             }
 
-            return new GameFocusEngageResult(_pausedServices.Count, _frozenProcesses.Count, [.. _pausedServices]);
+            return new GameFocusEngageResult(
+                _pausedServices.Count,
+                _frozenProcesses.Count,
+                [.. _pausedServices],
+                _closedApps.Count,
+                closedFreedMb);
         }
     }
 
@@ -140,13 +187,16 @@ public sealed class GameFocusCoordinator : IDisposable
     {
         List<string> servicesToStart;
         List<FrozenProcessRecord> procsToThaw;
+        List<ClosedAppRecoveryRecord> appsToRelaunch;
 
         lock (_lock)
         {
             servicesToStart = [.. _pausedServices];
             procsToThaw = [.. _frozenProcesses];
+            appsToRelaunch = [.. _closedApps];
             _pausedServices.Clear();
             _frozenProcesses.Clear();
+            _closedApps.Clear();
             _active = false;
         }
 
@@ -168,15 +218,19 @@ public sealed class GameFocusCoordinator : IDisposable
             }
         }
 
+        RelaunchClosedApps(appsToRelaunch);
         DeleteRecoveryManifest();
         return (started, thawed);
     }
 
     /// <summary>
     /// Crash/power-loss safety net: if active_game_focus.json survived from a prior abnormal exit,
-    /// automatically restart any allowlisted Windows services we stopped and thaw any matching PIDs.
+    /// automatically restart any allowlisted Windows services we stopped, thaw frozen PIDs,
+    /// and relaunch any closed heavy apps.
     /// </summary>
-    public (int RestoredServices, int ThawedProcesses) RecoverFromPreviousCrash(bool actuallyRestartServices = true)
+    public (int RestoredServices, int ThawedProcesses) RecoverFromPreviousCrash(
+        bool actuallyRestartServices = true,
+        bool actuallyRelaunchApps = true)
     {
         GameFocusRecoveryManifest? manifest = ReadRecoveryManifest();
         if (manifest == null) return (0, 0);
@@ -198,6 +252,11 @@ public sealed class GameFocusCoordinator : IDisposable
             {
                 restarted++;
             }
+        }
+
+        if (actuallyRelaunchApps && manifest.ClosedApps is { Count: > 0 })
+        {
+            RelaunchClosedApps(manifest.ClosedApps);
         }
 
         DeleteRecoveryManifest();
@@ -249,6 +308,183 @@ public sealed class GameFocusCoordinator : IDisposable
         }
     }
 
+    private double CloseSelectedAppsGracefullyUnlocked(
+        HashSet<string> explicitTargets,
+        HashSet<string> excludedNames,
+        bool autoCloseHeavySwapApps,
+        int activeGamePid)
+    {
+        Process[] procs;
+        try { procs = Process.GetProcesses(); }
+        catch { return 0; }
+
+        const double bytesPerMb = 1024.0 * 1024.0;
+        string windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var allGrouped = new Dictionary<string, List<(int Pid, string? ExePath, double PrivateMb, double WorkingSetMb, bool HasWindow)>>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var p in procs)
+        {
+            try
+            {
+                int pid = p.Id;
+                if (pid <= 4 || pid == Environment.ProcessId || pid == activeGamePid || p.SessionId == 0) continue;
+                string norm = GameBoosterService.NormalizeProcessName(p.ProcessName);
+                if (string.IsNullOrEmpty(norm) || GameBoosterService.IsProtectedBackgroundProcess(norm)) continue;
+                if (!explicitTargets.Contains(norm) && (!autoCloseHeavySwapApps || excludedNames.Contains(norm))) continue;
+
+                string? exePath = null;
+                try { exePath = p.MainModule?.FileName; } catch { }
+                double privMb = 0;
+                double wsMb = 0;
+                try { privMb = Math.Max(0, p.PrivateMemorySize64 / bytesPerMb); } catch { }
+                try { wsMb = Math.Max(0, p.WorkingSet64 / bytesPerMb); } catch { }
+                bool hasWin = false;
+                try { hasWin = p.MainWindowHandle != IntPtr.Zero; } catch { }
+
+                if (!allGrouped.TryGetValue(norm, out var list))
+                {
+                    list = [];
+                    allGrouped[norm] = list;
+                }
+                list.Add((pid, exePath, privMb, wsMb, hasWin));
+            }
+            catch { }
+            finally { p.Dispose(); }
+        }
+
+        // Filter to explicit targets + qualifying SwapGuard heavy user apps (>= 250 MB private or >= 100 MB in swap, windowed, non-Windows binary)
+        var byName = new Dictionary<string, List<(int Pid, string? ExePath, double PrivateMb, bool HasWindow)>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in allGrouped)
+        {
+            bool isExplicit = explicitTargets.Contains(kv.Key);
+            if (!isExplicit)
+            {
+                double totalPriv = kv.Value.Sum(x => x.PrivateMb);
+                double totalWs = kv.Value.Sum(x => x.WorkingSetMb);
+                double estSwap = Math.Max(0, totalPriv - totalWs);
+                bool hasWindow = kv.Value.Any(x => x.HasWindow);
+                string? exe = kv.Value.Select(x => x.ExePath).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s));
+                bool isWindowsBin = !string.IsNullOrWhiteSpace(exe) && !string.IsNullOrWhiteSpace(windowsDir) &&
+                                    exe.StartsWith(windowsDir, StringComparison.OrdinalIgnoreCase);
+
+                if (exe == null || isWindowsBin || !hasWindow || (totalPriv < 250.0 && estSwap < 100.0))
+                {
+                    continue;
+                }
+            }
+
+            byName[kv.Key] = kv.Value.Select(x => (x.Pid, x.ExePath, x.PrivateMb, x.HasWindow)).ToList();
+            foreach (var item in kv.Value)
+            {
+                if (!item.HasWindow) continue;
+                try
+                {
+                    using var p = Process.GetProcessById(item.Pid);
+                    _ = p.CloseMainWindow();
+                }
+                catch { }
+            }
+        }
+
+        if (byName.Count == 0) return 0;
+
+        // Wait up to 2.5 s for graceful WM_CLOSE exit (lets browsers/IDEs save tabs cleanly!)
+        var allPids = byName.Values.SelectMany(l => l.Select(x => x.Pid)).ToList();
+        long deadline = Environment.TickCount64 + 2500;
+        while (Environment.TickCount64 < deadline)
+        {
+            bool anyAlive = false;
+            foreach (int pid in allPids)
+            {
+                try
+                {
+                    using var p = Process.GetProcessById(pid);
+                    if (!p.HasExited) { anyAlive = true; break; }
+                }
+                catch { }
+            }
+            if (!anyAlive) break;
+            Thread.Sleep(150);
+        }
+
+        double totalFreedMb = 0;
+        foreach (var kv in byName)
+        {
+            string norm = kv.Key;
+            string? exePath = kv.Value.Select(x => x.ExePath).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s));
+            double groupFreedMb = 0;
+
+            foreach (var item in kv.Value)
+            {
+                bool exited = false;
+                try
+                {
+                    using var p = Process.GetProcessById(item.Pid);
+                    if (p.HasExited)
+                    {
+                        exited = true;
+                    }
+                    else
+                    {
+                        // Safe fallback for background helper/tray child processes (never system/critical)
+                        var endRes = RamCareService.EndProcessSafe(item.Pid, norm);
+                        exited = endRes.Success;
+                    }
+                }
+                catch
+                {
+                    exited = true;
+                }
+
+                if (exited) groupFreedMb += item.PrivateMb;
+            }
+
+            if (groupFreedMb > 0) totalFreedMb += groupFreedMb;
+            if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+            {
+                _closedApps.Add(new ClosedAppRecoveryRecord(norm, exePath, groupFreedMb));
+            }
+        }
+
+        return totalFreedMb;
+    }
+
+    private static void RelaunchClosedApps(IReadOnlyList<ClosedAppRecoveryRecord> records)
+    {
+        if (records == null || records.Count == 0) return;
+
+        var runningNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var p in Process.GetProcesses())
+            {
+                try { runningNames.Add(GameBoosterService.NormalizeProcessName(p.ProcessName)); }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+        catch { }
+
+        for (int i = 0; i < records.Count; i++)
+        {
+            var rec = records[i];
+            if (rec == null || string.IsNullOrWhiteSpace(rec.ExecutablePath) || !File.Exists(rec.ExecutablePath)) continue;
+            if (runningNames.Contains(GameBoosterService.NormalizeProcessName(rec.ProcessName))) continue;
+
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = rec.ExecutablePath,
+                    UseShellExecute = true
+                });
+                runningNames.Add(GameBoosterService.NormalizeProcessName(rec.ProcessName));
+                if (i < records.Count - 1) Thread.Sleep(350);
+            }
+            catch { }
+        }
+    }
+
     private void WriteRecoveryManifestLocked()
     {
         try
@@ -259,7 +495,8 @@ public sealed class GameFocusCoordinator : IDisposable
             {
                 CapturedUtc = DateTime.UtcNow,
                 PausedServices = [.. _pausedServices],
-                FrozenProcesses = [.. _frozenProcesses]
+                FrozenProcesses = [.. _frozenProcesses],
+                ClosedApps = [.. _closedApps]
             };
             string json = JsonSerializer.Serialize(manifest, JsonOptions);
             string tmp = $"{_recoveryFilePath}.{Environment.ProcessId}.tmp";

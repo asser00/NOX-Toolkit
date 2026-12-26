@@ -338,8 +338,23 @@
                                         <CheckBox x:Name="ChkGbPauseSysMain" IsChecked="False" Margin="0,0,0,6" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
                                             <TextBlock Text="Pause SysMain / Superfetch (optional — reduces disk I/O)" TextWrapping="Wrap"/>
                                         </CheckBox>
-                                        <CheckBox x:Name="ChkGbFreezeApps" IsChecked="False" Margin="0,0,0,10" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                        <CheckBox x:Name="ChkGbFreezeApps" IsChecked="False" Margin="0,0,0,6" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
                                             <TextBlock Text="Freeze Selected Heavy Apps While Gaming (auto-unfreezes on exit)" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox x:Name="ChkGbGpuFocus" IsChecked="True" Margin="0,0,0,6" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="GPU Focus: Force High-Performance dGPU + Windows Game Mode" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox x:Name="ChkGbPullGameFromPagefile" IsChecked="True" Margin="0,0,0,6" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="SwapGuard: Pull Active Game Out of Pagefile Into RAM (2.5 GB reserve)" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox x:Name="ChkGbCloseRelaunchApps" IsChecked="False" Margin="0,0,0,6" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="SwapGuard: Close &amp; Auto-Relaunch Selected Apps (frees real Commit/Swap)" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox x:Name="ChkGbAutoCloseHeavySwap" IsChecked="False" Margin="0,0,0,6" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="SwapGuard: Auto-Close Heavy Windowed Apps (≥ 250 MB / ≥ 100 MB Swap) &amp; Relaunch" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox x:Name="ChkGbShutdownWsl" IsChecked="False" Margin="0,0,0,10" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="SwapGuard: Auto Shutdown Idle WSL2 (vmmem) While Gaming" TextWrapping="Wrap"/>
                                         </CheckBox>
 
                                         <Separator Background="{StaticResource BorderSubtle}" Margin="0,0,0,10"/>
@@ -383,20 +398,12 @@
                                     </StackPanel>
                                 </Border>
 
-                                <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="16">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="10"/>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="10"/>
-                                            <ColumnDefinition Width="*"/>
-                                        </Grid.ColumnDefinitions>
-
+                                <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14">
+                                    <UniformGrid Columns="2">
                                         <!-- Extra Custom Games -->
-                                        <StackPanel Grid.Column="0">
-                                            <TextBlock Text="EXTRA CUSTOM GAMES" FontSize="10" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="0,0,0,6"/>
-                                            <ListBox x:Name="GameBoostCustomGamesListBox" Height="105" FontFamily="Consolas" FontSize="11" Margin="0,0,0,6"/>
+                                        <StackPanel Margin="0,0,6,10">
+                                            <TextBlock Text="EXTRA CUSTOM GAMES" FontSize="10" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="0,0,0,5"/>
+                                            <ListBox x:Name="GameBoostCustomGamesListBox" Height="90" FontFamily="Consolas" FontSize="11" Margin="0,0,0,5"/>
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
@@ -410,9 +417,9 @@
                                         </StackPanel>
 
                                         <!-- Keep Unthrottled Background Apps -->
-                                        <StackPanel Grid.Column="2">
-                                            <TextBlock Text="KEEP UNTHROTTLED" FontSize="10" FontWeight="Bold" Foreground="{StaticResource GoodBrush}" Margin="0,0,0,6"/>
-                                            <ListBox x:Name="GameBoostExcludedListBox" Height="105" FontFamily="Consolas" FontSize="11" Margin="0,0,0,6"/>
+                                        <StackPanel Margin="6,0,0,10">
+                                            <TextBlock Text="KEEP UNTHROTTLED" FontSize="10" FontWeight="Bold" Foreground="{StaticResource GoodBrush}" Margin="0,0,0,5"/>
+                                            <ListBox x:Name="GameBoostExcludedListBox" Height="90" FontFamily="Consolas" FontSize="11" Margin="0,0,0,5"/>
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
@@ -426,9 +433,9 @@
                                         </StackPanel>
 
                                         <!-- Freeze While Gaming (Auto-Unfreeze on Exit) -->
-                                        <StackPanel Grid.Column="4">
-                                            <TextBlock Text="FREEZE WHILE GAMING" FontSize="10" FontWeight="Bold" Foreground="{StaticResource WarnBrush}" Margin="0,0,0,6"/>
-                                            <ListBox x:Name="GameBoostFreezeListBox" Height="105" FontFamily="Consolas" FontSize="11" Margin="0,0,0,6"/>
+                                        <StackPanel Margin="0,0,6,0">
+                                            <TextBlock Text="FREEZE WHILE GAMING" FontSize="10" FontWeight="Bold" Foreground="{StaticResource WarnBrush}" Margin="0,0,0,5"/>
+                                            <ListBox x:Name="GameBoostFreezeListBox" Height="90" FontFamily="Consolas" FontSize="11" Margin="0,0,0,5"/>
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
@@ -440,7 +447,23 @@
                                                 <Button Grid.Column="2" Content="−" Padding="7,3" Margin="3,0,0,0" Click="OnRemoveFreezeAppClick" ToolTip="Remove selected freeze app"/>
                                             </Grid>
                                         </StackPanel>
-                                    </Grid>
+
+                                        <!-- Close & Auto-Relaunch (Frees Real Commit/Swap) -->
+                                        <StackPanel Margin="6,0,0,0">
+                                            <TextBlock Text="CLOSE &amp; RELAUNCH (SWAP)" FontSize="10" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,5"/>
+                                            <ListBox x:Name="GameBoostCloseRelaunchListBox" Height="90" FontFamily="Consolas" FontSize="11" Margin="0,0,0,5"/>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox Grid.Column="0" x:Name="TxtAddCloseRelaunchApp" FontSize="11" Padding="5,3" ToolTip="App to gracefully close while gaming and auto-relaunch on exit (e.g. brave, code)"/>
+                                                <Button Grid.Column="1" Content="+" Padding="7,3" Margin="3,0,0,0" Click="OnAddCloseRelaunchAppClick" ToolTip="Add close-and-relaunch app"/>
+                                                <Button Grid.Column="2" Content="−" Padding="7,3" Margin="3,0,0,0" Click="OnRemoveCloseRelaunchAppClick" ToolTip="Remove selected close-and-relaunch app"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </UniformGrid>
                                 </Border>
                             </StackPanel>
                         </Grid>
@@ -1495,30 +1518,64 @@
                             <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,14">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,4">
-                                        <TextBlock Text="RAM CARE — LIVE PROCESSES" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
+                                        <TextBlock Text="RAM CARE &amp; SWAPGUARD — LIVE PROCESSES" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
                                         <TextBlock x:Name="SelfRamBadgeText" Text="NOX: -- MB" FontFamily="Consolas" FontSize="11" FontWeight="Bold" Foreground="{StaticResource GoodBrush}" HorizontalAlignment="Right"/>
                                     </Grid>
-                                    <WrapPanel Margin="0,2,0,8">
+                                    <Border Background="#11141B" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="5" Padding="8,5" Margin="0,2,0,8">
+                                        <TextBlock x:Name="SwapTelemetryStripText" Text="RAM: --%  |  Commit: --%  |  Pagefile: --%" FontFamily="Consolas" FontSize="11" Foreground="#38BDF8" TextTrimming="CharacterEllipsis"/>
+                                    </Border>
+                                    <WrapPanel Margin="0,0,0,8">
                                         <Button Content="Refresh" Padding="8,3" FontSize="11" Margin="0,0,5,4" Click="OnRefreshRamTopClick"/>
+                                        <Button x:Name="BtnRamSortToggle" Content="Sort: RAM" Padding="8,3" FontSize="11" Margin="0,0,5,4" Click="OnToggleRamSortClick" ToolTip="Toggle sorting between Working Set RAM and Estimated Paged-Out Swap"/>
                                         <Button Content="Trim Selected" Padding="8,3" FontSize="11" Margin="0,0,5,4" Click="OnTrimSelectedProcessClick"/>
                                         <Button Content="Trim All Idle" Padding="9,3" FontSize="11" Margin="0,0,5,4" Style="{StaticResource AccentButton}" Click="OnTrimBackgroundRamClick"/>
-                                        <Button Content="Flush Standby" Padding="8,3" FontSize="11" Margin="0,0,5,4" Click="OnFlushStandbyClick" ToolTip="Purges Windows standby cache list (requires Admin)"/>
+                                        <Button Content="Swap-Safe Purge" Padding="8,3" FontSize="11" Margin="0,0,5,4" Click="OnSwapSafePurgeClick" ToolTip="Combines duplicate physical RAM pages + 2-pass Standby purge without pushing active apps to swap"/>
+                                        <Button Content="Deep Clean" Padding="8,3" FontSize="11" Margin="0,0,5,4" Click="OnDeepKernelCleanClick" ToolTip="Manual McRamCleaner-grade purge: File Cache + Modified List + Page Combining + 2-pass Standby"/>
+                                        <Button Content="WSL Off" Padding="8,3" FontSize="11" Margin="0,0,5,4" Click="OnShutdownWslClick" ToolTip="Shuts down idle WSL2 (vmmem) if running to reclaim GBs of RAM/swap"/>
                                         <Button Content="Trim NOX" Padding="8,3" FontSize="11" Margin="0,0,5,4" Click="OnTrimSelfRamClick" ToolTip="Compact &amp; trim NOX Toolkit's own RAM"/>
                                         <Button Content="End Task" Padding="8,3" FontSize="11" Margin="0,0,0,4" Click="OnEndSelectedProcessClick" ToolTip="Safely terminate selected non-system app"/>
                                     </WrapPanel>
-                                    <ListBox x:Name="TopRamListBox" Height="160" Background="#11141B" Foreground="{StaticResource TextPrimary}" BorderBrush="{StaticResource BorderSubtle}" FontFamily="Consolas" FontSize="11.5"/>
-                                    <Grid Margin="0,8,0,2">
+                                    <ListBox x:Name="TopRamListBox" Height="165" Background="#11141B" Foreground="{StaticResource TextPrimary}" BorderBrush="{StaticResource BorderSubtle}" FontFamily="Consolas" FontSize="11.2"/>
+
+                                    <!-- Per-Process RAM Cap Bar -->
+                                    <Border Background="#131720" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,8,0,6">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,5">
+                                                <TextBlock Text="PER-PROCESS RAM CAP" FontSize="10" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                                                <TextBlock x:Name="RamCapActiveBadgeText" Text="Active caps: 0" FontFamily="Consolas" FontSize="10.5" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,5">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Slider Grid.Column="0" x:Name="SliderRamCapMb" Minimum="128" Maximum="8192" Value="512" TickFrequency="128" IsSnapToTickEnabled="True" VerticalAlignment="Center" ValueChanged="OnRamCapSliderChanged"/>
+                                                <TextBlock Grid.Column="1" x:Name="LblRamCapMb" Text="512 MB" FontFamily="Consolas" FontSize="11.5" FontWeight="Bold" Width="62" TextAlignment="Right" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                            </Grid>
+                                            <WrapPanel>
+                                                <CheckBox x:Name="ChkRamCapHardJob" Content="Hard Job Cap" FontSize="11" VerticalAlignment="Center" Margin="0,0,10,2" ToolTip="Unchecked = Soft Working-Set Cap (recommended, never crashes apps). Checked = Hard Job Object commit limit (stops runaway memory leaks)."/>
+                                                <Button Content="Cap Selected" Padding="9,3" FontSize="11" Style="{StaticResource AccentButton}" Margin="0,0,6,2" Click="OnCapSelectedProcessClick"/>
+                                                <Button Content="Release All Caps" Padding="9,3" FontSize="11" Margin="0,0,0,2" Click="OnReleaseRamCapsClick"/>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Grid Margin="0,4,0,2">
                                         <CheckBox x:Name="ChkAutoRamTrim" Content="Auto-Trim RAM when above" FontSize="11.5" VerticalAlignment="Center" Checked="OnAutoRamSettingChanged" Unchecked="OnAutoRamSettingChanged"/>
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                             <Slider x:Name="SliderAutoRamThreshold" Minimum="50" Maximum="95" Width="80" TickFrequency="5" IsSnapToTickEnabled="True" VerticalAlignment="Center" ValueChanged="OnAutoRamThresholdChanged"/>
                                             <TextBlock x:Name="LblAutoRamThreshold" Text="80%" FontFamily="Consolas" FontSize="11.5" Width="32" TextAlignment="Right" VerticalAlignment="Center" Margin="4,0,0,0"/>
                                         </StackPanel>
                                     </Grid>
-                                    <TextBlock x:Name="RamCareStatusText" Text="Counts only processes that actually released ≥ 0.25 MB." FontSize="11" Foreground="{StaticResource GoodBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                    <WrapPanel Margin="0,2,0,4">
+                                        <CheckBox x:Name="ChkAutoRamCombine" Content="Combine Pages + Swap-Safe Purge" FontSize="11" Margin="0,0,12,2" Checked="OnAutoRamSettingChanged" Unchecked="OnAutoRamSettingChanged"/>
+                                        <CheckBox x:Name="ChkAutoRamWsl" Content="Auto WSL Off on high swap" FontSize="11" Margin="0,0,0,2" Checked="OnAutoRamSettingChanged" Unchecked="OnAutoRamSettingChanged"/>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="RamCareStatusText" Text="Counts only processes that actually released ≥ 0.25 MB." FontSize="11" Foreground="{StaticResource GoodBrush}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
                             </Border>
 
-                            <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14">
+                            <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,14">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,6">
                                         <TextBlock Text="PC CLEANER (DRY-RUN PREVIEW)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
@@ -1530,6 +1587,32 @@
                                     </Grid>
                                     <StackPanel x:Name="CleanTargetsPanel"/>
                                     <TextBlock x:Name="CleanStatusText" Text="Click 'Scan' to preview reclaimable space safely." FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14">
+                                <StackPanel>
+                                    <TextBlock Text="WINDOWS PAGEFILE POLICY (SWAPGUARD)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" Margin="0,0,0,5"/>
+                                    <TextBlock x:Name="PagefilePolicyStatusText" Text="Current: Reading..." FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource GoodBrush}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                                    <CheckBox x:Name="ChkClearPagefileAtShutdown" Content="Clear pagefile.sys at Windows shutdown (fresh pagefile next boot)" FontSize="11.5" Margin="0,0,0,8" Checked="OnClearPagefileShutdownChanged" Unchecked="OnClearPagefileShutdownChanged"/>
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="6"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="6"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ComboBox Grid.Column="0" x:Name="ComboPagefileCap" FontSize="11.5">
+                                            <ComboBoxItem Content="Fixed 4 GB – 8 GB (Light)" Tag="4096:8192"/>
+                                            <ComboBoxItem Content="Fixed 8 GB – 16 GB (Balanced)" Tag="8192:16384" IsSelected="True"/>
+                                            <ComboBoxItem Content="Fixed 16 GB – 16 GB (No Resize)" Tag="16384:16384"/>
+                                            <ComboBoxItem Content="Fixed 16 GB – 32 GB (Modded Games)" Tag="16384:32768"/>
+                                        </ComboBox>
+                                        <Button Grid.Column="2" Content="Apply Cap" Padding="9,4" FontSize="11" Style="{StaticResource AccentButton}" Click="OnApplyFixedPagefileClick"/>
+                                        <Button Grid.Column="4" Content="System Managed" Padding="9,4" FontSize="11" Click="OnResetPagefileClick"/>
+                                    </Grid>
+                                    <TextBlock x:Name="PagefileActionStatusText" Text="Requires Admin; reboot Windows after changing pagefile size." FontSize="10.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
                             </Border>
                         </StackPanel>

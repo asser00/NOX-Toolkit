@@ -2098,12 +2098,13 @@ public class Phase2LiveFeatureTests
     [Fact]
     public void NetworkFormatHelper_FormatsBytesAndBitsPerSecondCleanly()
     {
+        // Decimal SI internet units: 1 KB = 1,000 B, 1 MB = 1,000 KB, 1 GB = 1,000 MB
         Assert.Equal("512 B", NetworkFormatHelper.FormatBytes(512));
-        Assert.Equal("2.0 KB", NetworkFormatHelper.FormatBytes(2048));
-        Assert.Equal("1.5 MB", NetworkFormatHelper.FormatBytes((long)(1.5 * 1024 * 1024)));
-        Assert.Equal("2.50 GB", NetworkFormatHelper.FormatBytes((long)(2.5 * 1024 * 1024 * 1024)));
+        Assert.Equal("2.0 KB", NetworkFormatHelper.FormatBytes(2_000));
+        Assert.Equal("1.5 MB", NetworkFormatHelper.FormatBytes(1_500_000));
+        Assert.Equal("2.50 GB", NetworkFormatHelper.FormatBytes(2_500_000_000));
 
-        Assert.Equal("1.00 MB/s", NetworkFormatHelper.FormatSpeed(1024 * 1024, useBitsPerSecond: false));
+        Assert.Equal("1.00 MB/s", NetworkFormatHelper.FormatSpeed(1_000_000, useBitsPerSecond: false));
         Assert.Equal("8.0 Mbps", NetworkFormatHelper.FormatSpeed(1_000_000, useBitsPerSecond: true));
         Assert.Equal("0.0 KB/s", NetworkFormatHelper.FormatSpeed(double.NaN, useBitsPerSecond: false));
     }
@@ -2286,7 +2287,7 @@ public class Phase2LiveFeatureTests
             CpuMetrics.Empty,
             GpuMetrics.Empty,
             RamMetrics.Empty,
-            new NetworkMetrics(22, 3, true, DownloadMbPerSec: 4.5, UploadMbPerSec: 0.5, SessionTotalBytes: 200 * 1024 * 1024, TodayTotalBytes: 2L * 1024 * 1024 * 1024, TopAppSummary: "steam (4.2 MB/s)"));
+            new NetworkMetrics(22, 3, true, DownloadMbPerSec: 4.5, UploadMbPerSec: 0.5, SessionTotalBytes: 200_000_000, TodayTotalBytes: 2_000_000_000L, TopAppSummary: "steam (4.2 MB/s)"));
 
         var speedOnlyOsd = new OsdConfig
         {
@@ -2353,6 +2354,142 @@ public class Phase2LiveFeatureTests
         Assert.False(NetworkTrafficService.ShouldIncludeInAllAdapters(operStatus: 1, ifType: 24, flags: 0x01, hasAnyHardwareAdapter: true));
         Assert.False(NetworkTrafficService.ShouldIncludeInAllAdapters(operStatus: 1, ifType: 131, flags: 0x01, hasAnyHardwareAdapter: true));
         Assert.False(NetworkTrafficService.ShouldIncludeInAllAdapters(operStatus: 2, ifType: 71, flags: 0x01, hasAnyHardwareAdapter: true));
+    }
+
+    [Fact]
+    public void SwapGuardService_ComputesRamCommitPagefileAndReserveBudgetAccurately()
+    {
+        const ulong gb = 1024UL * 1024UL * 1024UL;
+        var snap = SwapGuardService.ComputeSnapshot(
+            totalPhysBytes: 16 * gb,
+            availPhysBytes: 4 * gb,
+            totalCommitBytes: 32 * gb,
+            availCommitBytes: 8 * gb,
+            pagefileTotalBytes: 16 * gb,
+            pagefileInUseBytes: 6 * gb);
+
+        Assert.Equal(75.0, snap.PhysicalUsagePercent, 2);
+        Assert.Equal(75.0, snap.CommitUsagePercent, 2);
+        Assert.Equal(37.5, snap.PagefileUsagePercent, 2);
+        Assert.Equal(12.0, snap.UsedPhysicalGb, 2);
+        Assert.Equal(24.0, snap.UsedCommitGb, 2);
+        Assert.Equal(6.0, snap.PagefileInUseGb, 2);
+
+        // Enforce 2.5 GB safety reserve: 2.0 GB free => 0 budget!
+        Assert.Equal(0UL, SwapGuardService.ComputeSafePrefetchBudgetBytes(2 * gb));
+        Assert.Equal(0UL, SwapGuardService.ComputeSafePrefetchBudgetBytes(SwapGuardService.DefaultMinFreePhysicalReserveBytes));
+
+        // 5.5 GB free => 3.0 GB budget (below 4 GB cap)
+        ulong budget3Gb = SwapGuardService.ComputeSafePrefetchBudgetBytes(5UL * gb + 512UL * 1024UL * 1024UL);
+        Assert.Equal(3 * gb, budget3Gb);
+
+        // 12 GB free => clamped to 4 GB cap per pass
+        ulong budgetCapped = SwapGuardService.ComputeSafePrefetchBudgetBytes(12 * gb);
+        Assert.Equal(SwapGuardService.DefaultMaxPrefetchCapBytes, budgetCapped);
+
+        // Live read-only smoke test on host
+        var live = SwapGuardService.ReadLiveSnapshot();
+        Assert.True(live.TotalPhysicalBytes > 0);
+        Assert.InRange(live.PhysicalUsagePercent, 0.0, 100.0);
+        Assert.InRange(live.CommitUsagePercent, 0.0, 100.0);
+    }
+
+    [Fact]
+    public void SwapGuardService_ClampsFixedPagefilePolicyValuesSafely()
+    {
+        Assert.Equal(@"C:\pagefile.sys 4096 4096", SwapGuardService.BuildFixedPagingFileValue(1024, 2048));
+        Assert.Equal(@"C:\pagefile.sys 8192 16384", SwapGuardService.BuildFixedPagingFileValue(8192, 16384));
+        Assert.Equal(@"C:\pagefile.sys 16384 16384", SwapGuardService.BuildFixedPagingFileValue(16384, 8192));
+        Assert.Equal(@"D:\pagefile.sys 32768 32768", SwapGuardService.BuildFixedPagingFileValue(99999, 99999, "d"));
+
+        // Read-only live policy inspection
+        var policy = SwapGuardService.GetPagefilePolicy();
+        Assert.False(string.IsNullOrWhiteSpace(policy.CurrentSettingSummary));
+    }
+
+    [Fact]
+    public void ProcessRamCapService_EnforcesSafeBoundsProtectsCriticalAppsAndRejectsSelfPid()
+    {
+        Assert.Equal(ProcessRamCapService.SafeMinCapMb, ProcessRamCapService.ClampCapMb(16));
+        Assert.Equal(512, ProcessRamCapService.ClampCapMb(512));
+        Assert.Equal(ProcessRamCapService.SafeMaxCapMb, ProcessRamCapService.ClampCapMb(999999));
+
+        Assert.True(ProcessRamCapService.IsProtectedProcess("System"));
+        Assert.True(ProcessRamCapService.IsProtectedProcess("csrss.exe"));
+        Assert.True(ProcessRamCapService.IsProtectedProcess("lsass"));
+        Assert.True(ProcessRamCapService.IsProtectedProcess("dwm"));
+        Assert.True(ProcessRamCapService.IsProtectedProcess("EasyAntiCheat"));
+        Assert.True(ProcessRamCapService.IsProtectedProcess("NOXToolkit.exe"));
+        Assert.False(ProcessRamCapService.IsProtectedProcess("notepad"));
+        Assert.False(ProcessRamCapService.IsProtectedProcess("brave.exe"));
+
+        using var svc = new ProcessRamCapService();
+        Assert.False(svc.ApplyCap(0, "System", 512).Success);
+        Assert.False(svc.ApplyCap(Environment.ProcessId, "NOXToolkit", 512).Success);
+        Assert.Equal(0, svc.ActiveCapCount);
+        Assert.True(svc.ReleaseAllCaps().Success);
+    }
+
+    [Fact]
+    public void GameFocusCoordinator_PersistsAndRecoversClosedAppsManifestSafely()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_FocusClose_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var coord = new GameFocusCoordinator(tempDir);
+            coord.WriteRecoveryManifestForTest(new GameFocusRecoveryManifest
+            {
+                PausedServices = ["WSearch", "WinDefend"],
+                ClosedApps =
+                [
+                    new ClosedAppRecoveryRecord("brave", @"C:\NonExistent\brave.exe", 950.5),
+                    new ClosedAppRecoveryRecord("code", @"C:\NonExistent\code.exe", 640.0)
+                ]
+            });
+
+            Assert.True(coord.RecoveryManifestExists);
+            var (restoredServices, thawed) = coord.RecoverFromPreviousCrash(
+                actuallyRestartServices: false,
+                actuallyRelaunchApps: false);
+            Assert.Equal(1, restoredServices); // WSearch allowed; WinDefend ignored
+            Assert.Equal(0, thawed);
+            Assert.False(coord.RecoveryManifestExists);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void GameBoostConfig_CloneCopiesSwapGuardSettingsAndListsIndependently()
+    {
+        var orig = new GameBoostConfig
+        {
+            ForceHighPerfGpuPreference = true,
+            PullGameFromPagefile = true,
+            ShutdownWslWhileGaming = true,
+            CloseAndRelaunchSelectedApps = true,
+            AutoCloseHeavySwapApps = true,
+            AppsToCloseAndRelaunchWhileGaming = ["brave", "code"]
+        };
+        var clone = orig.Clone();
+        clone.AppsToCloseAndRelaunchWhileGaming.Add("spotify");
+
+        Assert.True(clone.ForceHighPerfGpuPreference);
+        Assert.True(clone.PullGameFromPagefile);
+        Assert.True(clone.ShutdownWslWhileGaming);
+        Assert.True(clone.CloseAndRelaunchSelectedApps);
+        Assert.True(clone.AutoCloseHeavySwapApps);
+        Assert.Equal(2, orig.AppsToCloseAndRelaunchWhileGaming.Count);
+        Assert.Equal(3, clone.AppsToCloseAndRelaunchWhileGaming.Count);
+
+        // Verify DirectX GPU Preference merging preserves existing flags cleanly
+        Assert.Equal("GpuPreference=2;", SwapGuardService.MergeHighPerfGpuPreferenceValue(null));
+        Assert.Equal("GpuPreference=2;", SwapGuardService.MergeHighPerfGpuPreferenceValue("GpuPreference=1;"));
+        Assert.Equal("SwapEffectUpgradeEnable=1;GpuPreference=2;",
+            SwapGuardService.MergeHighPerfGpuPreferenceValue("SwapEffectUpgradeEnable=1;GpuPreference=0;"));
     }
 
     private sealed class MockFanTuningProvider : IGpuTuningProvider

@@ -4,10 +4,15 @@ using NOXtuner.Core.Services.Hardware;
 
 namespace NOXtuner.Core.Services.PcCare;
 
-public sealed record ProcessRamInfo(int Pid, string Name, double WorkingSetMb);
+public sealed record ProcessRamInfo(
+    int Pid,
+    string Name,
+    double WorkingSetMb,
+    double PrivateMemoryMb = 0,
+    double EstimatedPagedOutMb = 0);
 
 /// <summary>
-/// RAM Care helper: lists top RAM-consuming processes, measures real before/after trim deltas,
+/// RAM Care helper: lists top RAM-consuming and swap-bloating processes, measures real before/after trim deltas,
 /// reports NOX Toolkit's own footprint, and safely terminates user processes.
 /// </summary>
 public static class RamCareService
@@ -29,7 +34,7 @@ public static class RamCareService
     public static double GetSelfWorkingSetMb() =>
         ProcessMemoryReader.ReadProcessWorkingSetMb(Environment.ProcessId);
 
-    public static IReadOnlyList<ProcessRamInfo> GetTopProcesses(int count = 15)
+    public static IReadOnlyList<ProcessRamInfo> GetTopProcesses(int count = 15, bool sortByPagedOut = false)
     {
         var list = new List<ProcessRamInfo>();
         foreach (var proc in Process.GetProcesses())
@@ -37,10 +42,12 @@ public static class RamCareService
             try
             {
                 if (proc.Id <= 4) continue;
-                double mb = proc.WorkingSet64 / BytesPerMb;
-                if (mb > 1.0)
+                double wsMb = proc.WorkingSet64 / BytesPerMb;
+                double privMb = Math.Max(0.0, proc.PrivateMemorySize64 / BytesPerMb);
+                double pagedMb = Math.Max(0.0, privMb - wsMb);
+                if (wsMb > 1.0 || pagedMb > 1.0)
                 {
-                    list.Add(new ProcessRamInfo(proc.Id, proc.ProcessName, mb));
+                    list.Add(new ProcessRamInfo(proc.Id, proc.ProcessName, wsMb, privMb, pagedMb));
                 }
             }
             catch { }
@@ -50,7 +57,11 @@ public static class RamCareService
             }
         }
 
-        return list.OrderByDescending(p => p.WorkingSetMb).Take(Math.Max(1, count)).ToList();
+        IOrderedEnumerable<ProcessRamInfo> ordered = sortByPagedOut
+            ? list.OrderByDescending(p => p.EstimatedPagedOutMb).ThenByDescending(p => p.WorkingSetMb)
+            : list.OrderByDescending(p => p.WorkingSetMb);
+
+        return ordered.Take(Math.Max(1, count)).ToList();
     }
 
     public static (bool Success, double FreedMb) TrimProcess(int pid)

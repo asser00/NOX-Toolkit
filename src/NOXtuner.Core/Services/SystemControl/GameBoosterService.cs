@@ -16,7 +16,9 @@ public sealed record GameBoostStatus(
     string Summary,
     int PausedServicesCount = 0,
     int FrozenAppsCount = 0,
-    bool HeavyNoxSuspended = false)
+    bool HeavyNoxSuspended = false,
+    int ClosedAppsCount = 0,
+    double PrefetchedGameMb = 0)
 {
     public static GameBoostStatus Idle(bool enabled) => new(
         IsBoosting: false,
@@ -31,7 +33,9 @@ public sealed record GameBoostStatus(
             : "Auto Game Boost paused.",
         PausedServicesCount: 0,
         FrozenAppsCount: 0,
-        HeavyNoxSuspended: false);
+        HeavyNoxSuspended: false,
+        ClosedAppsCount: 0,
+        PrefetchedGameMb: 0);
 }
 
 /// <summary>
@@ -580,6 +584,31 @@ public sealed class GameBoosterService : IDisposable
         _unfocusedSinceUtc = null;
         _candidatePid = 0;
 
+        // 1b. McGameFocus GPU Focus: register game exe for Windows High-Performance GPU (dGPU) + native Windows Game Mode
+        if (config.ForceHighPerfGpuPreference)
+        {
+            try
+            {
+                string? gameExePath = GetCachedProcessPath(gamePid);
+                if (SwapGuardService.EnsureHighPerformanceGpuAndGameMode(gameExePath))
+                {
+                    notes.Add("dGPU + Game Mode");
+                }
+            }
+            catch { }
+        }
+
+        // Drop NOX Toolkit's own scheduler priority to BelowNormal while gaming so it never competes with game threads
+        try
+        {
+            using var self = Process.GetCurrentProcess();
+            if (self.PriorityClass == ProcessPriorityClass.Normal)
+            {
+                self.PriorityClass = ProcessPriorityClass.BelowNormal;
+            }
+        }
+        catch { }
+
         // 2. Switch to fastest available Windows Power Plan + unlock 100% CPU & Boost (NEVER bypass active Thermal Guard!)
         _powerPlanBoosted = false;
         _changedPowerPlan = false;
@@ -710,8 +739,21 @@ public sealed class GameBoosterService : IDisposable
             }
         }
 
-        // 5. Trim idle background RAM (leaving game & excluded apps untouched)
+        // 5. Optional WSL2 shutdown + Trim idle background RAM + Swap-Safe Page Combining
         _lastFreedRamMb = 0;
+        if (config.ShutdownWslWhileGaming)
+        {
+            try
+            {
+                var wslRes = SwapGuardService.TryShutdownIdleWsl();
+                if (wslRes.Ran && wslRes.Succeeded)
+                {
+                    notes.Add("WSL2 off");
+                }
+            }
+            catch { }
+        }
+
         if (config.TrimBackgroundRam)
         {
             try
@@ -722,6 +764,14 @@ public sealed class GameBoosterService : IDisposable
                 excluded.Add(cleanName);
                 var trim = MemoryOptimizerService.TrimBackgroundProcesses(excludeForegroundPid: gamePid, excludedProcessNames: excluded);
                 _lastFreedRamMb = Math.Max(trim.FreedMb, trim.ProcessDeltaMb);
+
+                // Swap-safe physical page combining + 2-pass standby purge (never dumps active game pages to swap)
+                var purge = SwapGuardService.RunSmartSwapPurge();
+                if (purge.Succeeded)
+                {
+                    _lastFreedRamMb += purge.CombinedMb;
+                }
+
                 if (_lastFreedRamMb >= 1.0)
                 {
                     notes.Add($"{_lastFreedRamMb:F0} MB RAM freed");
@@ -730,11 +780,19 @@ public sealed class GameBoosterService : IDisposable
             catch { }
         }
 
-        // 6. Level-2 Zero-Overhead Gaming Focus: pause safe running Windows services & freeze selected heavy apps
+        // 6. Level-2 Zero-Overhead Gaming Focus: pause safe running Windows services, close-and-relaunch or freeze selected heavy apps
         var focusRes = _focusCoordinator.Engage(gamePid, cleanName, config);
+        if (focusRes.ClosedAppsFreedMb >= 1.0)
+        {
+            _lastFreedRamMb += focusRes.ClosedAppsFreedMb;
+        }
         if (focusRes.PausedServiceCount > 0)
         {
             notes.Add($"{focusRes.PausedServiceCount} Win svc paused");
+        }
+        if (focusRes.ClosedAppCount > 0)
+        {
+            notes.Add($"{focusRes.ClosedAppCount} app(s) closed");
         }
         if (focusRes.FrozenAppCount > 0)
         {
@@ -743,6 +801,22 @@ public sealed class GameBoosterService : IDisposable
         if (config.SuspendHeavyNoxFeatures)
         {
             notes.Add("NOX Ultra-Lean");
+        }
+
+        // 7. SwapGuard: pull the active game's committed memory out of pagefile.sys into physical RAM (keeping >= 2.5 GB free!)
+        double prefetchedGameMb = 0;
+        if (config.PullGameFromPagefile)
+        {
+            try
+            {
+                var pf = SwapGuardService.TryPrefetchGameFromPagefile(gamePid);
+                if (pf.Succeeded && pf.PrefetchedMb >= 1.0)
+                {
+                    prefetchedGameMb = pf.PrefetchedMb;
+                    notes.Add($"Prefetched {prefetchedGameMb:F0} MB from swap");
+                }
+            }
+            catch { }
         }
 
         string detail = notes.Count > 0 ? string.Join("  •  ", notes) : "Focused";
@@ -758,13 +832,26 @@ public sealed class GameBoosterService : IDisposable
             Summary: $"{modeTag}: {cleanName}  |  {detail}",
             PausedServicesCount: focusRes.PausedServiceCount,
             FrozenAppsCount: focusRes.FrozenAppCount,
-            HeavyNoxSuspended: config.SuspendHeavyNoxFeatures);
+            HeavyNoxSuspended: config.SuspendHeavyNoxFeatures,
+            ClosedAppsCount: focusRes.ClosedAppCount,
+            PrefetchedGameMb: prefetchedGameMb);
     }
 
     private void RestoreAllInternal(string reason, bool enabled, bool thermalGuardThrottled = false)
     {
-        // 0. Thaw frozen apps & restart any Windows services paused by Level-2 Gaming Focus
+        // 0. Thaw frozen apps, relaunch closed heavy apps & restart any Windows services paused by Level-2 Gaming Focus
         try { _ = _focusCoordinator.RestoreAll(); } catch { }
+
+        // Restore NOX Toolkit's own priority back to Normal when leaving Gaming Mode
+        try
+        {
+            using var self = Process.GetCurrentProcess();
+            if (self.PriorityClass == ProcessPriorityClass.BelowNormal)
+            {
+                self.PriorityClass = ProcessPriorityClass.Normal;
+            }
+        }
+        catch { }
 
         // 1. Restore game priority & EcoQoS default
         if (_activeGamePid != 0 && _activeGameSavedState != null)

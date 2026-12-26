@@ -79,7 +79,7 @@ public sealed class NetworkPingService : IDisposable
                     double dt = (now - _prevSampleUtc).TotalSeconds;
                     if (dt >= 0.5)
                     {
-                        const double bytesPerMb = 1024.0 * 1024.0;
+                        const double bytesPerMb = 1_000_000.0;
                         double dn = Math.Max(0.0, (rx - _prevRxBytes) / bytesPerMb / dt);
                         double up = Math.Max(0.0, (tx - _prevTxBytes) / bytesPerMb / dt);
                         Volatile.Write(ref _downloadMbPerSec, dn);

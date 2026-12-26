@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>2.4.2</Version>
-    <InformationalVersion>2.4.2 — Taskbar Total Traffic Display</InformationalVersion>
+    <Version>2.5.0</Version>
+    <InformationalVersion>2.5.0 — SwapGuard, Deep Memory &amp; Per-Process RAM Cap Suite</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

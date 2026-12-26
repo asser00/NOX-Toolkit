@@ -202,7 +202,7 @@ public sealed class PerAppNetworkMonitor : IDisposable
 
     public string GetTopActiveAppSummary(bool useBitsPerSecond = false)
     {
-        var top = GetSnapshot().FirstOrDefault(r => r.TotalBytesPerSec >= 1024.0);
+        var top = GetSnapshot().FirstOrDefault(r => r.TotalBytesPerSec >= NetworkFormatHelper.BytesPerKb);
         if (top == null) return string.Empty;
         string speed = NetworkFormatHelper.FormatSpeed(top.TotalBytesPerSec, useBitsPerSecond);
         return $"{top.DisplayName} ({speed})";

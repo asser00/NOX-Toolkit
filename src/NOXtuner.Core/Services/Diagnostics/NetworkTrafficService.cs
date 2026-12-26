@@ -135,7 +135,7 @@ public sealed class NetworkTrafficService : IDisposable
         lock (_lock)
         {
             EnsureRolloverUnlocked(DateTime.Now);
-            long capBytes = (long)(_dailyCapGb * 1024.0 * 1024.0 * 1024.0);
+            long capBytes = (long)(_dailyCapGb * NetworkFormatHelper.BytesPerGb);
             bool capExceeded = _dailyCapAlertEnabled && (_persisted.TodayDownloadBytes + _persisted.TodayUploadBytes) >= capBytes;
             return new NetworkSpeedSnapshot(
                 _selectedAdapterId,
@@ -249,7 +249,7 @@ public sealed class NetworkTrafficService : IDisposable
 
             if (_dailyCapAlertEnabled && _capAlertedDateKey != _persisted.TodayDateKey)
             {
-                long capBytes = (long)(_dailyCapGb * 1024.0 * 1024.0 * 1024.0);
+                long capBytes = (long)(_dailyCapGb * NetworkFormatHelper.BytesPerGb);
                 long todayTotal = _persisted.TodayDownloadBytes + _persisted.TodayUploadBytes;
                 if (todayTotal >= capBytes)
                 {

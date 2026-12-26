@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private readonly IGpuTuningProvider _tuningProvider;
     private readonly FanCurveController _fanCurve;
     private readonly CpuForceLimiterService _cpuForceLimiter;
+    private readonly ProcessRamCapService _ramCapService;
     private readonly GameBoosterService _gameBooster;
     private readonly BenchmarkLogger _benchmark;
     private readonly NetworkTrafficService _networkTraffic;
@@ -67,6 +68,7 @@ public partial class MainWindow : Window
     private bool _bloatBusy;
     private bool _modeApplyBusy;
     private bool _cpuForceBusy;
+    private bool _ramSortByPagedOut;
     private readonly List<TextBlock> _previewLineBlocks = [];
     private readonly List<CpuTargetProcess> _forceTargetCache = [];
     private readonly List<(int Pid, string Name, double WorkingSetMb)> _gameBoostRunningCache = [];
@@ -150,6 +152,7 @@ public partial class MainWindow : Window
         IGpuTuningProvider tuningProvider,
         FanCurveController fanCurve,
         CpuForceLimiterService cpuForceLimiter,
+        ProcessRamCapService ramCapService,
         GameBoosterService gameBooster,
         BenchmarkLogger benchmark,
         NetworkTrafficService networkTraffic,
@@ -167,6 +170,7 @@ public partial class MainWindow : Window
         _tuningProvider = tuningProvider;
         _fanCurve = fanCurve;
         _cpuForceLimiter = cpuForceLimiter;
+        _ramCapService = ramCapService;
         _gameBooster = gameBooster;
         _benchmark = benchmark;
         _networkTraffic = networkTraffic;
@@ -195,6 +199,7 @@ public partial class MainWindow : Window
         RefreshBenchmarkListUi();
         RefreshTopRamUi();
         RefreshAutoRamUi();
+        RefreshPagefilePolicyUi();
         RefreshGameBoostUi();
         RefreshNetworkTabConfigUi();
         RefreshSafeTweaksUi();
@@ -2770,18 +2775,133 @@ public partial class MainWindow : Window
         RefreshTopRamUi();
     }
 
-    private void OnFlushStandbyClick(object sender, RoutedEventArgs e)
+    private void OnSwapSafePurgeClick(object sender, RoutedEventArgs e)
     {
-        RamCareStatusText.Text = "Flushing Windows standby cache...";
-        Task.Run(MemoryOptimizerService.PurgeStandbyMemoryList).ContinueWith(t =>
+        RamCareStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+        RamCareStatusText.Text = "Running Swap-Safe Purge + Physical Page Combining...";
+        Task.Run(SwapGuardService.RunSmartSwapPurge).ContinueWith(t =>
         {
-            if (t.IsFaulted) return;
+            if (t.IsFaulted || _allowClose) return;
             var res = t.Result;
-            RamCareStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Success ? "GoodBrush" : "WarnBrush");
-            RamCareStatusText.Text = res.Message;
-            MemMaintStatusText.Text = res.Message;
+            RamCareStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Succeeded ? "GoodBrush" : "WarnBrush");
+            RamCareStatusText.Text = res.Summary;
+            MemMaintStatusText.Text = res.Summary;
             RefreshTopRamUi();
         }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private void OnDeepKernelCleanClick(object sender, RoutedEventArgs e)
+    {
+        RamCareStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+        RamCareStatusText.Text = "Running Deep Kernel Clean (File Cache + Modified + Combine + Standby)...";
+        Task.Run(SwapGuardService.RunDeepKernelClean).ContinueWith(t =>
+        {
+            if (t.IsFaulted || _allowClose) return;
+            var res = t.Result;
+            RamCareStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Succeeded ? "GoodBrush" : "WarnBrush");
+            RamCareStatusText.Text = res.Summary;
+            MemMaintStatusText.Text = res.Summary;
+            RefreshTopRamUi();
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private void OnShutdownWslClick(object sender, RoutedEventArgs e)
+    {
+        RamCareStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+        RamCareStatusText.Text = "Checking WSL2 (vmmem)...";
+        Task.Run(SwapGuardService.TryShutdownIdleWsl).ContinueWith(t =>
+        {
+            if (t.IsFaulted || _allowClose) return;
+            var res = t.Result;
+            RamCareStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Succeeded ? "GoodBrush" : "WarnBrush");
+            RamCareStatusText.Text = res.Message;
+            RefreshTopRamUi();
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private void OnToggleRamSortClick(object sender, RoutedEventArgs e)
+    {
+        _ramSortByPagedOut = !_ramSortByPagedOut;
+        BtnRamSortToggle.Content = _ramSortByPagedOut ? "Sort: Swap" : "Sort: RAM";
+        RefreshTopRamUi();
+    }
+
+    private void OnRamCapSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (LblRamCapMb == null) return;
+        int mb = ProcessRamCapService.ClampCapMb((int)Math.Round(SliderRamCapMb.Value));
+        LblRamCapMb.Text = mb >= 1024 && mb % 1024 == 0 ? $"{mb / 1024} GB" : $"{mb} MB";
+    }
+
+    private void OnCapSelectedProcessClick(object sender, RoutedEventArgs e)
+    {
+        int idx = TopRamListBox.SelectedIndex;
+        if (idx < 0 || idx >= _topRamCache.Count)
+        {
+            RamCareStatusText.Foreground = (System.Windows.Media.Brush)FindResource("WarnBrush");
+            RamCareStatusText.Text = "Select an app from the process list above first.";
+            return;
+        }
+        var p = _topRamCache[idx];
+        int capMb = ProcessRamCapService.ClampCapMb((int)Math.Round(SliderRamCapMb.Value));
+        bool hardJob = ChkRamCapHardJob.IsChecked == true;
+        var res = _ramCapService.ApplyCap(p.Pid, p.Name, capMb, hardJob);
+        RamCareStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Success ? "GoodBrush" : "WarnBrush");
+        RamCareStatusText.Text = res.Summary;
+        RefreshTopRamUi();
+    }
+
+    private void OnReleaseRamCapsClick(object sender, RoutedEventArgs e)
+    {
+        var res = _ramCapService.ReleaseAllCaps();
+        RamCareStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Success ? "GoodBrush" : "WarnBrush");
+        RamCareStatusText.Text = res.Summary;
+        RefreshTopRamUi();
+    }
+
+    private void RefreshPagefilePolicyUi()
+    {
+        if (PagefilePolicyStatusText == null) return;
+        var policy = SwapGuardService.GetPagefilePolicy();
+        using (SuppressEvents())
+        {
+            PagefilePolicyStatusText.Text = policy.IsSystemManaged
+                ? $"Current: System Managed ({policy.CurrentSettingSummary})"
+                : $"Current: Fixed — {policy.CurrentSettingSummary}";
+            ChkClearPagefileAtShutdown.IsChecked = policy.ClearPageFileAtShutdown;
+        }
+    }
+
+    private void OnClearPagefileShutdownChanged(object sender, RoutedEventArgs e)
+    {
+        if (IsSuppressed) return;
+        bool enable = ChkClearPagefileAtShutdown.IsChecked == true;
+        var res = SwapGuardService.SetClearPageFileAtShutdown(enable);
+        if (!res.Success)
+        {
+            using (SuppressEvents()) ChkClearPagefileAtShutdown.IsChecked = !enable;
+        }
+        PagefileActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Success ? "GoodBrush" : "WarnBrush");
+        PagefileActionStatusText.Text = res.Message;
+    }
+
+    private void OnApplyFixedPagefileClick(object sender, RoutedEventArgs e)
+    {
+        if (ComboPagefileCap.SelectedItem is not ComboBoxItem ci || ci.Tag is not string tag) return;
+        var parts = tag.Split(':');
+        if (parts.Length != 2 || !int.TryParse(parts[0], out int initMb) || !int.TryParse(parts[1], out int maxMb)) return;
+        var res = SwapGuardService.ApplyFixedPagefileCap(initMb, maxMb);
+        PagefileActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Success ? "GoodBrush" : "WarnBrush");
+        PagefileActionStatusText.Text = res.Message;
+        RefreshPagefilePolicyUi();
+    }
+
+    private void OnResetPagefileClick(object sender, RoutedEventArgs e)
+    {
+        var res = SwapGuardService.ResetPagefileToSystemManaged();
+        PagefileActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Success ? "GoodBrush" : "WarnBrush");
+        PagefileActionStatusText.Text = res.Message;
+        RefreshPagefilePolicyUi();
     }
 
     private void OnEndSelectedProcessClick(object sender, RoutedEventArgs e)
@@ -2801,6 +2921,8 @@ public partial class MainWindow : Window
         using (SuppressEvents())
         {
             ChkAutoRamTrim.IsChecked = cfg.AutoTrimEnabled;
+            ChkAutoRamCombine.IsChecked = cfg.CombinePagesOnAutoTrim;
+            ChkAutoRamWsl.IsChecked = cfg.AutoShutdownWslOnHighSwap;
             SliderAutoRamThreshold.Value = Math.Clamp(cfg.AutoTrimThresholdPercent, 50, 95);
             LblAutoRamThreshold.Text = $"{Math.Clamp(cfg.AutoTrimThresholdPercent, 50, 95)}%";
         }
@@ -2810,6 +2932,8 @@ public partial class MainWindow : Window
     {
         if (IsSuppressed) return;
         _profiles.Settings.RamCare.AutoTrimEnabled = ChkAutoRamTrim.IsChecked == true;
+        _profiles.Settings.RamCare.CombinePagesOnAutoTrim = ChkAutoRamCombine.IsChecked == true;
+        _profiles.Settings.RamCare.AutoShutdownWslOnHighSwap = ChkAutoRamWsl.IsChecked == true;
         _profiles.Save();
     }
 
@@ -2936,12 +3060,34 @@ public partial class MainWindow : Window
         double selfMb = RamCareService.GetSelfWorkingSetMb();
         SelfRamBadgeText.Text = $"NOX: {selfMb:F1} MB";
 
+        var swapSnap = SwapGuardService.ReadLiveSnapshot();
+        if (SwapTelemetryStripText != null && swapSnap.TotalPhysicalBytes > 0)
+        {
+            string pfText = swapSnap.PagefileTotalBytes > 0
+                ? $"{swapSnap.PagefileUsagePercent:F0}% ({swapSnap.PagefileInUseGb:F1}/{swapSnap.PagefileTotalGb:F1} GB)"
+                : "Off";
+            SwapTelemetryStripText.Text =
+                $"RAM: {swapSnap.PhysicalUsagePercent:F0}% ({swapSnap.UsedPhysicalGb:F1}/{swapSnap.TotalPhysicalGb:F1} GB)  |  Commit: {swapSnap.CommitUsagePercent:F0}% ({swapSnap.UsedCommitGb:F1}/{swapSnap.TotalCommitGb:F1} GB)  |  Pagefile: {pfText}";
+        }
+
+        var activeCaps = _ramCapService.GetActiveCaps().ToDictionary(c => c.Pid);
+        if (RamCapActiveBadgeText != null)
+        {
+            RamCapActiveBadgeText.Text = activeCaps.Count > 0
+                ? $"Active caps: {activeCaps.Count}"
+                : "Active caps: 0";
+            RamCapActiveBadgeText.Foreground = (System.Windows.Media.Brush)FindResource(activeCaps.Count > 0 ? "GoodBrush" : "TextMuted");
+        }
+
         _topRamCache.Clear();
         TopRamListBox.Items.Clear();
-        foreach (var p in RamCareService.GetTopProcesses(15))
+        foreach (var p in RamCareService.GetTopProcesses(20, _ramSortByPagedOut))
         {
             _topRamCache.Add(p);
-            TopRamListBox.Items.Add($"{p.WorkingSetMb,7:F1} MB   {p.Name}  (PID {p.Pid})");
+            string capTag = activeCaps.TryGetValue(p.Pid, out var cap)
+                ? $"  [{(cap.IsHardJobCap ? "HARD" : "SOFT")} {cap.CapMb}MB]"
+                : string.Empty;
+            TopRamListBox.Items.Add($"{p.WorkingSetMb,6:F0} MB | Swap {p.EstimatedPagedOutMb,5:F0} MB | {p.Name} ({p.Pid}){capTag}");
         }
     }
 
@@ -3269,6 +3415,11 @@ public partial class MainWindow : Window
             ChkGbPauseUpdates.IsChecked = cfg.PauseUpdateTransfers;
             ChkGbPauseSysMain.IsChecked = cfg.PauseSysMain;
             ChkGbFreezeApps.IsChecked = cfg.FreezeSelectedApps;
+            ChkGbGpuFocus.IsChecked = cfg.ForceHighPerfGpuPreference;
+            ChkGbPullGameFromPagefile.IsChecked = cfg.PullGameFromPagefile;
+            ChkGbCloseRelaunchApps.IsChecked = cfg.CloseAndRelaunchSelectedApps;
+            ChkGbAutoCloseHeavySwap.IsChecked = cfg.AutoCloseHeavySwapApps;
+            ChkGbShutdownWsl.IsChecked = cfg.ShutdownWslWhileGaming;
         }
 
         RefreshGameBoostListsUi();
@@ -3296,6 +3447,12 @@ public partial class MainWindow : Window
         {
             GameBoostFreezeListBox.Items.Add(fr);
         }
+
+        GameBoostCloseRelaunchListBox.Items.Clear();
+        foreach (var cl in cfg.AppsToCloseAndRelaunchWhileGaming)
+        {
+            GameBoostCloseRelaunchListBox.Items.Add(cl);
+        }
     }
 
     private void RefreshGameBoostRunningAppsUi()
@@ -3318,10 +3475,12 @@ public partial class MainWindow : Window
         GbKpiGameText.Text = status.IsBoosting && !string.IsNullOrEmpty(status.ActiveGameName)
             ? status.ActiveGameName
             : "None";
-        GbKpiThrottledText.Text = status.PausedServicesCount > 0 || status.FrozenAppsCount > 0
-            ? $"{status.ThrottledBackgroundCount} (+{status.PausedServicesCount}s/{status.FrozenAppsCount}f)"
+        GbKpiThrottledText.Text = status.PausedServicesCount > 0 || status.FrozenAppsCount > 0 || status.ClosedAppsCount > 0
+            ? $"{status.ThrottledBackgroundCount} (+{status.PausedServicesCount}s/{status.FrozenAppsCount}f/{status.ClosedAppsCount}c)"
             : status.ThrottledBackgroundCount.ToString();
-        GbKpiRamText.Text = $"{status.FreedRamMb:F0} MB";
+        GbKpiRamText.Text = status.PrefetchedGameMb >= 1.0
+            ? $"{status.FreedRamMb:F0} MB (+{status.PrefetchedGameMb:F0} PF)"
+            : $"{status.FreedRamMb:F0} MB";
         GbKpiTimerPowerText.Text = status.IsBoosting
             ? $"{(status.HighResTimerActive ? "1 ms" : "Std")} • {(status.PowerPlanBoosted ? "Max Perf" : "Std")}"
             : "Default";
@@ -3392,6 +3551,11 @@ public partial class MainWindow : Window
         cfg.PauseUpdateTransfers = ChkGbPauseUpdates.IsChecked == true;
         cfg.PauseSysMain = ChkGbPauseSysMain.IsChecked == true;
         cfg.FreezeSelectedApps = ChkGbFreezeApps.IsChecked == true;
+        cfg.ForceHighPerfGpuPreference = ChkGbGpuFocus.IsChecked == true;
+        cfg.PullGameFromPagefile = ChkGbPullGameFromPagefile.IsChecked == true;
+        cfg.CloseAndRelaunchSelectedApps = ChkGbCloseRelaunchApps.IsChecked == true;
+        cfg.AutoCloseHeavySwapApps = ChkGbAutoCloseHeavySwap.IsChecked == true;
+        cfg.ShutdownWslWhileGaming = ChkGbShutdownWsl.IsChecked == true;
         _profiles.Save();
 
         if (!cfg.Enabled && _gameBooster.Status.IsBoosting)
@@ -3561,6 +3725,35 @@ public partial class MainWindow : Window
     {
         int idx = GameBoostFreezeListBox.SelectedIndex;
         var list = _profiles.Settings.GameBoost.AppsToFreezeWhileGaming;
+        if (idx < 0 || idx >= list.Count) return;
+        list.RemoveAt(idx);
+        _profiles.Save();
+        RefreshGameBoostListsUi();
+    }
+
+    private void OnAddCloseRelaunchAppClick(object sender, RoutedEventArgs e)
+    {
+        string name = GameBoosterService.NormalizeProcessName(TxtAddCloseRelaunchApp.Text);
+        if (string.IsNullOrEmpty(name)) return;
+        if (GameBoosterService.IsProtectedBackgroundProcess(name))
+        {
+            GameBoostStatusText.Text = $"Refused: '{name}' is a protected OS/system/anti-cheat process.";
+            return;
+        }
+        var list = _profiles.Settings.GameBoost.AppsToCloseAndRelaunchWhileGaming;
+        if (!list.Any(x => x.Equals(name, StringComparison.OrdinalIgnoreCase)))
+        {
+            list.Add(name);
+            _profiles.Save();
+            RefreshGameBoostListsUi();
+        }
+        TxtAddCloseRelaunchApp.Text = string.Empty;
+    }
+
+    private void OnRemoveCloseRelaunchAppClick(object sender, RoutedEventArgs e)
+    {
+        int idx = GameBoostCloseRelaunchListBox.SelectedIndex;
+        var list = _profiles.Settings.GameBoost.AppsToCloseAndRelaunchWhileGaming;
         if (idx < 0 || idx >= list.Count) return;
         list.RemoveAt(idx);
         _profiles.Save();
