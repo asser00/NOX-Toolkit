@@ -119,6 +119,9 @@ pub struct PersistedTrafficStats {
     pub session_upload_bytes: u64,
     pub peak_download_bytes_per_sec: f64,
     pub peak_upload_bytes_per_sec: f64,
+    /// Preserves HourlyHistory, DailyHistory, MonthlyHistory, and any future fields written by NOXToolkit.exe
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,8 +149,15 @@ pub fn write_atomic_json<T: Serialize>(path: &Path, value: &T) -> std::io::Resul
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&tmp, json)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
+    let res = fs::rename(&tmp, path).or_else(|_| {
+        // Retry once after brief pause if NOXToolkit.exe was concurrently reading the file
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        fs::rename(&tmp, path)
+    });
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
 }
 
 pub fn load_json_or_default<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
@@ -181,5 +191,16 @@ mod tests {
         let loaded: AgentConfig = load_json_or_default(&file);
         assert!((loaded.daily_cap_gb - 42.5).abs() < 0.001);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persisted_traffic_stats_preserves_unknown_history_fields() {
+        let raw = r#"{"TodayDownloadBytes":1000,"HourlyHistory":[{"HourKey":"2026-12-26 20","DownloadBytes":500}]}"#;
+        let parsed: PersistedTrafficStats = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.today_download_bytes, 1000);
+        assert!(parsed.extra.contains_key("HourlyHistory"));
+        let reserialized = serde_json::to_string(&parsed).unwrap();
+        assert!(reserialized.contains("HourlyHistory"));
+        assert!(reserialized.contains("2026-12-26 20"));
     }
 }

@@ -76,6 +76,7 @@ public static class DiskSpaceAnalyzerService
         {
             long dirBytes = 0;
             int dirFiles = 0;
+            var localTop = new List<DiskEntrySize>(topCount + 1);
             var stack = new Stack<string>();
             stack.Push(subDir);
 
@@ -97,9 +98,11 @@ public static class DiskSpaceAnalyzerService
                             dirBytes += len;
                             dirFiles++;
                             AccumulateExt(extSizes, fi.Extension, len);
-                            if (len >= 1_048_576 || largestFiles.Count < topCount * 4)
+                            if (localTop.Count < topCount || len > localTop[^1].Bytes)
                             {
-                                largestFiles.Add(new DiskEntrySize(fi.FullName, len, 1, false));
+                                localTop.Add(new DiskEntrySize(fi.FullName, len, 1, false));
+                                localTop.Sort((a, b) => b.Bytes.CompareTo(a.Bytes));
+                                if (localTop.Count > topCount) localTop.RemoveAt(localTop.Count - 1);
                             }
                         }
                         else if (fsi is DirectoryInfo child)
@@ -111,6 +114,7 @@ public static class DiskSpaceAnalyzerService
                 catch { }
             }
 
+            foreach (var item in localTop) largestFiles.Add(item);
             topLevelSizes[subDir] = (dirBytes, dirFiles);
             Interlocked.Add(ref totalBytes, dirBytes);
             Interlocked.Add(ref totalFiles, dirFiles);

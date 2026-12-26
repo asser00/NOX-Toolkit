@@ -56,7 +56,7 @@ fn main() {
     let cfg_dir = config_dir();
     let cfg_path = cfg_dir.join("agent_config.json");
     let status_path = cfg_dir.join("agent_status.json");
-    let cfg: AgentConfig = load_json_or_default(&cfg_path);
+    let mut cfg: AgentConfig = load_json_or_default(&cfg_path);
 
     if args.iter().any(|a| a == "--self-check") {
         run_self_check(&cfg_dir, &cfg);
@@ -85,6 +85,7 @@ fn main() {
     let mut net = NetworkTracker::new(cfg_dir.clone());
     let mut booster = GameBoostState::new();
     let mut hog_guard = CpuHogGuard::new();
+    let mut tick_count: u64 = 0;
 
     #[cfg(windows)]
     let exit_event = create_exit_event();
@@ -96,6 +97,12 @@ fn main() {
         if is_exit_signaled(exit_event) {
             break;
         }
+
+        // Hot-reload agent_config.json every 5 seconds so UI changes apply without restarting NOXAgent
+        if tick_count > 0 && tick_count % 5 == 0 && cfg_path.exists() {
+            cfg = load_json_or_default(&cfg_path);
+        }
+        tick_count = tick_count.wrapping_add(1);
 
         let sample = net.poll();
         let mem = read_memory_telemetry();

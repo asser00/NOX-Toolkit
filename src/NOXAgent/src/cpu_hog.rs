@@ -1,5 +1,5 @@
 use crate::game_boost::{is_protected_process, set_process_priority};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 const PRIORITY_BELOW_NORMAL: u32 = 0x0000_4000;
@@ -50,6 +50,13 @@ impl CpuHogGuard {
         let now = Instant::now();
 
         let procs = crate::game_boost::enumerate_processes();
+        let active_pids: HashSet<u32> = procs.iter().map(|p| p.pid).collect();
+
+        // Prune exited PIDs every tick so 24/7 uptime never leaks memory or collides on PID reuse
+        self.prev_cpu_100ns.retain(|pid, _| active_pids.contains(pid));
+        self.sustained_since.retain(|pid, _| active_pids.contains(pid));
+        self.throttled_orig_prio.retain(|pid, _| active_pids.contains(pid));
+
         for p in &procs {
             if p.pid <= 4
                 || p.pid == self_pid

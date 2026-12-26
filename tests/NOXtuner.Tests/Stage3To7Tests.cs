@@ -50,6 +50,10 @@ public sealed class Stage3To7Tests
             Assert.Equal(realHash, parsed);
             Assert.True(AutoUpdateService.VerifyFileSha256(tmp, parsed!));
             Assert.False(AutoUpdateService.VerifyFileSha256(tmp, new string('0', 64)));
+            Assert.True(AutoUpdateService.IsTrustedDownloadUrl("https://github.com/asser00/NOX-Toolkit/releases/download/v4.0.1/NOXToolkit-Patch.exe"));
+            Assert.True(AutoUpdateService.IsTrustedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/foo.exe"));
+            Assert.False(AutoUpdateService.IsTrustedDownloadUrl("http://github.com/asser00/foo.exe"));
+            Assert.False(AutoUpdateService.IsTrustedDownloadUrl("https://evil.example.com/foo.exe"));
         }
         finally
         {

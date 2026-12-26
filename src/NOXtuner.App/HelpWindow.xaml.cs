@@ -141,6 +141,14 @@ public partial class HelpWindow : Window
                 "• Quick Switcher (Ctrl + Shift + M): Switch PC modes, Display profiles, Brightness, OSD, Trim RAM, or toggle Force CPU 30% in 1 second.\n" +
                 "• Minimize to Tray: Keeps NOX Toolkit running quietly in the taskbar tray (with near-zero CPU/RAM usage) when you close the window."
             ),
+            "NOX Toolbox" => (
+                "NOX Toolbox Tab — Modular On-Demand System & Daily Utilities",
+                "100% on-demand utilities that consume 0 MB RAM until opened:\n\n" +
+                "• Fast Disk Space Analyzer: Scans any drive or folder in parallel (safely skipping NTFS junctions/symlinks) to spot the largest folders and file extensions.\n\n" +
+                "• 1-Click App Updater (Winget): Lists installed apps with newer versions available and upgrades them silently with one click.\n\n" +
+                "• Boot Time & Windows Services: Reads Windows Diagnostics-Performance Event ID 100/101–109 to measure boot duration, lists running services + telemetry candidates, and safely stops non-critical services while protecting core OS/security/audio.\n\n" +
+                "• Daily Utilities (PowerToys-Style): Pin any window Always-on-Top, pick exact screen pixel colors (HEX/RGB/HSL auto-copied), and keep a lightweight pinned Clipboard History."
+            ),
             _ => (
                 "NOX Toolkit Overview",
                 "Use the grouped Left Sidebar to monitor hardware (Dashboard, Network, OSD Layout), boost & tune performance (Game Booster, Set My PC, CPU Performance, GPU Tuning), and manage system health (Display & Power, PC Care, Profiles)."

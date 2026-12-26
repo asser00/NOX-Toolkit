@@ -5138,22 +5138,38 @@ public partial class MainWindow : Window
 
     private async void OnToolboxAnalyzeBootClick(object sender, RoutedEventArgs e)
     {
-        LblBootSummary.Text = "Reading Windows boot diagnostics...";
-        var summary = await Task.Run(BootTimeAnalyzerService.Analyze);
-        string dur = summary.TotalBootDurationMs > 0 ? $"{summary.TotalBootDurationMs / 1000.0:F1}s" : "N/A";
-        LblBootSummary.Text = $"Boot: {dur} ({summary.HealthLabel}) | Enabled Startups: {summary.EnabledStartupCount}";
+        try
+        {
+            LblBootSummary.Text = "Reading Windows boot diagnostics...";
+            var summary = await Task.Run(BootTimeAnalyzerService.Analyze);
+            if (!IsLoaded) return;
+            string dur = summary.TotalBootDurationMs > 0 ? $"{summary.TotalBootDurationMs / 1000.0:F1}s" : "N/A";
+            LblBootSummary.Text = $"Boot: {dur} ({summary.HealthLabel}) | Enabled Startups: {summary.EnabledStartupCount}";
+        }
+        catch (Exception ex)
+        {
+            LblBootSummary.Text = $"Boot analysis error: {ex.Message}";
+        }
     }
 
     private async void OnToolboxScanServicesClick(object sender, RoutedEventArgs e)
     {
-        var list = await Task.Run(() => ServiceAndTaskManagerService.ListServices(onlyRunningOrCandidates: true));
-        _toolboxServicesCache.Clear();
-        _toolboxServicesCache.AddRange(list);
-        ToolboxServicesListBox.Items.Clear();
-        foreach (var s in _toolboxServicesCache)
+        try
         {
-            string tag = s.IsProtected ? "[CORE]" : (s.IsTelemetryCandidate ? "[OPT ]" : "[SVC ]");
-            ToolboxServicesListBox.Items.Add($"{tag} {s.Status,-8} | {s.ServiceName,-24} | {s.DisplayName}");
+            var list = await Task.Run(() => ServiceAndTaskManagerService.ListServices(onlyRunningOrCandidates: true));
+            if (!IsLoaded) return;
+            _toolboxServicesCache.Clear();
+            _toolboxServicesCache.AddRange(list);
+            ToolboxServicesListBox.Items.Clear();
+            foreach (var s in _toolboxServicesCache)
+            {
+                string tag = s.IsProtected ? "[CORE]" : (s.IsTelemetryCandidate ? "[OPT ]" : "[SVC ]");
+                ToolboxServicesListBox.Items.Add($"{tag} {s.Status,-8} | {s.ServiceName,-24} | {s.DisplayName}");
+            }
+        }
+        catch (Exception ex)
+        {
+            LblBootSummary.Text = $"Service scan error: {ex.Message}";
         }
     }
 
@@ -5169,27 +5185,43 @@ public partial class MainWindow : Window
 
     private async void OnToolboxPinWindowClick(object sender, RoutedEventArgs e)
     {
-        LblPickedColor.Text = "Click the target window within 2 seconds...";
-        await Task.Delay(2000);
-        var (ok, topmost) = DailyUtilitiesService.ToggleForegroundAlwaysOnTop();
-        LblPickedColor.Text = ok
-            ? (topmost ? "Pinned target window Always-on-Top." : "Unpinned target window.")
-            : "Could not toggle Always-on-Top on target window.";
+        try
+        {
+            LblPickedColor.Text = "Click the target window within 2 seconds...";
+            await Task.Delay(2000);
+            if (!IsLoaded) return;
+            var (ok, topmost) = DailyUtilitiesService.ToggleForegroundAlwaysOnTop();
+            LblPickedColor.Text = ok
+                ? (topmost ? "Pinned target window Always-on-Top." : "Unpinned target window.")
+                : "Could not toggle Always-on-Top on target window.";
+        }
+        catch (Exception ex)
+        {
+            LblPickedColor.Text = $"Pin window error: {ex.Message}";
+        }
     }
 
     private async void OnToolboxPickColorClick(object sender, RoutedEventArgs e)
     {
-        LblPickedColor.Text = "Hover over any pixel within 2 seconds...";
-        await Task.Delay(2000);
-        var c = DailyUtilitiesService.SampleColorAtCursor();
-        if (c == null)
+        try
         {
-            LblPickedColor.Text = "Could not sample screen pixel.";
-            return;
+            LblPickedColor.Text = "Hover over any pixel within 2 seconds...";
+            await Task.Delay(2000);
+            if (!IsLoaded) return;
+            var c = DailyUtilitiesService.SampleColorAtCursor();
+            if (c == null)
+            {
+                LblPickedColor.Text = "Could not sample screen pixel.";
+                return;
+            }
+            ColorSwatchBorder.Background = new SolidColorBrush(WpfColor.FromRgb(c.R, c.G, c.B));
+            LblPickedColor.Text = $"{c.Hex}  |  {c.Rgb}  |  {c.Hsl}  (copied HEX)";
+            try { System.Windows.Clipboard.SetText(c.Hex); } catch { }
         }
-        ColorSwatchBorder.Background = new SolidColorBrush(WpfColor.FromRgb(c.R, c.G, c.B));
-        LblPickedColor.Text = $"{c.Hex}  |  {c.Rgb}  |  {c.Hsl}  (copied HEX)";
-        try { System.Windows.Clipboard.SetText(c.Hex); } catch { }
+        catch (Exception ex)
+        {
+            LblPickedColor.Text = $"Color picker error: {ex.Message}";
+        }
     }
 
     private void OnToolboxCaptureClipboardClick(object sender, RoutedEventArgs e)

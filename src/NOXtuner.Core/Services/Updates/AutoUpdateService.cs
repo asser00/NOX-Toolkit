@@ -191,12 +191,22 @@ public static class AutoUpdateService
         }
     }
 
+    public static bool IsTrustedDownloadUrl(string? url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+        if (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+        return uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static async Task<(bool Ok, string Message, string? DownloadedPath)> DownloadAndVerifyAsync(
         UpdateCheckResult check,
         CancellationToken ct = default)
     {
         if (check.SelectedAsset == null)
             return (false, "No downloadable Windows installer found on this release.", null);
+        if (!IsTrustedDownloadUrl(check.SelectedAsset.DownloadUrl))
+            return (false, "Blocked untrusted download URL (must be HTTPS on github.com).", null);
 
         string tempDir = Path.Combine(Path.GetTempPath(), "NOXToolkit_Updates");
         Directory.CreateDirectory(tempDir);
