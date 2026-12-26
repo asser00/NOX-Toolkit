@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>2.7.0</Version>
-    <InformationalVersion>2.7.0 — Open-Source GPLv3, Cross-Platform Desktop Edition (Win/Mac/Linux) &amp; CI Release Pipeline</InformationalVersion>
+    <Version>2.7.1</Version>
+    <InformationalVersion>2.7.1 — Dark TabControl Foreground Fix, OSD List Scroll &amp; 1-Click Installers (Win/Mac/Linux)</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

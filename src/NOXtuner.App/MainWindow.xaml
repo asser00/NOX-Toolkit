@@ -1028,6 +1028,7 @@
                                          BorderBrush="{StaticResource BorderSubtle}"
                                          FontFamily="Consolas"
                                          FontSize="12"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                          SelectionChanged="OnSelectedLineChanged"/>
 
                                 <Separator Background="{StaticResource BorderSubtle}" Margin="0,10"/>
