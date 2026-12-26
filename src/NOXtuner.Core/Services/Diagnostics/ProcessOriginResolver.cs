@@ -17,7 +17,14 @@ public sealed class ProcessOriginResolver
 {
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const int ProcessBasicInformationClass = 0;
+    private const uint TokenQuery = 0x0008;
+    private const int TokenUserClass = 1;
+    private const int TokenElevationClass = 20;
+    private const uint Th32csSnapProcess = 0x00000002;
+    private const uint ScManagerConnect = 0x0001;
     private const uint ScManagerEnumerateService = 0x0004;
+    private const uint ServiceQueryConfigAccess = 0x0001;
+    private const uint ServiceConfigDescription = 1;
     private const uint ServiceWin32 = 0x00000030;
     private const uint ServiceActive = 0x00000001;
     private const int ScEnumProcessInfo = 0;
@@ -31,6 +38,8 @@ public sealed class ProcessOriginResolver
     private readonly Dictionary<string, (string Company, string Product)> _versionCache = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<int, string> _serviceByPid = [];
     private DateTime _lastServiceRefreshUtc = DateTime.MinValue;
+    private Dictionary<int, string> _toolhelpNamesByPid = [];
+    private DateTime _lastToolhelpRefreshUtc = DateTime.MinValue;
     private readonly ConcurrentDictionary<string, string> _dnsCache = new(StringComparer.OrdinalIgnoreCase);
 
     internal static bool IsValidParentTimestamp(long parentCreationFileTime, long childCreationFileTime) =>
@@ -62,7 +71,7 @@ public sealed class ProcessOriginResolver
 
         string hostedService = ResolveHostedServiceName(pid, name);
         var (company, product) = ResolveVersionInfo(exePath);
-        var chain = BuildLaunchChain(pid, name, createFt, parentPid, out string initiatedBy, out string category);
+        var chain = BuildLaunchChain(pid, name, createFt, parentPid, out string initiatedBy, out string category, out string parentExePath);
 
         if (!string.IsNullOrEmpty(hostedService))
         {
@@ -81,7 +90,8 @@ public sealed class ProcessOriginResolver
             initiatedBy,
             category,
             chain,
-            string.Empty);
+            string.Empty,
+            ParentExecutablePath: parentExePath);
 
         lock (_cacheLock)
         {
@@ -100,7 +110,17 @@ public sealed class ProcessOriginResolver
         var baseInfo = Resolve(pid);
         if (pid <= 4) return baseInfo;
         string cmdLine = ReadCommandLineOnDemand(pid);
-        return baseInfo with { CommandLine = cmdLine };
+        var (owner, elevated) = ReadProcessOwnerAndElevation(pid);
+        string svcSummary = !string.IsNullOrWhiteSpace(baseInfo.HostedServiceName)
+            ? QueryServiceStartupSummary(baseInfo.HostedServiceName)
+            : string.Empty;
+        return baseInfo with
+        {
+            CommandLine = cmdLine,
+            OwnerAccount = owner,
+            IsElevated = elevated,
+            ServiceStartupSummary = svcSummary
+        };
     }
 
     public IReadOnlyList<RemoteEndpointInfo> GetRemoteEndpointsForPids(IEnumerable<int> pids)
@@ -165,13 +185,15 @@ public sealed class ProcessOriginResolver
         long startCreationFt,
         int firstParentPid,
         out string initiatedBy,
-        out string category)
+        out string category,
+        out string parentExePath)
     {
         var chain = new List<string> { $"{startName} (PID {startPid})" };
         var visited = new HashSet<int> { startPid };
         int currentParentPid = firstParentPid;
         long currentChildCreateFt = startCreationFt;
         string? immediateParentName = null;
+        parentExePath = string.Empty;
         bool parentExited = false;
 
         for (int hop = 0; hop < 4 && currentParentPid > 0; hop++)
@@ -185,16 +207,35 @@ public sealed class ProcessOriginResolver
                 break;
             }
 
-            if (!TryQueryProcessCore(currentParentPid, out long parentCreateFt, out _, out string parentName, out int nextParentPid) ||
+            if (!TryQueryProcessCore(currentParentPid, out long parentCreateFt, out string pPath, out string parentName, out int nextParentPid) ||
                 !IsValidParentTimestamp(parentCreateFt, currentChildCreateFt))
             {
-                chain.Add($"Parent exited (PID {currentParentPid})");
-                if (hop == 0) parentExited = true;
+                string fallbackName = LookupToolhelpProcessName(currentParentPid);
+                if (!string.IsNullOrEmpty(fallbackName))
+                {
+                    chain.Add($"{fallbackName} (PID {currentParentPid})");
+                    immediateParentName ??= fallbackName;
+                }
+                else
+                {
+                    chain.Add($"Parent exited (PID {currentParentPid})");
+                    if (hop == 0) parentExited = true;
+                }
                 break;
             }
 
+            if (parentName.StartsWith("PID ", StringComparison.Ordinal))
+            {
+                string thName = LookupToolhelpProcessName(currentParentPid);
+                if (!string.IsNullOrEmpty(thName)) parentName = thName;
+            }
+
             chain.Add($"{parentName} (PID {currentParentPid})");
-            immediateParentName ??= parentName;
+            if (immediateParentName == null)
+            {
+                immediateParentName = parentName;
+                parentExePath = pPath;
+            }
             currentChildCreateFt = parentCreateFt;
             currentParentPid = nextParentPid;
         }
@@ -210,6 +251,11 @@ public sealed class ProcessOriginResolver
         {
             initiatedBy = "Windows System";
             category = "System / Kernel";
+        }
+        else if (immediateParentName.StartsWith("PID ", StringComparison.OrdinalIgnoreCase))
+        {
+            initiatedBy = $"Protected parent ({immediateParentName})";
+            category = "Protected / Elevated Parent";
         }
         else if (immediateParentName.Equals("explorer", StringComparison.OrdinalIgnoreCase))
         {
@@ -231,11 +277,197 @@ public sealed class ProcessOriginResolver
         }
         else
         {
-            initiatedBy = $"Launched by {immediateParentName}.exe";
+            string cleanParent = immediateParentName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                ? immediateParentName
+                : $"{immediateParentName}.exe";
+            initiatedBy = $"Launched by {cleanParent}";
             category = $"Child of {immediateParentName}";
         }
 
         return chain;
+    }
+
+    private string LookupToolhelpProcessName(int pid)
+    {
+        if (pid <= 4) return string.Empty;
+        lock (_cacheLock)
+        {
+            if ((DateTime.UtcNow - _lastToolhelpRefreshUtc).TotalSeconds >= 5.0 || !_toolhelpNamesByPid.ContainsKey(pid))
+            {
+                _toolhelpNamesByPid = QueryToolhelpProcessNames();
+                _lastToolhelpRefreshUtc = DateTime.UtcNow;
+            }
+            return _toolhelpNamesByPid.TryGetValue(pid, out var name) ? name : string.Empty;
+        }
+    }
+
+    private static Dictionary<int, string> QueryToolhelpProcessNames()
+    {
+        var map = new Dictionary<int, string>();
+        IntPtr snap = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return map;
+        try
+        {
+            var entry = new ProcessEntry32 { dwSize = (uint)Marshal.SizeOf<ProcessEntry32>() };
+            if (Process32FirstW(snap, ref entry))
+            {
+                do
+                {
+                    if (entry.th32ProcessID > 4 && !string.IsNullOrWhiteSpace(entry.szExeFile))
+                    {
+                        map[(int)entry.th32ProcessID] = Path.GetFileNameWithoutExtension(entry.szExeFile);
+                    }
+                } while (Process32NextW(snap, ref entry));
+            }
+        }
+        catch { }
+        finally { CloseHandle(snap); }
+        return map;
+    }
+
+    private static (string OwnerAccount, bool? IsElevated) ReadProcessOwnerAndElevation(int pid)
+    {
+        IntPtr hProc = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (hProc == IntPtr.Zero) return (string.Empty, null);
+        try
+        {
+            if (!OpenProcessToken(hProc, TokenQuery, out IntPtr hToken) || hToken == IntPtr.Zero)
+            {
+                return (string.Empty, null);
+            }
+            try
+            {
+                string owner = ReadTokenUserAccount(hToken);
+                bool? elevated = ReadTokenElevation(hToken);
+                return (owner, elevated);
+            }
+            finally
+            {
+                CloseHandle(hToken);
+            }
+        }
+        catch
+        {
+            return (string.Empty, null);
+        }
+        finally
+        {
+            CloseHandle(hProc);
+        }
+    }
+
+    private static string ReadTokenUserAccount(IntPtr hToken)
+    {
+        _ = GetTokenInformation(hToken, TokenUserClass, IntPtr.Zero, 0, out uint needed);
+        if (needed == 0 || needed > 4096) return string.Empty;
+
+        IntPtr buf = Marshal.AllocHGlobal((int)needed);
+        try
+        {
+            if (!GetTokenInformation(hToken, TokenUserClass, buf, needed, out _)) return string.Empty;
+            IntPtr sidPtr = Marshal.ReadIntPtr(buf);
+            if (sidPtr == IntPtr.Zero) return string.Empty;
+
+            var nameSb = new StringBuilder(128);
+            var domSb = new StringBuilder(128);
+            uint nameLen = (uint)nameSb.Capacity;
+            uint domLen = (uint)domSb.Capacity;
+            if (!LookupAccountSidW(null, sidPtr, nameSb, ref nameLen, domSb, ref domLen, out _))
+            {
+                return string.Empty;
+            }
+            string dom = domSb.ToString();
+            string usr = nameSb.ToString();
+            return string.IsNullOrEmpty(dom) ? usr : $"{dom}\\{usr}";
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    private static bool? ReadTokenElevation(IntPtr hToken)
+    {
+        int size = sizeof(uint);
+        IntPtr buf = Marshal.AllocHGlobal(size);
+        try
+        {
+            if (!GetTokenInformation(hToken, TokenElevationClass, buf, (uint)size, out _)) return null;
+            return Marshal.ReadInt32(buf) != 0;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    private static string QueryServiceStartupSummary(string hostedServiceName)
+    {
+        string shortName = PcCare.NetworkAppActionsService.ExtractPrimaryServiceShortName(hostedServiceName);
+        if (string.IsNullOrEmpty(shortName)) return string.Empty;
+
+        IntPtr scm = OpenSCManager(null, null, ScManagerConnect);
+        if (scm == IntPtr.Zero) return string.Empty;
+        try
+        {
+            IntPtr hSvc = OpenService(scm, shortName, ServiceQueryConfigAccess);
+            if (hSvc == IntPtr.Zero) return string.Empty;
+            try
+            {
+                var parts = new List<string>(3);
+
+                _ = QueryServiceConfigW(hSvc, IntPtr.Zero, 0, out uint needed);
+                if (needed > 0 && needed < 65536)
+                {
+                    IntPtr buf = Marshal.AllocHGlobal((int)needed);
+                    try
+                    {
+                        if (QueryServiceConfigW(hSvc, buf, needed, out _))
+                        {
+                            var cfg = Marshal.PtrToStructure<QueryServiceConfigStruct>(buf);
+                            string startType = cfg.dwStartType switch
+                            {
+                                0 => "Boot",
+                                1 => "System",
+                                2 => "Automatic",
+                                3 => "Manual (On-Demand / Triggered)",
+                                4 => "Disabled",
+                                _ => $"Type {cfg.dwStartType}"
+                            };
+                            parts.Add($"Startup: {startType}");
+                            string svcAcc = Marshal.PtrToStringUni(cfg.lpServiceStartName) ?? string.Empty;
+                            if (!string.IsNullOrWhiteSpace(svcAcc)) parts.Add($"LogOn: {svcAcc}");
+                        }
+                    }
+                    finally { Marshal.FreeHGlobal(buf); }
+                }
+
+                _ = QueryServiceConfig2W(hSvc, ServiceConfigDescription, IntPtr.Zero, 0, out uint descNeeded);
+                if (descNeeded > 0 && descNeeded < 65536)
+                {
+                    IntPtr descBuf = Marshal.AllocHGlobal((int)descNeeded);
+                    try
+                    {
+                        if (QueryServiceConfig2W(hSvc, ServiceConfigDescription, descBuf, descNeeded, out _))
+                        {
+                            IntPtr strPtr = Marshal.ReadIntPtr(descBuf);
+                            string? desc = Marshal.PtrToStringUni(strPtr)?.Trim();
+                            if (!string.IsNullOrWhiteSpace(desc))
+                            {
+                                if (desc.Length > 150) desc = desc[..150] + "…";
+                                parts.Add(desc);
+                            }
+                        }
+                    }
+                    finally { Marshal.FreeHGlobal(descBuf); }
+                }
+
+                return string.Join("  |  ", parts);
+            }
+            finally { CloseServiceHandle(hSvc); }
+        }
+        catch { return string.Empty; }
+        finally { CloseServiceHandle(scm); }
     }
 
     private string ResolveHostedServiceName(int pid, string processName)
@@ -663,6 +895,63 @@ public sealed class ProcessOriginResolver
 
     [DllImport("iphlpapi.dll")]
     private static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int dwOutBufLen, bool sort, int ipVersion, int tblClass, uint reserved);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ProcessEntry32
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct QueryServiceConfigStruct
+    {
+        public uint dwServiceType;
+        public uint dwStartType;
+        public uint dwErrorControl;
+        public IntPtr lpBinaryPathName;
+        public IntPtr lpLoadOrderGroup;
+        public uint dwTagId;
+        public IntPtr lpDependencies;
+        public IntPtr lpServiceStartName;
+        public IntPtr lpDisplayName;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32FirstW(IntPtr hSnapshot, ref ProcessEntry32 lppe);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32NextW(IntPtr hSnapshot, ref ProcessEntry32 lppe);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr tokenHandle, int tokenInformationClass, IntPtr tokenInformation, uint tokenInformationLength, out uint returnLength);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool LookupAccountSidW(string? lpSystemName, IntPtr lpSid, StringBuilder lpName, ref uint cchName, StringBuilder lpReferencedDomainName, ref uint cchReferencedDomainName, out int peUse);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenService(IntPtr hSCManager, string lpServiceName, uint dwDesiredAccess);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool QueryServiceConfigW(IntPtr hService, IntPtr lpServiceConfig, uint cbBufSize, out uint pcbBytesNeeded);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool QueryServiceConfig2W(IntPtr hService, uint dwInfoLevel, IntPtr lpBuffer, uint cbBufSize, out uint pcbBytesNeeded);
 
     [DllImport("iphlpapi.dll")]
     private static extern uint GetExtendedUdpTable(IntPtr pUdpTable, ref int dwOutBufLen, bool sort, int ipVersion, int tblClass, uint reserved);

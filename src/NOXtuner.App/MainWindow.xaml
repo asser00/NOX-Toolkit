@@ -567,6 +567,16 @@
                                 </Grid>
 
                                 <ListView x:Name="PerAppNetworkListView" Height="215" SelectionChanged="OnPerAppNetworkSelectionChanged" GridViewColumnHeader.Click="OnNetColumnHeaderClick">
+                                    <ListView.ContextMenu>
+                                        <ContextMenu>
+                                            <MenuItem Header="Copy App &amp; Initiator Summary" Click="OnNetCopyOriginClick"/>
+                                            <MenuItem Header="Copy Executable Path" Click="OnNetCopyExePathClick"/>
+                                            <Separator/>
+                                            <MenuItem Header="Block / Unblock Internet" Click="OnNetFirewallToggleClick"/>
+                                            <MenuItem Header="Freeze / Resume App" Click="OnNetFreezeSelectedClick"/>
+                                            <MenuItem Header="Stop Service / End Task" Click="OnNetEndTaskSelectedClick"/>
+                                        </ContextMenu>
+                                    </ListView.ContextMenu>
                                     <ListView.View>
                                         <GridView>
                                             <GridViewColumn Header="APP / SERVICE" Width="260">
@@ -622,13 +632,14 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="NetInspectorTitleText" Text="INITIATOR &amp; CONNECTIONS INSPECTOR — Select an app above" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="NetInspectorTitleText" Text="INITIATOR &amp; CONNECTIONS INSPECTOR — Select an app above" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
                                     <WrapPanel Grid.Column="1">
-                                        <Button Content="Inspect Connections" Padding="8,3" FontSize="11" Margin="0,0,5,0" Click="OnNetInspectSelectedClick"/>
-                                        <Button Content="Throttle" Padding="8,3" FontSize="11" Margin="0,0,5,0" Click="OnNetThrottleSelectedClick"/>
-                                        <Button x:Name="BtnNetFreezeToggle" Content="Freeze / Resume" Padding="8,3" FontSize="11" Margin="0,0,5,0" Click="OnNetFreezeSelectedClick"/>
-                                        <Button x:Name="BtnNetFirewallToggle" Content="Block Net" Padding="8,3" FontSize="11" Margin="0,0,5,0" Style="{StaticResource AccentButton}" Click="OnNetFirewallToggleClick"/>
-                                        <Button Content="End Task" Padding="8,3" FontSize="11" Margin="0,0,5,0" Click="OnNetEndTaskSelectedClick"/>
+                                        <Button Content="Inspect" Padding="8,3" FontSize="11" Margin="0,0,4,0" Click="OnNetInspectSelectedClick" ToolTip="Re-scan process owner, launch tree &amp; live connections"/>
+                                        <Button Content="Copy Info" Padding="8,3" FontSize="11" Margin="0,0,4,0" Click="OnNetCopyOriginClick" ToolTip="Copy full Origin &amp; Initiator details to clipboard"/>
+                                        <Button Content="Throttle" Padding="8,3" FontSize="11" Margin="0,0,4,0" Click="OnNetThrottleSelectedClick"/>
+                                        <Button x:Name="BtnNetFreezeToggle" Content="Freeze App" Padding="8,3" FontSize="11" Margin="0,0,4,0" Click="OnNetFreezeSelectedClick"/>
+                                        <Button x:Name="BtnNetFirewallToggle" Content="Block Net" Padding="8,3" FontSize="11" Margin="0,0,4,0" Style="{StaticResource AccentButton}" Click="OnNetFirewallToggleClick" ToolTip="Block/Unblock internet for this app OR Windows Service (reversible Windows Firewall rule)"/>
+                                        <Button x:Name="BtnNetEndTask" Content="End Task" Padding="8,3" FontSize="11" Margin="0,0,4,0" Click="OnNetEndTaskSelectedClick" ToolTip="Ends user app OR cleanly stops non-critical Windows Service (like DoSvc / BITS / wuauserv)"/>
                                         <Button Content="Open Folder" Padding="8,3" FontSize="11" Click="OnNetOpenFolderSelectedClick"/>
                                     </WrapPanel>
                                 </Grid>
@@ -639,15 +650,41 @@
                                         <ColumnDefinition Width="12"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <Border Grid.Column="0" Background="#11141A" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="10,8">
-                                        <TextBlock x:Name="NetOriginDetailsText"
-                                                   Text="Click any app above to see its exact Parent → Child launch chain, hosted Windows Service name, publisher/company, executable path, and full command line."
-                                                   FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap"/>
+                                    <Border Grid.Column="0" Background="#11141A" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="8,6">
+                                        <TextBox x:Name="NetOriginDetailsText"
+                                                 Text="Click any app above to see who started it (User Account, Admin/Standard, Parent → Child launch chain, Windows Service startup/trigger, executable path, and command line). Highlight any text to copy or click 'Copy Info'."
+                                                 IsReadOnly="True"
+                                                 IsReadOnlyCaretVisible="True"
+                                                 BorderThickness="0"
+                                                 Background="Transparent"
+                                                 Foreground="{StaticResource TextPrimary}"
+                                                 FontFamily="Consolas"
+                                                 FontSize="11"
+                                                 TextWrapping="Wrap"
+                                                 Height="118"
+                                                 VerticalScrollBarVisibility="Auto"/>
                                     </Border>
-                                    <Border Grid.Column="2" Background="#11141A" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                                    <Border Grid.Column="2" Background="#11141A" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="10,7">
                                         <StackPanel>
-                                            <TextBlock Text="ACTIVE REMOTE CONNECTIONS (IP : PORT / DOMAIN)" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMuted}" Margin="0,0,0,4"/>
-                                            <ListBox x:Name="NetRemoteConnectionsListBox" Height="90" BorderThickness="0" Background="Transparent" FontFamily="Consolas" FontSize="10.5"/>
+                                            <Grid Margin="0,0,0,5">
+                                                <TextBlock Text="ACTIVE REMOTE CONNECTIONS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                                    <Button Content="Copy IP" Padding="6,2" FontSize="10" Margin="0,0,4,0" Click="OnNetCopySelectedIpClick" ToolTip="Copy selected remote IP address to clipboard"/>
+                                                    <Button Content="Copy All" Padding="6,2" FontSize="10" Margin="0,0,4,0" Click="OnNetCopyAllConnectionsClick" ToolTip="Copy all listed connections to clipboard"/>
+                                                    <Button x:Name="BtnNetBlockIp" Content="Block IP" Padding="7,2" FontSize="10" Style="{StaticResource AccentButton}" Click="OnNetBlockSelectedIpClick" ToolTip="Block/Unblock selected remote IP in Windows Firewall (works for ANY process!)"/>
+                                                </StackPanel>
+                                            </Grid>
+                                            <ListBox x:Name="NetRemoteConnectionsListBox" Height="94" BorderThickness="0" Background="Transparent" FontFamily="Consolas" FontSize="10.5" SelectionChanged="OnNetRemoteConnectionSelectionChanged">
+                                                <ListBox.ContextMenu>
+                                                    <ContextMenu>
+                                                        <MenuItem Header="Copy IP Address" Click="OnNetCopySelectedIpClick"/>
+                                                        <MenuItem Header="Copy Full Line" Click="OnNetCopySelectedConnLineClick"/>
+                                                        <MenuItem Header="Copy All Connections" Click="OnNetCopyAllConnectionsClick"/>
+                                                        <Separator/>
+                                                        <MenuItem Header="Block / Unblock Remote IP" Click="OnNetBlockSelectedIpClick"/>
+                                                    </ContextMenu>
+                                                </ListBox.ContextMenu>
+                                            </ListBox>
                                         </StackPanel>
                                     </Border>
                                 </Grid>

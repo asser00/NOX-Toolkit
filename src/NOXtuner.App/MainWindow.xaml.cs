@@ -73,6 +73,7 @@ public partial class MainWindow : Window
     private readonly List<CpuTargetProcess> _forceTargetCache = [];
     private readonly List<(int Pid, string Name, double WorkingSetMb)> _gameBoostRunningCache = [];
     private readonly List<PerAppTrafficRow> _perAppNetCache = [];
+    private readonly List<(string RemoteIp, string DisplayLine)> _remoteConnCache = [];
     private string? _selectedNetGroupKey;
     private string _netSortColumn = "DOWN/s";
     private bool _netSortDescending = true;
@@ -3846,7 +3847,7 @@ public partial class MainWindow : Window
 
         IEnumerable<PerAppTrafficRow> query = _perAppNetwork.GetSnapshot(
             pids => _networkActions.IsAnyPidSuspended(pids),
-            exe => _networkActions.IsFirewallBlocked(exe));
+            (exe, svc) => _networkActions.IsRowFirewallBlocked(exe, svc));
 
         string filter = TxtNetFilter?.Text?.Trim() ?? string.Empty;
         if (!string.IsNullOrEmpty(filter))
@@ -3939,6 +3940,7 @@ public partial class MainWindow : Window
         _selectedNetGroupKey = row.GroupKey;
         BtnNetFreezeToggle.Content = row.IsSuspended ? "Resume App" : "Freeze App";
         BtnNetFirewallToggle.Content = row.IsFirewallBlocked ? "Unblock Net" : "Block Net";
+        BtnNetEndTask.Content = !string.IsNullOrWhiteSpace(row.HostedServiceName) ? "Stop Service" : "End Task";
         InspectSelectedNetAppAsync(row);
     }
 
@@ -3956,7 +3958,8 @@ public partial class MainWindow : Window
     private void InspectSelectedNetAppAsync(PerAppTrafficRow row)
     {
         NetInspectorTitleText.Text = $"INSPECTING: {row.DisplayName}";
-        NetOriginDetailsText.Text = "Resolving full parent launch chain, command line & live TCP/UDP endpoints...";
+        NetOriginDetailsText.Text = "Resolving process owner, launch tree, service triggers & live TCP/UDP endpoints...";
+        _remoteConnCache.Clear();
         NetRemoteConnectionsListBox.Items.Clear();
 
         int primaryPid = row.ActivePids.Length > 0 ? row.ActivePids[0] : 0;
@@ -3967,7 +3970,7 @@ public partial class MainWindow : Window
         {
             var detailed = primaryPid > 0 ? resolver.InspectDetailed(primaryPid) : null;
             var endpoints = resolver.GetRemoteEndpointsForPids(allPids);
-            var enriched = new List<string>(endpoints.Count);
+            var enriched = new List<(string RemoteIp, string DisplayLine)>(endpoints.Count);
             int dnsLookups = 0;
 
             foreach (var ep in endpoints)
@@ -3980,7 +3983,8 @@ public partial class MainWindow : Window
                 }
                 string remoteTxt = ep.RemotePort > 0 ? $"{ep.RemoteAddress}:{ep.RemotePort}" : ep.RemoteAddress;
                 string hostPart = !string.IsNullOrEmpty(host) ? $" ({host})" : "";
-                enriched.Add($"{ep.Protocol,-4} :{ep.LocalPort,-5} → {remoteTxt}{hostPart} [{ep.State}]");
+                string ipBlockTag = _networkActions.IsIpFirewallBlocked(ep.RemoteAddress) ? "[BLOCKED] " : "";
+                enriched.Add((ep.RemoteAddress, $"{ipBlockTag}{ep.Protocol,-4} :{ep.LocalPort,-5} → {remoteTxt}{hostPart} [{ep.State}]"));
             }
             return (Detailed: detailed, Endpoints: enriched);
         }).ContinueWith(t =>
@@ -3989,14 +3993,39 @@ public partial class MainWindow : Window
             var (detailed, endpoints) = t.Result;
             var sb = new System.Text.StringBuilder();
             sb.AppendLine($"App: {row.DisplayName}  ({row.OriginCategory})");
-            sb.AppendLine($"Initiated By: {row.InitiatedBySummary}");
+            sb.AppendLine($"Started By: {row.InitiatedBySummary}");
+            if (detailed != null && (!string.IsNullOrWhiteSpace(detailed.OwnerAccount) || detailed.IsElevated.HasValue))
+            {
+                string acct = string.IsNullOrWhiteSpace(detailed.OwnerAccount) ? "Unknown" : detailed.OwnerAccount;
+                string elev = detailed.IsElevated.HasValue ? (detailed.IsElevated.Value ? "Elevated (Admin)" : "Standard User") : "Unknown";
+                sb.AppendLine($"Account: {acct}  |  Privilege: {elev}");
+            }
+            if (detailed != null && detailed.CreationFileTime > 0)
+            {
+                try
+                {
+                    var startedLocal = DateTime.FromFileTime(detailed.CreationFileTime);
+                    var age = DateTime.Now - startedLocal;
+                    string ageTxt = age.TotalHours >= 1 ? $"{age.TotalHours:F1}h ago" : (age.TotalMinutes >= 1 ? $"{age.TotalMinutes:F0}m ago" : $"{Math.Max(0, age.TotalSeconds):F0}s ago");
+                    sb.AppendLine($"Started At: {startedLocal:HH:mm:ss} ({ageTxt})");
+                }
+                catch { }
+            }
             if (detailed != null && detailed.LaunchChain.Count > 0)
             {
                 sb.AppendLine($"Launch Chain: {string.Join(" → ", detailed.LaunchChain)}");
             }
+            if (detailed != null && !string.IsNullOrWhiteSpace(detailed.ParentExecutablePath))
+            {
+                sb.AppendLine($"Parent Path: {detailed.ParentExecutablePath}");
+            }
             if (!string.IsNullOrWhiteSpace(row.HostedServiceName))
             {
                 sb.AppendLine($"Windows Service: {row.HostedServiceName}");
+            }
+            if (detailed != null && !string.IsNullOrWhiteSpace(detailed.ServiceStartupSummary))
+            {
+                sb.AppendLine($"Service Trigger/Config: {detailed.ServiceStartupSummary}");
             }
             if (!string.IsNullOrWhiteSpace(row.CompanyName))
             {
@@ -4008,7 +4037,7 @@ public partial class MainWindow : Window
             }
             if (detailed != null && !string.IsNullOrWhiteSpace(detailed.CommandLine))
             {
-                string cmd = detailed.CommandLine.Length > 220 ? detailed.CommandLine[..220] + "…" : detailed.CommandLine;
+                string cmd = detailed.CommandLine.Length > 280 ? detailed.CommandLine[..280] + "…" : detailed.CommandLine;
                 sb.AppendLine($"CmdLine: {cmd}");
             }
             sb.Append($"PIDs: {(row.ActivePids.Length > 0 ? string.Join(", ", row.ActivePids.Take(8)) : "Exited")}  |  Peak: ↓{NetworkFormatHelper.FormatSpeed(row.PeakDownloadBytesPerSec)} / ↑{NetworkFormatHelper.FormatSpeed(row.PeakUploadBytesPerSec)}");
@@ -4016,6 +4045,7 @@ public partial class MainWindow : Window
             NetInspectorTitleText.Text = $"ORIGIN INSPECTOR — {row.DisplayName}";
             NetOriginDetailsText.Text = sb.ToString();
 
+            _remoteConnCache.Clear();
             NetRemoteConnectionsListBox.Items.Clear();
             if (endpoints.Count == 0)
             {
@@ -4023,11 +4053,131 @@ public partial class MainWindow : Window
             }
             else
             {
-                foreach (var line in endpoints)
+                foreach (var item in endpoints)
                 {
-                    NetRemoteConnectionsListBox.Items.Add(line);
+                    _remoteConnCache.Add(item);
+                    NetRemoteConnectionsListBox.Items.Add(item.DisplayLine);
                 }
             }
+            UpdateBlockIpButtonText();
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private void OnNetCopyOriginClick(object sender, RoutedEventArgs e)
+    {
+        string text = NetOriginDetailsText?.Text ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        try
+        {
+            System.Windows.Clipboard.SetText(text);
+            NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
+            NetActionStatusText.Text = "Copied full Origin & Initiator info to clipboard.";
+        }
+        catch (Exception ex)
+        {
+            NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("WarnBrush");
+            NetActionStatusText.Text = $"Clipboard copy failed: {ex.Message}";
+        }
+    }
+
+    private void OnNetCopyExePathClick(object sender, RoutedEventArgs e)
+    {
+        var row = GetSelectedNetRow();
+        if (row == null || string.IsNullOrWhiteSpace(row.ExecutablePath)) return;
+        try
+        {
+            System.Windows.Clipboard.SetText(row.ExecutablePath);
+            NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
+            NetActionStatusText.Text = $"Copied path: {row.ExecutablePath}";
+        }
+        catch { }
+    }
+
+    private void UpdateBlockIpButtonText()
+    {
+        if (BtnNetBlockIp == null) return;
+        int idx = NetRemoteConnectionsListBox.SelectedIndex;
+        if (idx >= 0 && idx < _remoteConnCache.Count && _networkActions.IsIpFirewallBlocked(_remoteConnCache[idx].RemoteIp))
+        {
+            BtnNetBlockIp.Content = "Unblock IP";
+        }
+        else
+        {
+            BtnNetBlockIp.Content = "Block IP";
+        }
+    }
+
+    private void OnNetRemoteConnectionSelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        UpdateBlockIpButtonText();
+
+    private void OnNetCopySelectedIpClick(object sender, RoutedEventArgs e)
+    {
+        int idx = NetRemoteConnectionsListBox.SelectedIndex;
+        if (idx < 0 || idx >= _remoteConnCache.Count)
+        {
+            NetActionStatusText.Text = "Select an active remote connection on the right first.";
+            return;
+        }
+        string ip = _remoteConnCache[idx].RemoteIp;
+        try
+        {
+            System.Windows.Clipboard.SetText(ip);
+            NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
+            NetActionStatusText.Text = $"Copied remote IP '{ip}' to clipboard.";
+        }
+        catch { }
+    }
+
+    private void OnNetCopySelectedConnLineClick(object sender, RoutedEventArgs e)
+    {
+        int idx = NetRemoteConnectionsListBox.SelectedIndex;
+        if (idx < 0 || idx >= _remoteConnCache.Count) return;
+        try
+        {
+            System.Windows.Clipboard.SetText(_remoteConnCache[idx].DisplayLine);
+            NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
+            NetActionStatusText.Text = "Copied connection line to clipboard.";
+        }
+        catch { }
+    }
+
+    private void OnNetCopyAllConnectionsClick(object sender, RoutedEventArgs e)
+    {
+        if (_remoteConnCache.Count == 0)
+        {
+            NetActionStatusText.Text = "No active remote connections to copy.";
+            return;
+        }
+        try
+        {
+            System.Windows.Clipboard.SetText(string.Join(Environment.NewLine, _remoteConnCache.Select(c => c.DisplayLine)));
+            NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
+            NetActionStatusText.Text = $"Copied {_remoteConnCache.Count} remote connection(s) to clipboard.";
+        }
+        catch { }
+    }
+
+    private void OnNetBlockSelectedIpClick(object sender, RoutedEventArgs e)
+    {
+        int idx = NetRemoteConnectionsListBox.SelectedIndex;
+        if (idx < 0 || idx >= _remoteConnCache.Count)
+        {
+            NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("WarnBrush");
+            NetActionStatusText.Text = "Click a remote connection in the right box first to block its IP.";
+            return;
+        }
+        string ip = _remoteConnCache[idx].RemoteIp;
+        NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+        NetActionStatusText.Text = $"Updating Windows Firewall rule for remote IP {ip}...";
+
+        Task.Run(() => _networkActions.ToggleFirewallBlockIp(ip)).ContinueWith(t =>
+        {
+            if (t.IsFaulted || _allowClose) return;
+            var res = t.Result;
+            NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Success ? "GoodBrush" : "WarnBrush");
+            NetActionStatusText.Text = res.Message;
+            var row = GetSelectedNetRow();
+            if (row != null) InspectSelectedNetAppAsync(row);
         }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
@@ -4168,20 +4318,48 @@ public partial class MainWindow : Window
         NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
         NetActionStatusText.Text = $"Updating Windows Firewall rule for {row.DisplayName}...";
 
-        Task.Run(() => _networkActions.ToggleFirewallBlock(row.ExecutablePath, row.DisplayName)).ContinueWith(t =>
+        Task.Run(() => _networkActions.ToggleFirewallBlockForRow(row.ExecutablePath, row.HostedServiceName, row.DisplayName)).ContinueWith(t =>
         {
             if (t.IsFaulted || _allowClose) return;
             var res = t.Result;
             NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Success ? "GoodBrush" : "WarnBrush");
             NetActionStatusText.Text = res.Message;
             RefreshPerAppNetworkListUi(force: true);
+            var refreshed = GetSelectedNetRow();
+            if (refreshed != null)
+            {
+                BtnNetFirewallToggle.Content = refreshed.IsFirewallBlocked ? "Unblock Net" : "Block Net";
+            }
         }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private void OnNetEndTaskSelectedClick(object sender, RoutedEventArgs e)
     {
         var row = GetSelectedNetRow();
-        if (row == null || row.ActivePids.Length == 0) return;
+        if (row == null) return;
+
+        // If this is a Windows Service (e.g. Delivery Optimization / DoSvc), cleanly stop that exact service via SCM!
+        if (!string.IsNullOrWhiteSpace(row.HostedServiceName))
+        {
+            NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+            NetActionStatusText.Text = $"Stopping Windows Service '{row.HostedServiceName}'...";
+            string svcName = row.HostedServiceName;
+            Task.Run(() => NetworkAppActionsService.StopWindowsServiceSafe(svcName)).ContinueWith(t =>
+            {
+                if (t.IsFaulted || _allowClose) return;
+                var res = t.Result;
+                NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Success ? "GoodBrush" : "WarnBrush");
+                NetActionStatusText.Text = res.Message;
+                RefreshPerAppNetworkListUi(force: true);
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+            return;
+        }
+
+        if (row.ActivePids.Length == 0)
+        {
+            NetActionStatusText.Text = $"{row.DisplayName} has no active PIDs running.";
+            return;
+        }
         int ended = 0;
         string lastMsg = string.Empty;
         foreach (int pid in row.ActivePids)

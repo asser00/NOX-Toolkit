@@ -140,7 +140,7 @@ public sealed class PerAppNetworkMonitor : IDisposable
 
     public IReadOnlyList<PerAppTrafficRow> GetSnapshot(
         Func<IEnumerable<int>, bool>? isAnyPidSuspended = null,
-        Func<string, bool>? isExeBlocked = null)
+        Func<string, string, bool>? isRowBlocked = null)
     {
         DateTime nowUtc = DateTime.UtcNow;
         var rows = new List<PerAppTrafficRow>();
@@ -168,7 +168,7 @@ public sealed class PerAppNetworkMonitor : IDisposable
 
                 int[] pids = [.. b.ActivePids];
                 bool suspended = isAnyPidSuspended != null && pids.Length > 0 && isAnyPidSuspended(pids);
-                bool blocked = isExeBlocked != null && !string.IsNullOrEmpty(b.ExecutablePath) && isExeBlocked(b.ExecutablePath);
+                bool blocked = isRowBlocked != null && isRowBlocked(b.ExecutablePath, b.HostedServiceName);
 
                 rows.Add(new PerAppTrafficRow(
                     b.GroupKey,

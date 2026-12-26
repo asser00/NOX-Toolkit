@@ -106,7 +106,11 @@ public sealed record ProcessOriginInfo(
     string InitiatedBySummary,
     string OriginCategory,
     IReadOnlyList<string> LaunchChain,
-    string CommandLine);
+    string CommandLine,
+    string OwnerAccount = "",
+    bool? IsElevated = null,
+    string ParentExecutablePath = "",
+    string ServiceStartupSummary = "");
 
 public sealed record PerAppTrafficRow(
     string GroupKey,

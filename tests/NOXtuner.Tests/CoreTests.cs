@@ -2492,6 +2492,58 @@ public class Phase2LiveFeatureTests
             SwapGuardService.MergeHighPerfGpuPreferenceValue("SwapEffectUpgradeEnable=1;GpuPreference=0;"));
     }
 
+    [Fact]
+    public void NetworkAppActions_ExtractsServiceShortNameProtectsCoreServicesAndValidatesIpBlocks()
+    {
+        Assert.Equal("DoSvc", NetworkAppActionsService.ExtractPrimaryServiceShortName("Delivery Optimization (DoSvc)"));
+        Assert.Equal("Dhcp", NetworkAppActionsService.ExtractPrimaryServiceShortName("DHCP Client (Dhcp) (+3 services)"));
+        Assert.Equal("wuauserv", NetworkAppActionsService.ExtractPrimaryServiceShortName("Windows Update (wuauserv), BITS (BITS)"));
+        Assert.Equal("BITS", NetworkAppActionsService.ExtractPrimaryServiceShortName("BITS"));
+
+        // Noisy background services MUST be allowed to stop/firewall-block
+        Assert.False(NetworkAppActionsService.IsServiceProtectedFromStopOrBlock("DoSvc"));
+        Assert.False(NetworkAppActionsService.IsServiceProtectedFromStopOrBlock("BITS"));
+        Assert.False(NetworkAppActionsService.IsServiceProtectedFromStopOrBlock("wuauserv"));
+        Assert.False(NetworkAppActionsService.IsServiceProtectedFromStopOrBlock("DiagTrack"));
+        Assert.False(NetworkAppActionsService.IsServiceProtectedFromStopOrBlock("WSearch"));
+
+        // Core OS/firewall/network/audio/security services MUST remain protected
+        Assert.True(NetworkAppActionsService.IsServiceProtectedFromStopOrBlock("mpssvc"));
+        Assert.True(NetworkAppActionsService.IsServiceProtectedFromStopOrBlock("Dhcp"));
+        Assert.True(NetworkAppActionsService.IsServiceProtectedFromStopOrBlock("WinDefend"));
+        Assert.True(NetworkAppActionsService.IsServiceProtectedFromStopOrBlock("RpcSs"));
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_NetAct_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var actions = new NetworkAppActionsService(tempDir);
+            Assert.False(actions.ToggleFirewallBlockIp("127.0.0.1").Success);
+            Assert.False(actions.ToggleFirewallBlockIp("::1").Success);
+            Assert.False(actions.ToggleFirewallBlockIp("0.0.0.0").Success);
+            Assert.False(actions.ToggleFirewallBlockIp("*").Success);
+            Assert.False(actions.ToggleFirewallBlockIp("not-an-ip").Success);
+            Assert.False(actions.ToggleFirewallBlockService("mpssvc", "Windows Firewall").Success);
+            Assert.False(NetworkAppActionsService.StopWindowsServiceSafe("WinDefend").Success);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ProcessOriginResolver_InspectDetailedResolvesOwnerAccountAndCleanInitiator()
+    {
+        var resolver = new ProcessOriginResolver();
+        var info = resolver.InspectDetailed(Environment.ProcessId);
+
+        Assert.False(string.IsNullOrWhiteSpace(info.OwnerAccount));
+        Assert.NotNull(info.IsElevated);
+        Assert.DoesNotContain("PID ", info.InitiatedBySummary + ".exe");
+        Assert.DoesNotContain(".exe.exe", info.InitiatedBySummary, StringComparison.OrdinalIgnoreCase);
+    }
+
     private sealed class MockFanTuningProvider : IGpuTuningProvider
     {
         public int ManualSetCalls { get; private set; }
