@@ -14,7 +14,7 @@ public sealed class SingleInstanceGuard : IDisposable
     private EventWaitHandle? _activateEvent;
     private RegisteredWaitHandle? _waitRegistration;
     private bool _ownsMutex;
-    private bool _disposed;
+    private int _disposed;
 
     public bool IsPrimaryInstance => _ownsMutex;
 
@@ -55,23 +55,36 @@ public sealed class SingleInstanceGuard : IDisposable
 
         if (_ownsMutex)
         {
-            _activateEvent = new EventWaitHandle(
-                initialState: false,
-                mode: EventResetMode.AutoReset,
-                name: _activateEventName);
+            try
+            {
+                _activateEvent = new EventWaitHandle(
+                    initialState: false,
+                    mode: EventResetMode.AutoReset,
+                    name: _activateEventName);
 
-            _waitRegistration = ThreadPool.RegisterWaitForSingleObject(
-                _activateEvent,
-                static (state, timedOut) =>
-                {
-                    if (!timedOut && state is SingleInstanceGuard self && !self._disposed)
+                _waitRegistration = ThreadPool.RegisterWaitForSingleObject(
+                    _activateEvent,
+                    static (state, timedOut) =>
                     {
-                        self.ActivationRequested?.Invoke();
-                    }
-                },
-                this,
-                Timeout.Infinite,
-                executeOnlyOnce: false);
+                        if (!timedOut && state is SingleInstanceGuard self && Volatile.Read(ref self._disposed) == 0)
+                        {
+                            self.ActivationRequested?.Invoke();
+                        }
+                    },
+                    this,
+                    Timeout.Infinite,
+                    executeOnlyOnce: false);
+            }
+            catch
+            {
+                try { _activateEvent?.Dispose(); } catch { }
+                _activateEvent = null;
+                try { _mutex?.ReleaseMutex(); } catch { }
+                try { _mutex?.Dispose(); } catch { }
+                _mutex = null;
+                _ownsMutex = false;
+                throw;
+            }
         }
     }
 
@@ -97,17 +110,24 @@ public sealed class SingleInstanceGuard : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
         try
         {
             if (_waitRegistration != null)
             {
-                using var waitDone = new ManualResetEvent(false);
+                var waitDone = new ManualResetEvent(false);
                 if (_waitRegistration.Unregister(waitDone))
                 {
-                    _ = waitDone.WaitOne(200);
+                    if (waitDone.WaitOne(200))
+                    {
+                        waitDone.Dispose();
+                    }
+                    // If WaitOne timed out, do NOT dispose waitDone while ThreadPool still holds a reference to signal it
+                }
+                else
+                {
+                    waitDone.Dispose();
                 }
             }
         }

@@ -18,6 +18,8 @@ public partial class QuickSwitcherWindow : Window
     private System.Windows.Threading.DispatcherTimer? _brightnessDebounce;
     private int _pendingBrightness;
     private bool _suppress;
+    private bool _isClosing;
+    private bool _cpuToggleBusy;
 
     private static readonly string[] FeaturedDisplayProfileNames =
     [
@@ -48,21 +50,23 @@ public partial class QuickSwitcherWindow : Window
         _toggleOsd = toggleOsd;
         _trimRamAsync = trimRamAsync;
 
-        RebuildModeButtons();
-        RebuildDisplayProfileButtons();
-        UpdateForceCpuButton();
-        LoadBrightness();
+        Closing += (_, _) => _isClosing = true;
         Closed += (_, _) => _brightnessDebounce?.Stop();
     }
 
     public void RefreshAndShow()
     {
+        if (_isClosing) return;
         RebuildModeButtons();
         RebuildDisplayProfileButtons();
         UpdateForceCpuButton();
-        LoadBrightness();
+        LoadBrightnessAsync();
         StatusText.Text = string.Empty;
         Show();
+        UpdateLayout();
+        var wa = SystemParameters.WorkArea;
+        Left = wa.Left + Math.Max(0, (wa.Width - ActualWidth) / 2.0);
+        Top = wa.Top + Math.Max(0, (wa.Height - ActualHeight) / 2.0);
         Activate();
         Focus();
     }
@@ -116,8 +120,22 @@ public partial class QuickSwitcherWindow : Window
 
     private void OnQuickForceCpuClick(object sender, RoutedEventArgs e)
     {
-        StatusText.Text = _toggleCpuForce();
-        UpdateForceCpuButton();
+        if (_cpuToggleBusy) return;
+        _cpuToggleBusy = true;
+        BtnQuickForceCpu.IsEnabled = false;
+        StatusText.Text = "Applying CPU cap...";
+
+        Task.Run(_toggleCpuForce).ContinueWith(t =>
+        {
+            _cpuToggleBusy = false;
+            if (_isClosing) return;
+            BtnQuickForceCpu.IsEnabled = true;
+            if (!t.IsFaulted)
+            {
+                StatusText.Text = t.Result;
+            }
+            UpdateForceCpuButton();
+        }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private void RebuildModeButtons()
@@ -142,26 +160,37 @@ public partial class QuickSwitcherWindow : Window
         }
     }
 
-    private void LoadBrightness()
+    private void LoadBrightnessAsync()
     {
-        _suppress = true;
-        try
+        Task.Run<IReadOnlyList<DetectedDisplay>>(() =>
         {
-            var displays = ScreenBrightnessService.DetectAllDisplays();
-            if (displays.Count > 0)
+            try { return ScreenBrightnessService.DetectAllDisplays(); }
+            catch { return []; }
+        }).ContinueWith(t =>
+        {
+            if (_isClosing || t.IsFaulted) return;
+            _suppress = true;
+            try
             {
-                SliderQuickBrightness.Value = displays[0].CurrentBrightnessPercent;
-                LblQuickBrightness.Text = $"{displays[0].CurrentBrightnessPercent}%";
-                SliderQuickBrightness.IsEnabled = true;
+                var displays = t.Result;
+                if (displays.Count > 0)
+                {
+                    SliderQuickBrightness.Value = displays[0].CurrentBrightnessPercent;
+                    LblQuickBrightness.Text = $"{displays[0].CurrentBrightnessPercent}%";
+                    SliderQuickBrightness.IsEnabled = true;
+                }
+                else
+                {
+                    SliderQuickBrightness.IsEnabled = false;
+                    LblQuickBrightness.Text = "N/A";
+                }
             }
-            else
+            catch { }
+            finally
             {
-                SliderQuickBrightness.IsEnabled = false;
-                LblQuickBrightness.Text = "N/A";
+                _suppress = false;
             }
-        }
-        catch { }
-        _suppress = false;
+        }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private void OnBrightnessChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -217,6 +246,7 @@ public partial class QuickSwitcherWindow : Window
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
+        if (_isClosing) return;
         Hide();
     }
 }

@@ -90,6 +90,7 @@ public sealed class NvmlNative : IDisposable
     private const string NvmlDll = "nvml.dll";
     private readonly object _nativeLock = new();
     private bool _initialized;
+    private bool _ownsNvmlInit;
     private IntPtr _deviceHandle;
     private bool _disposed;
 
@@ -121,14 +122,13 @@ public sealed class NvmlNative : IDisposable
             }
 
             _initialized = true;
+            _ownsNvmlInit = initResult == NvmlReturn.Success;
 
             var devResult = nvmlDeviceGetHandleByIndex_v2(gpuIndex, out _deviceHandle);
             if (devResult != NvmlReturn.Success || _deviceHandle == IntPtr.Zero)
             {
                 LastError = $"nvmlDeviceGetHandleByIndex_v2 failed: {devResult}";
-                try { nvmlShutdown(); } catch { }
-                _initialized = false;
-                _deviceHandle = IntPtr.Zero;
+                CleanupPartialInitUnlocked();
                 return false;
             }
 
@@ -142,30 +142,51 @@ public sealed class NvmlNative : IDisposable
                 DeviceName = "NVIDIA GPU";
             }
 
-            if (nvmlDeviceGetPowerManagementDefaultLimit(_deviceHandle, out uint defLimit) == NvmlReturn.Success)
+            try
             {
-                DefaultPowerLimitMw = defLimit;
+                if (nvmlDeviceGetPowerManagementDefaultLimit(_deviceHandle, out uint defLimit) == NvmlReturn.Success)
+                {
+                    DefaultPowerLimitMw = defLimit;
+                }
             }
+            catch { }
 
-            if (nvmlDeviceGetPowerManagementLimitConstraints(_deviceHandle, out uint minLimit, out uint maxLimit) == NvmlReturn.Success)
+            try
             {
-                MinPowerLimitMw = minLimit;
-                MaxPowerLimitMw = maxLimit;
+                if (nvmlDeviceGetPowerManagementLimitConstraints(_deviceHandle, out uint minLimit, out uint maxLimit) == NvmlReturn.Success)
+                {
+                    MinPowerLimitMw = minLimit;
+                    MaxPowerLimitMw = maxLimit;
+                }
             }
+            catch { }
 
             return true;
         }
         catch (DllNotFoundException)
         {
             LastError = "nvml.dll not found on this system.";
+            CleanupPartialInitUnlocked();
             return false;
         }
         catch (Exception ex)
         {
             LastError = ex.Message;
+            CleanupPartialInitUnlocked();
             return false;
         }
         }
+    }
+
+    private void CleanupPartialInitUnlocked()
+    {
+        if (_initialized && _ownsNvmlInit)
+        {
+            try { nvmlShutdown(); } catch { }
+        }
+        _initialized = false;
+        _ownsNvmlInit = false;
+        _deviceHandle = IntPtr.Zero;
     }
 
     public NvmlSnapshot? ReadSnapshot()
@@ -182,17 +203,22 @@ public sealed class NvmlNative : IDisposable
                 uint gfxClk = 0, memClk = 0, powerMw = 0, powerLimitMw = 0, temp = 0, fan = 0;
                 bool hasPower = false, hasTemp = false, hasFan = false;
 
-                nvmlDeviceGetClockInfo(_deviceHandle, NvmlClockType.Graphics, out gfxClk);
-                nvmlDeviceGetClockInfo(_deviceHandle, NvmlClockType.Mem, out memClk);
+                if (nvmlDeviceGetClockInfo(_deviceHandle, NvmlClockType.Graphics, out uint tmpGfx) == NvmlReturn.Success)
+                    gfxClk = tmpGfx;
+                if (nvmlDeviceGetClockInfo(_deviceHandle, NvmlClockType.Mem, out uint tmpMem) == NvmlReturn.Success)
+                    memClk = tmpMem;
 
                 if (nvmlDeviceGetPowerUsage(_deviceHandle, out powerMw) == NvmlReturn.Success)
                 {
                     hasPower = true;
                 }
 
-                nvmlDeviceGetPowerManagementLimit(_deviceHandle, out powerLimitMw);
+                if (nvmlDeviceGetPowerManagementLimit(_deviceHandle, out uint tmpLimit) == NvmlReturn.Success)
+                    powerLimitMw = tmpLimit;
 
-                nvmlDeviceGetUtilizationRates(_deviceHandle, out var util);
+                NvmlUtilization util = default;
+                if (nvmlDeviceGetUtilizationRates(_deviceHandle, out var tmpUtil) == NvmlReturn.Success)
+                    util = tmpUtil;
 
                 if (nvmlDeviceGetTemperature(_deviceHandle, NvmlTemperatureSensor.Gpu, out temp) == NvmlReturn.Success)
                 {
@@ -204,7 +230,9 @@ public sealed class NvmlNative : IDisposable
                     hasFan = true;
                 }
 
-                nvmlDeviceGetMemoryInfo(_deviceHandle, out var memInfo);
+                NvmlMemory memInfo = default;
+                if (nvmlDeviceGetMemoryInfo(_deviceHandle, out var tmpMemInfo) == NvmlReturn.Success)
+                    memInfo = tmpMemInfo;
 
                 return new NvmlSnapshot(
                     DeviceName,
@@ -299,17 +327,7 @@ public sealed class NvmlNative : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-
-            if (_initialized)
-            {
-                try
-                {
-                    nvmlShutdown();
-                }
-                catch { }
-                _initialized = false;
-                _deviceHandle = IntPtr.Zero;
-            }
+            CleanupPartialInitUnlocked();
         }
     }
 

@@ -35,24 +35,33 @@ public sealed class CpuForceLimiterService : IDisposable
     private const uint JobObjectCpuRateControlHardCap = 0x4;
     private const uint ProcessSetQuota = 0x0100;
     private const uint ProcessTerminate = 0x0001;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
 
     private static readonly HashSet<string> ProtectedProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "System", "Idle", "Registry", "smss", "csrss", "wininit", "services",
-        "lsass", "lsm", "winlogon", "dwm", "audiodg", "svchost", "explorer",
+        "lsass", "lsm", "lsaiso", "winlogon", "dwm", "audiodg", "svchost", "explorer",
         "fontdrvhost", "sihost", "ctfmon", "Memory Compression", "SecurityHealthService",
         "MsMpEng", "NisSrv", "NOXToolkit", "NOXtuner.App",
         "WUDFHost", "dasHost", "taskhostw", "spoolsv", "conhost",
-        "dllhost", "RuntimeBroker", "SearchIndexer", "WmiPrvSE", "NVDisplay.Container"
+        "dllhost", "RuntimeBroker", "SearchIndexer", "WmiPrvSE", "NVDisplay.Container",
+        "nvcontainer", "RadeonSoftware", "AMDRSServ", "atiesrxx", "atieclxx",
+        "igfxCUIService", "igfxEM", "EasyAntiCheat", "EasyAntiCheat_EOS",
+        "BEService", "BEDaisy", "vgc", "vgtray", "PnkBstrA", "PnkBstrB",
+        "FaceItService", "FACEITClient", "steamservice", "GameBar", "GameBarPresenceWriter",
+        "rtss", "RTSSHooksLoader64", "msiexec", "TrustedInstaller", "TiWorker",
+        "ShellExperienceHost", "StartMenuExperienceHost"
     };
 
     private sealed record ModifiedProcessState(
-        DateTime? StartTimeUtc,
+        long CreationFileTime,
+        bool ModifiedAffinity,
         nint? OriginalAffinity,
         ProcessPriorityClass? OriginalPriority);
 
     private IntPtr _jobHandle = IntPtr.Zero;
-    private readonly HashSet<int> _jobAssignedPids = [];
+    private int? _activeScopePid;
+    private readonly Dictionary<int, long> _jobAssignedPids = [];
     private readonly Dictionary<int, ModifiedProcessState> _modifiedProcesses = [];
     private readonly object _lock = new();
     private bool _disposed;
@@ -81,7 +90,7 @@ public sealed class CpuForceLimiterService : IDisposable
         {
             try
             {
-                if (proc.Id <= 4 || proc.Id == selfPid) continue;
+                if (proc.Id <= 4 || proc.Id == selfPid || proc.SessionId == 0) continue;
                 string name = proc.ProcessName;
                 if (ProtectedProcessNames.Contains(name)) continue;
 
@@ -125,6 +134,13 @@ public sealed class CpuForceLimiterService : IDisposable
             int clampedCores = Math.Clamp(activeLogicalCores, 1, totalCores);
             long affinityMask = BuildAffinityMask(clampedCores, totalCores);
 
+            // When switching between different specific-PID targets (or single-PID vs all-apps), release the previous session first
+            if ((_jobHandle != IntPtr.Zero || _modifiedProcesses.Count > 0) && _activeScopePid != specificPid)
+            {
+                _ = ReleaseAllLimitsInternal();
+            }
+            _activeScopePid = specificPid;
+
             bool jobOk = EnsureJobObjectWithHardCap(clampedPct);
             int cappedCount = 0;
             int affinityCount = 0;
@@ -136,7 +152,7 @@ public sealed class CpuForceLimiterService : IDisposable
                 try
                 {
                     var p = Process.GetProcessById(specificPid.Value);
-                    if (!ProtectedProcessNames.Contains(p.ProcessName)) targets.Add(p);
+                    if (p.SessionId != 0 && !ProtectedProcessNames.Contains(p.ProcessName)) targets.Add(p);
                     else p.Dispose();
                 }
                 catch { }
@@ -163,26 +179,42 @@ public sealed class CpuForceLimiterService : IDisposable
                 try
                 {
                     int pid = proc.Id;
-                    DateTime? startUtc = TryGetStartTimeUtc(proc);
+                    if (!TryGetProcessStartFileTime(pid, out long creationFt) || creationFt == 0)
+                    {
+                        continue; // Fail closed: never modify a process whose creation identity cannot be verified
+                    }
+
+                    // Drop stale state if Windows reused this PID
+                    if (_modifiedProcesses.TryGetValue(pid, out var existingState) && existingState.CreationFileTime != creationFt)
+                    {
+                        _modifiedProcesses.Remove(pid);
+                        _jobAssignedPids.Remove(pid);
+                        existingState = null;
+                    }
+
                     bool anyModified = false;
 
                     if (jobOk)
                     {
-                        IntPtr hProc = OpenProcess(ProcessSetQuota | ProcessTerminate, false, pid);
+                        IntPtr hProc = OpenProcess(ProcessSetQuota | ProcessTerminate | ProcessQueryLimitedInformation, false, pid);
                         if (hProc != IntPtr.Zero)
                         {
                             try
                             {
-                                if (AssignProcessToJobObject(_jobHandle, hProc))
+                                if (GetProcessTimes(hProc, out long verifyFt, out _, out _, out _) && verifyFt == creationFt)
                                 {
-                                    cappedCount++;
-                                    _jobAssignedPids.Add(pid);
-                                    anyModified = true;
-                                }
-                                else if (Marshal.GetLastWin32Error() == 5 && _jobAssignedPids.Contains(pid))
-                                {
-                                    // Already assigned to our job object
-                                    cappedCount++;
+                                    if (AssignProcessToJobObject(_jobHandle, hProc))
+                                    {
+                                        cappedCount++;
+                                        _jobAssignedPids[pid] = creationFt;
+                                        anyModified = true;
+                                    }
+                                    else if (Marshal.GetLastWin32Error() == 5 &&
+                                             _jobAssignedPids.TryGetValue(pid, out long assignedFt) &&
+                                             assignedFt == creationFt)
+                                    {
+                                        cappedCount++;
+                                    }
                                 }
                             }
                             finally
@@ -192,12 +224,9 @@ public sealed class CpuForceLimiterService : IDisposable
                         }
                     }
 
-                    nint? origAffinity = null;
-                    if (_modifiedProcesses.TryGetValue(pid, out var existingState))
-                    {
-                        origAffinity = existingState.OriginalAffinity;
-                    }
-                    else
+                    bool modifiedAffinity = existingState?.ModifiedAffinity ?? false;
+                    nint? origAffinity = existingState?.OriginalAffinity;
+                    if (!modifiedAffinity)
                     {
                         try { origAffinity = proc.ProcessorAffinity; } catch { }
                     }
@@ -206,6 +235,7 @@ public sealed class CpuForceLimiterService : IDisposable
                     {
                         proc.ProcessorAffinity = unchecked((IntPtr)affinityMask);
                         affinityCount++;
+                        modifiedAffinity = true;
                         anyModified = true;
                     }
                     catch { }
@@ -221,11 +251,18 @@ public sealed class CpuForceLimiterService : IDisposable
                         }
                         catch { }
                     }
+                    else if (origPriority.HasValue)
+                    {
+                        // Restore previously lowered priority when re-applying without lowering
+                        try { proc.PriorityClass = origPriority.Value; } catch { }
+                        origPriority = null;
+                    }
 
-                    if (anyModified)
+                    if (anyModified || modifiedAffinity || origPriority.HasValue)
                     {
                         _modifiedProcesses[pid] = new ModifiedProcessState(
-                            existingState?.StartTimeUtc ?? startUtc,
+                            creationFt,
+                            modifiedAffinity,
                             origAffinity,
                             origPriority);
                     }
@@ -254,10 +291,23 @@ public sealed class CpuForceLimiterService : IDisposable
         }
     }
 
-    private static DateTime? TryGetStartTimeUtc(Process proc)
+    private static bool TryGetProcessStartFileTime(int pid, out long creationFileTime)
     {
-        try { return proc.StartTime.ToUniversalTime(); }
-        catch { return null; }
+        creationFileTime = 0;
+        IntPtr h = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (h == IntPtr.Zero) return false;
+        try
+        {
+            return GetProcessTimes(h, out creationFileTime, out _, out _, out _);
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            _ = CloseHandle(h);
+        }
     }
 
     private string ReleaseAllLimitsInternal()
@@ -288,18 +338,19 @@ public sealed class CpuForceLimiterService : IDisposable
             var state = kv.Value;
             try
             {
-                using var proc = Process.GetProcessById(pid);
-                if (ProtectedProcessNames.Contains(proc.ProcessName)) continue;
-
-                // Guard against OS PID reuse
-                DateTime? currentStart = TryGetStartTimeUtc(proc);
-                if (state.StartTimeUtc.HasValue && currentStart.HasValue &&
-                    Math.Abs((currentStart.Value - state.StartTimeUtc.Value).TotalSeconds) > 1.0)
+                // Fail-closed PID-reuse guard: require exact matching CreationFileTime
+                if (state.CreationFileTime == 0 || !TryGetProcessStartFileTime(pid, out long currentFt) || currentFt != state.CreationFileTime)
                 {
                     continue;
                 }
 
-                try { proc.ProcessorAffinity = state.OriginalAffinity ?? unchecked((IntPtr)fullMask); } catch { }
+                using var proc = Process.GetProcessById(pid);
+                if (proc.SessionId == 0 || ProtectedProcessNames.Contains(proc.ProcessName)) continue;
+
+                if (state.ModifiedAffinity)
+                {
+                    try { proc.ProcessorAffinity = state.OriginalAffinity ?? unchecked((IntPtr)fullMask); } catch { }
+                }
                 if (state.OriginalPriority.HasValue)
                 {
                     try { proc.PriorityClass = state.OriginalPriority.Value; } catch { }
@@ -314,6 +365,7 @@ public sealed class CpuForceLimiterService : IDisposable
 
         _jobAssignedPids.Clear();
         _modifiedProcesses.Clear();
+        _activeScopePid = null;
 
         return hadJob || restored > 0
             ? $"Released forced CPU limits and restored full {totalCores}-core affinity on {restored} running process(es)."
@@ -400,4 +452,8 @@ public sealed class CpuForceLimiterService : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessTimes(IntPtr hProcess, out long lpCreationTime, out long lpExitTime, out long lpKernelTime, out long lpUserTime);
 }

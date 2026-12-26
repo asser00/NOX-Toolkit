@@ -44,11 +44,11 @@ public sealed class AppProfile
 
     public AppProfile Clone() => new()
     {
-        Name = Name,
-        AutoAttachProcessName = AutoAttachProcessName,
-        Osd = Osd.Clone(),
-        Tuning = Tuning.Clone(),
-        System = System.Clone()
+        Name = Name ?? "Default",
+        AutoAttachProcessName = AutoAttachProcessName ?? string.Empty,
+        Osd = (Osd ?? new OsdConfig()).Clone(),
+        Tuning = (Tuning ?? new GpuTuningConfig()).Clone(),
+        System = (System ?? new SystemControlConfig()).Clone()
     };
 }
 
@@ -89,8 +89,8 @@ public sealed class GameBoostConfig
         SwitchHighPerformancePower = SwitchHighPerformancePower,
         EnableHighResTimer = EnableHighResTimer,
         AutoDetectFullscreenGames = AutoDetectFullscreenGames,
-        CustomGameProcesses = [.. CustomGameProcesses],
-        ExcludedBackgroundApps = [.. ExcludedBackgroundApps]
+        CustomGameProcesses = [.. (CustomGameProcesses ?? [])],
+        ExcludedBackgroundApps = [.. (ExcludedBackgroundApps ?? [])]
     };
 }
 

@@ -125,13 +125,13 @@ public static class ScreenBrightnessService
                             if (GetMonitorBrightness(pm.PhysicalMonitorHandle, out uint bMin, out uint bCur, out uint bMax) && bMax > bMin)
                             {
                                 ddcBright = true;
-                                curBright = Math.Clamp((int)Math.Round((bCur - bMin) * 100.0 / (bMax - bMin)), 0, 100);
+                                curBright = Math.Clamp((int)Math.Round(((double)bCur - bMin) * 100.0 / (bMax - bMin)), 0, 100);
                             }
 
                             if (GetMonitorContrast(pm.PhysicalMonitorHandle, out uint cMin, out uint cCur, out uint cMax) && cMax > cMin)
                             {
                                 ddcContrast = true;
-                                curContrast = Math.Clamp((int)Math.Round(50 + (cCur - cMin) * 100.0 / (cMax - cMin)), 50, 150);
+                                curContrast = Math.Clamp((int)Math.Round(50 + ((double)cCur - cMin) * 100.0 / (cMax - cMin)), 50, 150);
                             }
                         }
                         finally
@@ -183,16 +183,16 @@ public static class ScreenBrightnessService
         return list;
     }
 
-    private static void UpdateCachedBrightness(string targetDisplayId, int brightnessPercent)
+    private static void UpdateCachedBrightnessForDevices(ISet<string> updatedDeviceNames, int brightnessPercent)
     {
+        if (updatedDeviceNames.Count == 0) return;
         lock (CacheLock)
         {
             if (_cachedDisplays == null || _cachedDisplays.Count == 0) return;
-            bool targetAll = string.IsNullOrWhiteSpace(targetDisplayId) || targetDisplayId.Equals(AllDisplaysId, StringComparison.OrdinalIgnoreCase);
             var updated = new List<DetectedDisplay>(_cachedDisplays.Count);
             foreach (var d in _cachedDisplays)
             {
-                if (targetAll || d.DeviceName.Equals(targetDisplayId, StringComparison.OrdinalIgnoreCase))
+                if (updatedDeviceNames.Contains(d.DeviceName))
                 {
                     updated.Add(d with { CurrentBrightnessPercent = brightnessPercent });
                 }
@@ -243,8 +243,15 @@ public static class ScreenBrightnessService
         }
         if (targetIndex < 0 && result.Count == 1)
         {
-            // Single internal panel where Windows exposes both WMI and a stub DDC/CI wrapper
-            targetIndex = 0;
+            // Only assign WMI to a single active monitor if PnP IDs didn't actively prove it's a DIFFERENT external monitor (e.g. lid-closed laptop!)
+            string? onlyHwId = (monitorHardwareIds != null && monitorHardwareIds.Count > 0) ? monitorHardwareIds[0] : null;
+            bool knownDifferentExternal = !string.IsNullOrWhiteSpace(wmiHardwareId)
+                && !string.IsNullOrWhiteSpace(onlyHwId)
+                && !onlyHwId.Equals(wmiHardwareId, StringComparison.OrdinalIgnoreCase);
+            if (!knownDifferentExternal)
+            {
+                targetIndex = 0;
+            }
         }
 
         if (targetIndex >= 0)
@@ -255,6 +262,7 @@ public static class ScreenBrightnessService
             result[targetIndex] = old with
             {
                 SupportsWmiBrightness = true,
+                SupportsDdcBrightness = false, // Prefer native WMI over stub DDC/CI wrappers on internal panels
                 CurrentBrightnessPercent = wmiBrightness.Value,
                 FriendlyName = $"Screen {targetIndex + 1} — {label} ({old.Width}×{old.Height}) [Internal WMI]{primTag}"
             };
@@ -267,6 +275,7 @@ public static class ScreenBrightnessService
     {
         var list = new List<DisplayBrightnessInfo>();
 
+        var wmiHwIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
             using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT InstanceName, CurrentBrightness FROM WmiMonitorBrightness");
@@ -276,6 +285,8 @@ public static class ScreenBrightnessService
                 try
                 {
                     string instanceName = obj["InstanceName"]?.ToString() ?? "Internal Display";
+                    string hwId = ExtractMonitorHardwareId(instanceName);
+                    if (!string.IsNullOrWhiteSpace(hwId)) wmiHwIds.Add(hwId);
                     int level = Convert.ToInt32(obj["CurrentBrightness"] ?? 100);
                     string shortName = ShortenDisplayName(instanceName, "Internal Display");
                     list.Add(new DisplayBrightnessInfo(instanceName, shortName, BrightnessTransport.WmiInternal, Math.Clamp(level, 0, 100)));
@@ -288,7 +299,6 @@ public static class ScreenBrightnessService
 
         try
         {
-            bool hasWmiInternal = list.Count > 0;
             var hMonitors = new List<IntPtr>();
             EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr _, ref Rect _, IntPtr _) =>
             {
@@ -296,14 +306,20 @@ public static class ScreenBrightnessService
                 return true;
             }, IntPtr.Zero);
 
-            if (hasWmiInternal && hMonitors.Count <= 1)
-            {
-                return list;
-            }
-
             int extIndex = 1;
             foreach (var hMon in hMonitors)
             {
+                // Skip monitors whose active PnP ID matches an already-enumerated WMI internal panel
+                var info = new MonitorInfoEx { CbSize = Marshal.SizeOf<MonitorInfoEx>() };
+                if (GetMonitorInfo(hMon, ref info) && !string.IsNullOrWhiteSpace(info.DeviceName))
+                {
+                    string devHwId = GetDisplayMonitorHardwareId(info.DeviceName);
+                    if (!string.IsNullOrWhiteSpace(devHwId) && wmiHwIds.Contains(devHwId))
+                    {
+                        continue;
+                    }
+                }
+
                 if (!GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, out uint count) || count == 0) continue;
                 var physicals = new PhysicalMonitor[count];
                 if (!GetPhysicalMonitorsFromHMONITOR(hMon, count, physicals)) continue;
@@ -314,7 +330,7 @@ public static class ScreenBrightnessService
                     {
                         if (GetMonitorBrightness(pm.PhysicalMonitorHandle, out uint min, out uint current, out uint max) && max > min)
                         {
-                            int pct = (int)Math.Round((current - min) * 100.0 / (max - min));
+                            int pct = (int)Math.Round(((double)current - min) * 100.0 / (max - min));
                             string name = string.IsNullOrWhiteSpace(pm.Description) ? $"External Monitor {extIndex}" : pm.Description.Trim();
                             list.Add(new DisplayBrightnessInfo($"DDCCI:{extIndex}:{name}", name, BrightnessTransport.DdcCiExternal, Math.Clamp(pct, 0, 100)));
                             extIndex++;
@@ -399,13 +415,20 @@ public static class ScreenBrightnessService
         int clamped = Math.Clamp(percent, 0, 100);
         bool targetAll = string.IsNullOrWhiteSpace(targetDisplayId) || targetDisplayId.Equals(AllDisplaysId, StringComparison.OrdinalIgnoreCase);
         int updated = 0;
+        var updatedDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         var displays = DetectAllDisplays();
         foreach (var disp in displays)
         {
             if (!targetAll && !disp.DeviceName.Equals(targetDisplayId, StringComparison.OrdinalIgnoreCase)) continue;
-            if (disp.SupportsDdcBrightness && SetDdcProperty(disp.DeviceName, clamped, isContrast: false)) updated++;
-            else if (disp.SupportsWmiBrightness && SetWmiBrightness(clamped)) updated++;
+            bool ok = disp.SupportsWmiBrightness
+                ? SetWmiBrightness(clamped)
+                : (disp.SupportsDdcBrightness && SetDdcProperty(disp.DeviceName, clamped, isContrast: false));
+            if (ok)
+            {
+                updated++;
+                updatedDevices.Add(disp.DeviceName);
+            }
         }
 
         // Fallback if DetectAllDisplays found 0 monitors
@@ -414,9 +437,9 @@ public static class ScreenBrightnessService
             if (SetWmiBrightness(clamped)) updated++;
         }
 
-        if (updated > 0)
+        if (updatedDevices.Count > 0)
         {
-            UpdateCachedBrightness(targetDisplayId, clamped);
+            UpdateCachedBrightnessForDevices(updatedDevices, clamped);
         }
 
         return updated;
@@ -466,13 +489,20 @@ public static class ScreenBrightnessService
         var ramp = BuildGammaRamp(cPct, wPct, gVal, rPct, grPct, blPct, bfPct, enhPct, ipsOledMode);
         int brightUpdated = 0;
         int colorUpdated = 0;
+        var updatedDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var disp in DetectAllDisplays())
         {
             if (!targetAll && !disp.DeviceName.Equals(targetDisplayId, StringComparison.OrdinalIgnoreCase)) continue;
 
-            if (disp.SupportsDdcBrightness && SetDdcProperty(disp.DeviceName, bPct, isContrast: false)) brightUpdated++;
-            else if (disp.SupportsWmiBrightness && SetWmiBrightness(bPct)) brightUpdated++;
+            bool bOk = disp.SupportsWmiBrightness
+                ? SetWmiBrightness(bPct)
+                : (disp.SupportsDdcBrightness && SetDdcProperty(disp.DeviceName, bPct, isContrast: false));
+            if (bOk)
+            {
+                brightUpdated++;
+                updatedDevices.Add(disp.DeviceName);
+            }
 
             // Apply contrast solely via the GDI gamma LUT so hardware OSD contrast is not double-applied or overwritten
             if (ApplyGammaRampToDevice(disp.DeviceName, ramp))
@@ -481,9 +511,9 @@ public static class ScreenBrightnessService
             }
         }
 
-        if (brightUpdated > 0)
+        if (updatedDevices.Count > 0)
         {
-            UpdateCachedBrightness(targetDisplayId, bPct);
+            UpdateCachedBrightnessForDevices(updatedDevices, bPct);
         }
         return (brightUpdated, colorUpdated);
     }
@@ -536,30 +566,51 @@ public static class ScreenBrightnessService
 
                 try
                 {
-                    var pm = physicals[0];
-                    if (isContrast)
+                    bool anyOk = false;
+                    foreach (var pm in physicals)
                     {
-                        if (GetMonitorContrast(pm.PhysicalMonitorHandle, out uint min, out _, out uint max) && max > min)
+                        if (isContrast)
                         {
-                            double t = Math.Clamp((value - 50) / 100.0, 0.0, 1.0);
-                            uint raw = min + (uint)Math.Round(t * (max - min));
-                            return SetMonitorContrast(pm.PhysicalMonitorHandle, raw);
+                            if (GetMonitorContrast(pm.PhysicalMonitorHandle, out uint min, out _, out uint max) && max > min)
+                            {
+                                double t = Math.Clamp((value - 50) / 100.0, 0.0, 1.0);
+                                uint raw = min + (uint)Math.Round(t * (max - min));
+                                if (SetMonitorContrast(pm.PhysicalMonitorHandle, raw)) anyOk = true;
+                            }
+                        }
+                        else
+                        {
+                            if (GetMonitorBrightness(pm.PhysicalMonitorHandle, out uint min, out _, out uint max) && max > min)
+                            {
+                                uint raw = min + (uint)Math.Round(Math.Clamp(value, 0, 100) / 100.0 * (max - min));
+                                if (SetMonitorBrightness(pm.PhysicalMonitorHandle, raw)) anyOk = true;
+                            }
                         }
                     }
-                    else
-                    {
-                        if (GetMonitorBrightness(pm.PhysicalMonitorHandle, out uint min, out _, out uint max) && max > min)
-                        {
-                            uint raw = min + (uint)Math.Round(Math.Clamp(value, 0, 100) / 100.0 * (max - min));
-                            return SetMonitorBrightness(pm.PhysicalMonitorHandle, raw);
-                        }
-                    }
+                    return anyOk;
                 }
                 finally { _ = DestroyPhysicalMonitors(count, physicals); }
             }
         }
         catch { }
         return false;
+    }
+
+    internal static ushort[] ClampRampToGdiSafeBand(ushort[] ramp768)
+    {
+        var safe = new ushort[768];
+        for (int ch = 0; ch < 3; ch++)
+        {
+            int offset = ch * 256;
+            for (int i = 0; i < 256; i++)
+            {
+                int identity = i * 256;
+                int minAllowed = Math.Max(0, identity - 32767);
+                int maxAllowed = Math.Min(65535, identity + 32767);
+                safe[offset + i] = (ushort)Math.Clamp(ramp768[offset + i], minAllowed, maxAllowed);
+            }
+        }
+        return safe;
     }
 
     private static bool ApplyGammaRampToDevice(string deviceName, ushort[] ramp768)
@@ -573,7 +624,12 @@ public static class ScreenBrightnessService
                 hdc = CreateDC(null, deviceName, null, IntPtr.Zero);
             }
             if (hdc == IntPtr.Zero) return false;
-            return SetDeviceGammaRamp(hdc, ramp768);
+            if (SetDeviceGammaRamp(hdc, ramp768))
+            {
+                return true;
+            }
+            // Retry with GDI's default ±32767 band clamp when GdiICMGammaRange is not widened in registry
+            return SetDeviceGammaRamp(hdc, ClampRampToGdiSafeBand(ramp768));
         }
         catch
         {
@@ -594,16 +650,25 @@ public static class ScreenBrightnessService
 
     private static string GetDisplayMonitorHardwareId(string deviceName)
     {
+        const uint DisplayDeviceActive = 0x1;
+        string fallback = string.Empty;
         try
         {
-            var dd = new DisplayDevice { Cb = Marshal.SizeOf<DisplayDevice>() };
-            if (EnumDisplayDevices(deviceName, 0, ref dd, 0))
+            for (uint i = 0; i < 16; i++)
             {
-                return ExtractMonitorHardwareId(dd.DeviceID);
+                var dd = new DisplayDevice { Cb = Marshal.SizeOf<DisplayDevice>() };
+                if (!EnumDisplayDevices(deviceName, i, ref dd, 0)) break;
+                string id = ExtractMonitorHardwareId(dd.DeviceID);
+                if (string.IsNullOrEmpty(id)) continue;
+                if ((dd.StateFlags & DisplayDeviceActive) != 0)
+                {
+                    return id;
+                }
+                if (string.IsNullOrEmpty(fallback)) fallback = id;
             }
         }
         catch { }
-        return string.Empty;
+        return fallback;
     }
 
     private static string ShortenDisplayName(string instanceName, string fallback)

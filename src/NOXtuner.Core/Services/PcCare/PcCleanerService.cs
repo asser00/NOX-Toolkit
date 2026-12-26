@@ -212,7 +212,7 @@ public static class PcCleanerService
         }
         catch
         {
-            return false;
+            return true; // Fail closed — never delete when exclusion check fails
         }
     }
 
@@ -257,7 +257,7 @@ public static class PcCleanerService
         }
         catch
         {
-            return false;
+            return true; // Fail closed — never delete when exclusion check fails
         }
     }
 
@@ -272,16 +272,35 @@ public static class PcCleanerService
     {
         if (!Directory.Exists(dir) || IsReparsePoint(dir) || IsExcludedPath(dir)) return;
 
+        string? canonicalRoot = TryGetFinalPath(dir, isDirectory: true);
+        if (string.IsNullOrEmpty(canonicalRoot)) return;
+        string normalizedDir = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
         var files = new List<string>();
         var subDirs = new List<string>();
         EnumerateFilesSafe(dir, fi => files.Add(fi.FullName), subDirs);
 
         foreach (var path in files)
         {
+            bool clearedReadOnly = false;
+            FileInfo? fi = null;
             try
             {
-                if (IsExcludedPath(path)) continue;
-                var fi = new FileInfo(path);
+                if (IsExcludedPath(path) || HasReparsePointBetween(path, normalizedDir))
+                {
+                    skipped++;
+                    continue;
+                }
+
+                // Verify true NTFS final path resolves strictly inside canonicalRoot (prevents ancestor junction TOCTOU)
+                string? finalFilePath = TryGetFinalPath(path, isDirectory: false);
+                if (string.IsNullOrEmpty(finalFilePath) || !IsSameOrChildPath(finalFilePath, canonicalRoot))
+                {
+                    skipped++;
+                    continue;
+                }
+
+                fi = new FileInfo(path);
                 if ((fi.Attributes & FileAttributes.ReparsePoint) != 0)
                 {
                     skipped++;
@@ -291,6 +310,7 @@ public static class PcCleanerService
                 if (fi.IsReadOnly)
                 {
                     fi.IsReadOnly = false;
+                    clearedReadOnly = true;
                 }
                 fi.Delete();
                 deleted++;
@@ -298,6 +318,10 @@ public static class PcCleanerService
             }
             catch
             {
+                if (clearedReadOnly && fi != null)
+                {
+                    try { fi.IsReadOnly = true; } catch { }
+                }
                 skipped++;
             }
         }
@@ -306,12 +330,62 @@ public static class PcCleanerService
         {
             try
             {
-                if (!IsExcludedPath(sub) && !IsReparsePoint(sub) && !Directory.EnumerateFileSystemEntries(sub).Any())
+                if (IsExcludedPath(sub) || IsReparsePoint(sub) || HasReparsePointBetween(sub, normalizedDir))
+                {
+                    continue;
+                }
+                string? finalSubPath = TryGetFinalPath(sub, isDirectory: true);
+                if (string.IsNullOrEmpty(finalSubPath) || !IsSameOrChildPath(finalSubPath, canonicalRoot))
+                {
+                    continue;
+                }
+                if (!Directory.EnumerateFileSystemEntries(sub).Any())
                 {
                     Directory.Delete(sub);
                 }
             }
             catch { }
+        }
+    }
+
+    private static bool HasReparsePointBetween(string path, string normalizedRoot)
+    {
+        try
+        {
+            string? current = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            while (!string.IsNullOrEmpty(current) && current.Length >= normalizedRoot.Length)
+            {
+                if (IsReparsePoint(current)) return true;
+                if (current.Equals(normalizedRoot, StringComparison.OrdinalIgnoreCase)) return false;
+                current = Path.GetDirectoryName(current);
+            }
+            return true; // Path is outside normalizedRoot
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private static string? TryGetFinalPath(string path, bool isDirectory)
+    {
+        uint flags = FileFlagOpenReparsePoint | (isDirectory ? FileFlagBackupSemantics : 0u);
+        IntPtr handle = CreateFile(path, 0, FileShareRead | FileShareWrite | FileShareDelete, IntPtr.Zero, OpenExisting, flags, IntPtr.Zero);
+        if (handle == IntPtr.Zero || handle == new IntPtr(-1)) return null;
+        try
+        {
+            var sb = new System.Text.StringBuilder(1024);
+            uint len = GetFinalPathNameByHandle(handle, sb, (uint)sb.Capacity, 0);
+            if (len == 0 || len >= sb.Capacity) return null;
+            return sb.ToString().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            _ = CloseHandle(handle);
         }
     }
 
@@ -380,6 +454,22 @@ public static class PcCleanerService
     private const uint SherbNoConfirmation = 0x00000001;
     private const uint SherbNoProgressUi = 0x00000002;
     private const uint SherbNoSound = 0x00000004;
+    private const uint FileShareRead = 0x00000001;
+    private const uint FileShareWrite = 0x00000002;
+    private const uint FileShareDelete = 0x00000004;
+    private const uint OpenExisting = 3;
+    private const uint FileFlagOpenReparsePoint = 0x00200000;
+    private const uint FileFlagBackupSemantics = 0x02000000;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFile(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandle(IntPtr hFile, System.Text.StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
 
     [StructLayout(LayoutKind.Sequential, Pack = 8)]
     private struct ShQueryRbInfo

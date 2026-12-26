@@ -9,6 +9,7 @@
         MinHeight="640"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource BgDeep}"
+        TextElement.Foreground="{StaticResource TextPrimary}"
         Closing="OnWindowClosing">
     <Grid>
         <Grid.RowDefinitions>
@@ -136,7 +137,7 @@
                                 </Grid>
                                 <Border Background="#0D1016" CornerRadius="6" BorderBrush="#232936" BorderThickness="1" Padding="6">
                                     <Canvas x:Name="DashGraphCanvas" Height="110" ClipToBounds="True" SizeChanged="OnDashGraphSizeChanged">
-                                        <Line X1="0" Y1="55" X2="900" Y2="55" Stroke="#1F2937" StrokeDashArray="4 4"/>
+                                        <Line x:Name="DashGraphMidLine" X1="0" Y1="55" X2="900" Y2="55" Stroke="#1F2937" StrokeDashArray="4 4"/>
                                         <Polyline x:Name="DashFrameTimePolyline" Stroke="{StaticResource AccentBrush}" StrokeThickness="2" StrokeLineJoin="Round"/>
                                     </Canvas>
                                 </Border>
@@ -254,12 +255,24 @@
                                     <StackPanel>
                                         <TextBlock Text="WHAT GAME BOOSTER FOCUSES FOR YOUR GAME" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" Margin="0,0,0,10"/>
 
-                                        <CheckBox x:Name="ChkGameBoostPriority" Content="High CPU Priority + P-Cores (Disable EcoQoS on Game)" IsChecked="True" Margin="0,0,0,8" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged"/>
-                                        <CheckBox x:Name="ChkGameBoostBgThrottle" Content="Throttle Noisy Background Apps (BelowNormal + Eco Mode)" IsChecked="True" Margin="0,0,0,8" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged"/>
-                                        <CheckBox x:Name="ChkGameBoostTrimRam" Content="Trim Idle Background RAM When Game Starts" IsChecked="True" Margin="0,0,0,8" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged"/>
-                                        <CheckBox x:Name="ChkGameBoostPowerPlan" Content="Auto Fastest Power Plan (Ultimate / Ryzen / High Perf) + 100% CPU" IsChecked="True" Margin="0,0,0,8" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged"/>
-                                        <CheckBox x:Name="ChkGameBoostTimer" Content="High-Resolution 1 ms Windows Timer (Smoother 1% Lows)" IsChecked="True" Margin="0,0,0,8" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged"/>
-                                        <CheckBox x:Name="ChkGameBoostFullscreen" Content="Auto-Detect Unknown Fullscreen 3D Games (ETW ≥ 15 FPS)" IsChecked="True" Margin="0,0,0,12" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged"/>
+                                        <CheckBox x:Name="ChkGameBoostPriority" IsChecked="True" Margin="0,0,0,8" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="High CPU Priority + P-Cores (Disable EcoQoS on Game)" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox x:Name="ChkGameBoostBgThrottle" IsChecked="True" Margin="0,0,0,8" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="Throttle Noisy Background Apps (BelowNormal + Eco Mode)" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox x:Name="ChkGameBoostTrimRam" IsChecked="True" Margin="0,0,0,8" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="Trim Idle Background RAM When Game Starts" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox x:Name="ChkGameBoostPowerPlan" IsChecked="True" Margin="0,0,0,8" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="Auto Fastest Power Plan (Ultimate / Ryzen / High Perf) + 100% CPU" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox x:Name="ChkGameBoostTimer" IsChecked="True" Margin="0,0,0,8" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="High-Resolution 1 ms Windows Timer (Smoother 1% Lows)" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox x:Name="ChkGameBoostFullscreen" IsChecked="True" Margin="0,0,0,12" Checked="OnGameBoostSettingChanged" Unchecked="OnGameBoostSettingChanged">
+                                            <TextBlock Text="Auto-Detect Unknown Fullscreen 3D Games (ETW ≥ 15 FPS)" TextWrapping="Wrap"/>
+                                        </CheckBox>
 
                                         <Separator Background="{StaticResource BorderSubtle}" Margin="0,0,0,10"/>
                                         <TextBlock Text="QUICK BOOST PRESETS" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMuted}" Margin="0,0,0,8"/>
@@ -945,7 +958,7 @@
                                             MouseLeftButtonDown="OnFanCurveMouseDown"
                                             MouseMove="OnFanCurveMouseMove"
                                             MouseLeftButtonUp="OnFanCurveMouseUp"
-                                            MouseLeave="OnFanCurveMouseUp"/>
+                                            LostMouseCapture="OnFanCurveLostMouseCapture"/>
                                 </Border>
 
                                 <Grid Margin="0,8,0,0">
@@ -1087,10 +1100,10 @@
                                     <Button x:Name="BtnUndoDisplay" Content="Undo" IsEnabled="False" Click="OnUndoDisplayClick" Margin="0,0,8,4" ToolTip="Revert the last screen change (supports multi-step undo)"/>
                                     <Button Content="Reset Screen to Stock" Click="OnResetDisplayClick" Margin="0,0,0,4"/>
                                 </WrapPanel>
-                                <StackPanel Orientation="Horizontal">
-                                    <CheckBox x:Name="ChkAutoRestoreScreens" Content="Restore saved screens on startup" VerticalAlignment="Center" Margin="0,0,14,0" Checked="OnAutoRestoreScreensChanged" Unchecked="OnAutoRestoreScreensChanged"/>
-                                    <CheckBox x:Name="ChkApplyBrightnessOnSwitch" Content="Apply on Profile Switch" VerticalAlignment="Center" Checked="OnSystemProfileOptionChanged" Unchecked="OnSystemProfileOptionChanged"/>
-                                </StackPanel>
+                                <WrapPanel>
+                                    <CheckBox x:Name="ChkAutoRestoreScreens" Content="Restore saved screens on startup" VerticalAlignment="Center" Margin="0,0,14,4" Checked="OnAutoRestoreScreensChanged" Unchecked="OnAutoRestoreScreensChanged"/>
+                                    <CheckBox x:Name="ChkApplyBrightnessOnSwitch" Content="Apply on Profile Switch" VerticalAlignment="Center" Margin="0,0,0,4" Checked="OnSystemProfileOptionChanged" Unchecked="OnSystemProfileOptionChanged"/>
+                                </WrapPanel>
 
                                 <TextBlock x:Name="BrightnessStatusText" Text="" FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                             </StackPanel>
@@ -1294,6 +1307,7 @@
 
             <!-- TAB 5: PROFILES -->
             <TabItem Header="Profiles">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <Grid Margin="0,12,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
@@ -1355,14 +1369,19 @@
                         </StackPanel>
                     </Border>
                 </Grid>
+                </ScrollViewer>
             </TabItem>
         </TabControl>
 
         <!-- Footer Status Bar -->
         <Border Grid.Row="2" Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,0" Padding="16,7">
             <Grid>
-                <TextBlock x:Name="FooterStatusText" Text="Initializing..." FontSize="11.5" Foreground="{StaticResource TextMuted}"/>
-                <TextBlock x:Name="ElevationBadgeText" Text="" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" x:Name="FooterStatusText" Text="Initializing..." FontSize="11.5" Foreground="{StaticResource TextMuted}" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"/>
+                <TextBlock Grid.Column="1" x:Name="ElevationBadgeText" Text="" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right"/>
             </Grid>
         </Border>
     </Grid>

@@ -11,6 +11,7 @@ public sealed class FanCurveController : IDisposable
     private Timer? _timer;
     private int _lastAppliedFanPercent = -1;
     private double _lastAppliedTempC = double.NaN;
+    private int _consecutiveInvalidTempReads;
     private bool _manualActive;
     private bool _disposed;
 
@@ -24,7 +25,10 @@ public sealed class FanCurveController : IDisposable
         get { lock (_lock) return _timer != null && _config.FanCurveEnabled && !_disposed; }
     }
 
-    public int LastAppliedFanPercent => _lastAppliedFanPercent;
+    public int LastAppliedFanPercent
+    {
+        get { lock (_lock) return _lastAppliedFanPercent; }
+    }
     public string LastStatus { get; private set; } = "Auto (Driver Controlled)";
 
     public FanCurveController(IGpuTuningProvider provider, Func<double> readGpuTempC)
@@ -129,12 +133,14 @@ public sealed class FanCurveController : IDisposable
 
     public void UpdateConfig(GpuTuningConfig config)
     {
+        ArgumentNullException.ThrowIfNull(config);
         lock (_lock)
         {
             if (_disposed) return;
             _config = config.Clone();
             _lastAppliedFanPercent = -1;
             _lastAppliedTempC = double.NaN;
+            _consecutiveInvalidTempReads = 0;
             if (_config.FanCurveEnabled && _provider.Capabilities.SupportsFanControl)
             {
                 StartInternal();
@@ -155,29 +161,47 @@ public sealed class FanCurveController : IDisposable
                 return;
             }
 
-            double temp = _readGpuTempC();
-            if (!double.IsFinite(temp) || temp <= 0)
+            try
             {
-                return;
-            }
+                double temp = _readGpuTempC();
+                if (!double.IsFinite(temp) || temp <= 0)
+                {
+                    if (_manualActive && ++_consecutiveInvalidTempReads >= 3)
+                    {
+                        var autoRes = _provider.SetFanAuto();
+                        _manualActive = false;
+                        _lastAppliedFanPercent = -1;
+                        _lastAppliedTempC = double.NaN;
+                        LastStatus = autoRes.Success
+                            ? "Auto (Fail-safe: GPU temp sensor lost)"
+                            : $"Sensor lost — auto restore error: {autoRes.Message}";
+                    }
+                    return;
+                }
 
-            int target = EvaluateTargetFanPercent(temp, _lastAppliedFanPercent, _lastAppliedTempC, _config);
-            if (target == _lastAppliedFanPercent)
-            {
-                return;
-            }
+                _consecutiveInvalidTempReads = 0;
+                int target = EvaluateTargetFanPercent(temp, _lastAppliedFanPercent, _lastAppliedTempC, _config);
+                if (target == _lastAppliedFanPercent)
+                {
+                    return;
+                }
 
-            var result = _provider.SetFanSpeed(target);
-            if (result.Success)
-            {
-                _manualActive = true;
-                _lastAppliedFanPercent = target;
-                _lastAppliedTempC = temp;
-                LastStatus = $"Curve Active: {target}% @ {temp:F0}°C";
+                var result = _provider.SetFanSpeed(target);
+                if (result.Success)
+                {
+                    _manualActive = true;
+                    _lastAppliedFanPercent = target;
+                    _lastAppliedTempC = temp;
+                    LastStatus = $"Curve Active: {target}% @ {temp:F0}°C";
+                }
+                else
+                {
+                    LastStatus = result.Message;
+                }
             }
-            else
+            catch (Exception ex)
             {
-                LastStatus = result.Message;
+                LastStatus = $"Fan curve error: {ex.Message}";
             }
         }
     }

@@ -13,8 +13,10 @@ public sealed record ProcessRamInfo(int Pid, string Name, double WorkingSetMb);
 public static class RamCareService
 {
     private const double BytesPerMb = 1024.0 * 1024.0;
+    private const uint ProcessTerminate = 0x0001;
     private const uint ProcessSetQuota = 0x0100;
     private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const int ProcessSessionInformation = 24;
     private const int ProcessBreakOnTermination = 29;
 
     private static readonly HashSet<string> CriticalProcessNames = new(StringComparer.OrdinalIgnoreCase)
@@ -91,52 +93,60 @@ public static class RamCareService
             return (false, "Cannot terminate this system or NOX Toolkit process.");
         }
 
+        // Open a SINGLE handle for all identity/safety checks and termination to eliminate PID-reuse TOCTOU races
+        IntPtr handle = IntPtr.Zero;
         try
         {
-            using var proc = Process.GetProcessById(pid);
-            string name = proc.ProcessName;
+            handle = OpenProcess(ProcessTerminate | ProcessQueryLimitedInformation, false, (uint)pid);
+            if (handle == IntPtr.Zero)
+            {
+                return (false, $"Could not open PID {pid} (protected or already exited).");
+            }
+
+            string? imagePath = QueryProcessImagePath(handle);
+            if (string.IsNullOrWhiteSpace(imagePath))
+            {
+                return (false, $"Blocked: could not verify process identity for PID {pid}.");
+            }
+
+            string name = Path.GetFileNameWithoutExtension(imagePath);
             if (CriticalProcessNames.Contains(name))
             {
                 return (false, $"Blocked: '{name}' is a critical Windows process.");
             }
 
-            if (proc.SessionId == 0)
+            // Fail-closed Session 0 check on the exact open handle
+            if (NtQueryInformationProcess(handle, ProcessSessionInformation, out uint sessionId, sizeof(uint), out _) != 0 || sessionId == 0)
             {
                 return (false, $"Blocked: '{name}' is a Session 0 system service.");
             }
 
-            if (IsCriticalBreakOnTermination(pid))
+            // Fail-closed BSOD protection: abort if critical flag is set OR cannot be queried
+            if (IsCriticalOrUnverifiable(handle))
             {
                 return (false, $"Blocked: '{name}' is marked critical by Windows (BSOD protection).");
             }
 
-            if (!string.IsNullOrEmpty(expectedName) && !name.Equals(expectedName, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(expectedName))
             {
-                return (false, $"Process PID {pid} changed identity — refresh the list first.");
+                string cleanExpected = expectedName.Trim();
+                if (cleanExpected.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    cleanExpected = cleanExpected[..^4];
+                }
+                if (!name.Equals(cleanExpected, StringComparison.OrdinalIgnoreCase))
+                {
+                    return (false, $"Process PID {pid} changed identity — refresh the list first.");
+                }
             }
 
-            proc.Kill(entireProcessTree: false);
-            return (true, $"Ended '{name}' (PID {pid}).");
+            return TerminateProcess(handle, 1)
+                ? (true, $"Ended '{name}' (PID {pid}).")
+                : (false, $"Could not end '{name}' (Win32 error {Marshal.GetLastWin32Error()}).");
         }
         catch (Exception ex)
         {
             return (false, $"Could not end process: {ex.Message}");
-        }
-    }
-
-    private static bool IsCriticalBreakOnTermination(int pid)
-    {
-        IntPtr handle = IntPtr.Zero;
-        try
-        {
-            handle = OpenProcess(ProcessQueryLimitedInformation, false, (uint)pid);
-            if (handle == IntPtr.Zero) return false;
-            int status = NtQueryInformationProcess(handle, ProcessBreakOnTermination, out int breakOnTermination, sizeof(int), out _);
-            return status == 0 && breakOnTermination != 0;
-        }
-        catch
-        {
-            return false;
         }
         finally
         {
@@ -144,13 +154,50 @@ public static class RamCareService
         }
     }
 
+    private static bool IsCriticalOrUnverifiable(IntPtr handle)
+    {
+        try
+        {
+            // Prefer IsProcessCritical (Win8.1+), falling back to NtQueryInformationProcess(ProcessBreakOnTermination)
+            if (IsProcessCritical(handle, out bool isCritical))
+            {
+                return isCritical;
+            }
+            int status = NtQueryInformationProcess(handle, ProcessBreakOnTermination, out uint breakOnTermination, sizeof(uint), out _);
+            return status != 0 || breakOnTermination != 0;
+        }
+        catch
+        {
+            return true; // Fail closed — never risk BSOD
+        }
+    }
+
+    private static string? QueryProcessImagePath(IntPtr handle)
+    {
+        var sb = new System.Text.StringBuilder(512);
+        int cap = sb.Capacity;
+        return QueryFullProcessImageName(handle, 0, sb, ref cap) ? sb.ToString() : null;
+    }
+
     [DllImport("ntdll.dll")]
     private static extern int NtQueryInformationProcess(
         IntPtr processHandle,
         int processInformationClass,
-        out int processInformation,
+        out uint processInformation,
         int processInformationLength,
         out int returnLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsProcessCritical(IntPtr hProcess, [MarshalAs(UnmanagedType.Bool)] out bool critical);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, System.Text.StringBuilder lpExeName, ref int lpdwSize);
 
     [DllImport("psapi.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

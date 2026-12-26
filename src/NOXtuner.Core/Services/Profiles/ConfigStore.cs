@@ -40,7 +40,7 @@ public sealed class ConfigStore
 
                 string json = File.ReadAllText(SettingsFilePath);
                 var settings = JsonSerializer.Deserialize<NOXtunerSettings>(json, JsonOptions);
-                if (settings == null || settings.Profiles == null || settings.Profiles.Count == 0)
+                if (settings == null)
                 {
                     return CreateDefaultSettings();
                 }
@@ -102,23 +102,26 @@ public sealed class ConfigStore
 
     public NOXtunerSettings? ImportBundle(string filePath)
     {
-        try
+        lock (_ioLock)
         {
-            if (!File.Exists(filePath)) return null;
-            string json = File.ReadAllText(filePath);
-            var imported = JsonSerializer.Deserialize<NOXtunerSettings>(json, JsonOptions);
-            if (imported == null || imported.Profiles == null || imported.Profiles.Count == 0) return null;
-            Normalize(imported);
-            Save(imported);
-            return imported;
-        }
-        catch
-        {
-            return null;
+            try
+            {
+                if (!File.Exists(filePath)) return null;
+                string json = File.ReadAllText(filePath);
+                var imported = JsonSerializer.Deserialize<NOXtunerSettings>(json, JsonOptions);
+                if (imported == null || imported.Profiles == null || !imported.Profiles.Any(p => p != null)) return null;
+                Normalize(imported);
+                WriteAtomicJson(SettingsFilePath, imported);
+                return imported;
+            }
+            catch
+            {
+                return null;
+            }
         }
     }
 
-    private static NOXtunerSettings Normalize(NOXtunerSettings settings)
+    internal static NOXtunerSettings Normalize(NOXtunerSettings settings)
     {
         settings.ThermalGuard ??= new ThermalGuardConfig();
         settings.ThermalGuard.ThresholdCelsius = Math.Clamp(settings.ThermalGuard.ThresholdCelsius, 65, 105);
@@ -129,6 +132,8 @@ public sealed class ConfigStore
         settings.RamCare.AutoTrimThresholdPercent = Math.Clamp(settings.RamCare.AutoTrimThresholdPercent, 50, 95);
         settings.RamCare.ExcludedProcesses = (settings.RamCare.ExcludedProcesses ?? [])
             .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         settings.GameBoost ??= new GameBoostConfig();
@@ -146,8 +151,12 @@ public sealed class ConfigStore
         settings.DisplaySchedule ??= new DisplayScheduleConfig();
         settings.DisplaySchedule.NightStartHour = Math.Clamp(settings.DisplaySchedule.NightStartHour, 0, 23);
         settings.DisplaySchedule.DayStartHour = Math.Clamp(settings.DisplaySchedule.DayStartHour, 0, 23);
-        settings.DisplaySchedule.NightProfileName ??= "Night / Eye Care";
-        settings.DisplaySchedule.DayProfileName ??= "Standard / Stock";
+        settings.DisplaySchedule.NightProfileName = string.IsNullOrWhiteSpace(settings.DisplaySchedule.NightProfileName)
+            ? "Night / Eye Care"
+            : settings.DisplaySchedule.NightProfileName.Trim();
+        settings.DisplaySchedule.DayProfileName = string.IsNullOrWhiteSpace(settings.DisplaySchedule.DayProfileName)
+            ? "Standard / Stock"
+            : settings.DisplaySchedule.DayProfileName.Trim();
         settings.DisplaySchedule.TargetDisplayId = string.IsNullOrWhiteSpace(settings.DisplaySchedule.TargetDisplayId)
             ? "ALL"
             : settings.DisplaySchedule.TargetDisplayId;
@@ -160,6 +169,19 @@ public sealed class ConfigStore
         {
             settings.ComputerModes.RemoveAll(m => m == null);
             if (settings.ComputerModes.Count == 0) settings.ComputerModes = ComputerModePreset.CreateDefaultModes();
+            foreach (var m in settings.ComputerModes)
+            {
+                m.Id = string.IsNullOrWhiteSpace(m.Id) ? "mode" : m.Id.Trim();
+                m.Name = string.IsNullOrWhiteSpace(m.Name) ? m.Id : m.Name.Trim();
+                m.CpuMaxPercent = Math.Clamp(m.CpuMaxPercent, 30, 100);
+                m.BrightnessPercent = Math.Clamp(m.BrightnessPercent, 0, 100);
+            }
+        }
+        if (string.IsNullOrWhiteSpace(settings.ActiveModeId) ||
+            !settings.ComputerModes.Any(m => m.Id.Equals(settings.ActiveModeId, StringComparison.OrdinalIgnoreCase)))
+        {
+            settings.ActiveModeId = settings.ComputerModes.FirstOrDefault(m => m.Id.Equals("stock", StringComparison.OrdinalIgnoreCase))?.Id
+                ?? settings.ComputerModes[0].Id;
         }
 
         if (settings.DisplayProfiles == null || settings.DisplayProfiles.Count == 0)
@@ -206,29 +228,12 @@ public sealed class ConfigStore
             if (string.IsNullOrWhiteSpace(profile.Name)) profile.Name = "Profile";
             profile.AutoAttachProcessName ??= string.Empty;
             profile.Osd ??= new OsdConfig();
+            NormalizeOsd(profile.Osd);
             profile.Tuning ??= new GpuTuningConfig();
             NormalizeGpuTuning(profile.Tuning);
             profile.System ??= new SystemControlConfig();
             profile.System.TargetBrightnessPercent = Math.Clamp(profile.System.TargetBrightnessPercent, 0, 100);
             profile.System.TargetCpuCapPercent = Math.Clamp(profile.System.TargetCpuCapPercent, 30, 100);
-            if (profile.Osd.CustomLines == null || profile.Osd.CustomLines.Count == 0)
-            {
-                profile.Osd.CustomLines = OsdConfig.CreateDefaultLines(
-                    profile.Osd.AccentColorHex,
-                    profile.Osd.CpuColorHex,
-                    profile.Osd.GpuColorHex,
-                    profile.Osd.RamColorHex,
-                    profile.Osd.OtherColorHex);
-            }
-            else
-            {
-                profile.Osd.CustomLines.RemoveAll(l => l == null);
-                foreach (var l in profile.Osd.CustomLines)
-                {
-                    l.Items ??= [];
-                    l.Label ??= string.Empty;
-                }
-            }
         }
 
         if (string.IsNullOrWhiteSpace(settings.ActiveProfileName) ||
@@ -238,6 +243,68 @@ public sealed class ConfigStore
         }
 
         return settings;
+    }
+
+    private static void NormalizeOsd(OsdConfig osd)
+    {
+        osd.FontFamilyName = string.IsNullOrWhiteSpace(osd.FontFamilyName) ? "Consolas" : osd.FontFamilyName.Trim();
+        osd.FontWeightName = string.IsNullOrWhiteSpace(osd.FontWeightName) ? "Bold" : osd.FontWeightName.Trim();
+        osd.FontSize = double.IsFinite(osd.FontSize) ? Math.Clamp(osd.FontSize, 8.0, 36.0) : 12.5;
+        osd.LineSpacing = double.IsFinite(osd.LineSpacing) ? Math.Clamp(osd.LineSpacing, 0.0, 16.0) : 1.0;
+        osd.PaddingSize = double.IsFinite(osd.PaddingSize) ? Math.Clamp(osd.PaddingSize, 0.0, 24.0) : 7.0;
+        osd.CornerRadius = double.IsFinite(osd.CornerRadius) ? Math.Clamp(osd.CornerRadius, 0.0, 20.0) : 5.0;
+        osd.BackgroundOpacity = double.IsFinite(osd.BackgroundOpacity) ? Math.Clamp(osd.BackgroundOpacity, 0.0, 1.0) : 0.62;
+        osd.GraphWidth = double.IsFinite(osd.GraphWidth) ? Math.Clamp(osd.GraphWidth, 80.0, 400.0) : 185.0;
+        osd.GraphHeight = double.IsFinite(osd.GraphHeight) ? Math.Clamp(osd.GraphHeight, 12.0, 80.0) : 24.0;
+        osd.RefreshIntervalMs = Math.Clamp(osd.RefreshIntervalMs, 100, 5000);
+        osd.MaxLines = Math.Max(0, osd.MaxLines);
+        osd.MaxItemsPerLine = Math.Max(0, osd.MaxItemsPerLine);
+        if (string.IsNullOrEmpty(osd.ItemSeparator)) osd.ItemSeparator = " | ";
+        if (!double.IsFinite(osd.CustomX)) osd.CustomX = 24;
+        if (!double.IsFinite(osd.CustomY)) osd.CustomY = 24;
+
+        osd.AccentColorHex = SanitizeHex(osd.AccentColorHex, "#FF6B2B");
+        osd.CpuColorHex = SanitizeHex(osd.CpuColorHex, "#38BDF8");
+        osd.GpuColorHex = SanitizeHex(osd.GpuColorHex, "#34D399");
+        osd.RamColorHex = SanitizeHex(osd.RamColorHex, "#FBBF24");
+        osd.OtherColorHex = SanitizeHex(osd.OtherColorHex, "#CBD5E1");
+        osd.TextColorHex = SanitizeHex(osd.TextColorHex, "#FFFFFF");
+        osd.BackgroundColorHex = SanitizeHex(osd.BackgroundColorHex, "#0B0D12");
+
+        osd.CustomLines ??= [];
+        osd.CustomLines.RemoveAll(l => l == null);
+        if (osd.CustomLines.Count == 0)
+        {
+            osd.CustomLines = OsdConfig.CreateDefaultLines(
+                osd.AccentColorHex,
+                osd.CpuColorHex,
+                osd.GpuColorHex,
+                osd.RamColorHex,
+                osd.OtherColorHex);
+        }
+        else
+        {
+            foreach (var l in osd.CustomLines)
+            {
+                l.Items ??= [];
+                l.Label ??= string.Empty;
+                l.ColorHex = SanitizeHex(l.ColorHex, osd.TextColorHex);
+            }
+        }
+    }
+
+    private static string SanitizeHex(string? hex, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(hex)) return fallback;
+        string trimmed = hex.Trim();
+        if (trimmed[0] != '#' || (trimmed.Length != 7 && trimmed.Length != 9)) return fallback;
+        for (int i = 1; i < trimmed.Length; i++)
+        {
+            char c = trimmed[i];
+            bool isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!isHex) return fallback;
+        }
+        return trimmed;
     }
 
     private static void NormalizeGpuTuning(GpuTuningConfig tuning)

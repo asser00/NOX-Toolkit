@@ -42,6 +42,8 @@ public sealed class DisplayScheduleService
         string target = isNight ? cfg.NightProfileName : cfg.DayProfileName;
         if (string.IsNullOrWhiteSpace(target))
         {
+            _lastIsNight = isNight;
+            _lastAppliedProfileName = null;
             return null;
         }
 

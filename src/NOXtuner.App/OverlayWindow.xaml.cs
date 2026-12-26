@@ -19,12 +19,14 @@ public partial class OverlayWindow : Window
 {
     private const int MaxPooledRows = 16;
     private static readonly DropShadowEffect SharedShadow = CreateFrozenShadow();
+    private static readonly PointCollection EmptyPoints = CreateFrozenEmptyPoints();
 
     private readonly WpfTextBlock[] _rowPool = new WpfTextBlock[MaxPooledRows];
     private readonly Dictionary<string, WpfBrush> _brushCache = new(StringComparer.OrdinalIgnoreCase);
 
     private OsdConfig _config = new();
     private bool _unlocked;
+    private bool _allowClose;
     private IntPtr _hwnd;
 
     public event Action<double, double>? CustomPositionChanged;
@@ -57,7 +59,18 @@ public partial class OverlayWindow : Window
                 PositionOverlay();
             }
         };
+        DpiChanged += (_, _) => PositionOverlay();
+        Closing += (_, e) =>
+        {
+            if (!_allowClose)
+            {
+                e.Cancel = true;
+                Hide();
+            }
+        };
     }
+
+    public void AllowShutdown() => _allowClose = true;
 
     public void ApplyConfig(OsdConfig config, bool unlocked)
     {
@@ -208,11 +221,15 @@ public partial class OverlayWindow : Window
                 Top = workArea.Bottom - h - margin;
                 break;
             case OsdAnchor.Custom:
-                // Clamp against full Virtual Screen so multi-monitor custom positions persist
-                double vLeft = SystemParameters.VirtualScreenLeft;
-                double vTop = SystemParameters.VirtualScreenTop;
-                double vRight = vLeft + SystemParameters.VirtualScreenWidth;
-                double vBottom = vTop + SystemParameters.VirtualScreenHeight;
+                // Clamp against full Virtual Screen in this window's DPI coordinates so mixed-DPI multi-monitor setups persist cleanly
+                var dpi = VisualTreeHelper.GetDpi(this);
+                double scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+                double scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+                var vsPx = System.Windows.Forms.SystemInformation.VirtualScreen;
+                double vLeft = vsPx.Left / scaleX;
+                double vTop = vsPx.Top / scaleY;
+                double vRight = vsPx.Right / scaleX;
+                double vBottom = vsPx.Bottom / scaleY;
                 Left = Math.Clamp(_config.CustomX, vLeft, Math.Max(vLeft, vRight - 60));
                 Top = Math.Clamp(_config.CustomY, vTop, Math.Max(vTop, vBottom - 40));
                 break;
@@ -231,9 +248,9 @@ public partial class OverlayWindow : Window
     {
         if (samples == null || samples.Length < 2)
         {
-            if (FrameTimePolyline.Points.Count > 0)
+            if (!ReferenceEquals(FrameTimePolyline.Points, EmptyPoints))
             {
-                FrameTimePolyline.Points.Clear();
+                FrameTimePolyline.Points = EmptyPoints;
             }
             return;
         }
@@ -321,6 +338,13 @@ public partial class OverlayWindow : Window
     {
         brush.Freeze();
         return brush;
+    }
+
+    private static PointCollection CreateFrozenEmptyPoints()
+    {
+        var pts = new PointCollection(0);
+        pts.Freeze();
+        return pts;
     }
 
     private static DropShadowEffect CreateFrozenShadow()

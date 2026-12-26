@@ -8,7 +8,8 @@
         MinWidth="640"
         MinHeight="480"
         WindowStartupLocation="CenterOwner"
-        Background="{StaticResource BgDeep}">
+        Background="{StaticResource BgDeep}"
+        TextElement.Foreground="{StaticResource TextPrimary}">
     <Grid Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>

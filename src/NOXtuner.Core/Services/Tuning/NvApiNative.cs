@@ -77,7 +77,7 @@ public sealed class NvApiNative : IDisposable
         lock (_nativeLock)
         {
             if (_disposed) return false;
-            if (gpuIndex < 0)
+            if (gpuIndex < 0 || gpuIndex >= MaxPhysicalGpus)
             {
                 LastError = "Invalid GPU index.";
                 return false;
@@ -107,12 +107,10 @@ public sealed class NvApiNative : IDisposable
 
             var handles = new IntPtr[MaxPhysicalGpus];
             int enumStatus = _enumPhysicalGpus(handles, out int count);
-            if (enumStatus != 0 || count <= gpuIndex)
+            if (enumStatus != 0 || count <= gpuIndex || handles[gpuIndex] == IntPtr.Zero)
             {
                 LastError = $"NvAPI_EnumPhysicalGPUs failed (status={enumStatus}, count={count}).";
-                try { _unload?.Invoke(); } catch { }
-                _initialized = false;
-                _gpuHandle = IntPtr.Zero;
+                CleanupPartialInitUnlocked();
                 return false;
             }
 
@@ -183,15 +181,32 @@ public sealed class NvApiNative : IDisposable
         }
         catch (DllNotFoundException)
         {
+            CleanupPartialInitUnlocked();
             LastError = "nvapi64.dll not found.";
             return false;
         }
         catch (Exception ex)
         {
+            CleanupPartialInitUnlocked();
             LastError = ex.Message;
             return false;
         }
         }
+    }
+
+    private void CleanupPartialInitUnlocked()
+    {
+        if (_initialized)
+        {
+            try { _unload?.Invoke(); } catch { }
+        }
+        _initialized = false;
+        _gpuHandle = IntPtr.Zero;
+        SupportsCoolerControl = false;
+        SupportsPstates20 = false;
+        SupportsThermalPolicy = false;
+        SupportsVoltageRead = false;
+        SupportsUndervoltCap = false;
     }
 
     public int? ReadFanRpm()
@@ -376,13 +391,15 @@ public sealed class NvApiNative : IDisposable
         lock (_nativeLock)
         {
             if (_disposed || !SupportsPstates20) return TuningResult.Fail("NVAPI P-State 2.0 clock tuning not available.");
+            int clampedCore = Math.Clamp(coreOffsetMhz, -500, 500);
+            int clampedMem = Math.Clamp(memoryOffsetMhz, -1000, 2000);
             try
             {
-                int setStatus = ApplyPstates20Offsets(_pstates20Version, coreOffsetMhz, memoryOffsetMhz);
+                int setStatus = ApplyPstates20Offsets(_pstates20Version, clampedCore, clampedMem);
                 if (setStatus != 0)
                 {
                     uint altVersion = _pstates20Version == 2 ? 1u : 2u;
-                    int altStatus = ApplyPstates20Offsets(altVersion, coreOffsetMhz, memoryOffsetMhz);
+                    int altStatus = ApplyPstates20Offsets(altVersion, clampedCore, clampedMem);
                     if (altStatus == 0)
                     {
                         _pstates20Version = altVersion;
@@ -391,7 +408,7 @@ public sealed class NvApiNative : IDisposable
                 }
 
                 return setStatus == 0
-                    ? TuningResult.Ok($"Clock offsets applied (Core {coreOffsetMhz:+#;-#;0} MHz, Mem {memoryOffsetMhz:+#;-#;0} MHz).")
+                    ? TuningResult.Ok($"Clock offsets applied (Core {clampedCore:+#;-#;0} MHz, Mem {clampedMem:+#;-#;0} MHz).")
                     : TuningResult.Fail($"NvAPI_GPU_SetPstates20 failed (status {setStatus}). Try running as Administrator.");
             }
             catch (Exception ex)
@@ -493,10 +510,11 @@ public sealed class NvApiNative : IDisposable
                     return TuningResult.Fail("Unable to read current thermal policy.");
                 }
 
-                statusStruct.Entries[0].Value = (uint)(Math.Clamp(tempLimitCelsius, 60, 92) << 8);
+                int clampedC = Math.Clamp(tempLimitCelsius, 60, 92);
+                statusStruct.Entries[0].Value = (uint)(clampedC << 8);
                 int setRes = _setThermalPoliciesStatus!(_gpuHandle, ref statusStruct);
                 return setRes == 0
-                    ? TuningResult.Ok($"Temp limit set to {tempLimitCelsius}°C.")
+                    ? TuningResult.Ok($"Temp limit set to {clampedC}°C.")
                     : TuningResult.Fail($"NvAPI thermal policy failed (status {setRes}).");
             }
             catch (Exception ex)
@@ -618,14 +636,19 @@ public sealed class NvApiNative : IDisposable
 
                 if (!found)
                 {
-                    lockInfo.NumLocks = 1;
-                    lockInfo.Entries[0] = new NvGpuClockLockEntry
+                    if (lockInfo.NumLocks >= 32u)
                     {
-                        Id = 0,
+                        return TuningResult.Fail("ClockBoostLock entry table is full.");
+                    }
+                    uint insertIndex = lockInfo.NumLocks;
+                    lockInfo.Entries[insertIndex] = new NvGpuClockLockEntry
+                    {
+                        Id = insertIndex,
                         ClockDomain = DomainGraphics,
                         LockMode = 2,
                         VoltageUv = (uint)(clampedMv * 1000)
                     };
+                    lockInfo.NumLocks = insertIndex + 1;
                 }
 
                 int setRes = _setClockBoostLock(_gpuHandle, ref lockInfo);

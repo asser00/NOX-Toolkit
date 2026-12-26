@@ -10,7 +10,9 @@ public enum CpuBoostMode : uint
     Enabled = 1,
     Aggressive = 2,
     EfficientEnabled = 3,
-    EfficientAggressive = 4
+    EfficientAggressive = 4,
+    AggressiveAtGuaranteed = 5,
+    EfficientAggressiveAtGuaranteed = 6
 }
 
 public sealed record CpuPerformanceState(
@@ -20,12 +22,13 @@ public sealed record CpuPerformanceState(
     CpuBoostMode BoostModeAc,
     int BaseClockMhz,
     int MaxFreqLimitMhz,
-    bool IsReadable);
+    bool IsReadable,
+    CpuBoostMode BoostModeDc = CpuBoostMode.EfficientEnabled,
+    int MaxFreqLimitMhzDc = 0);
 
 /// <summary>
 /// Universal Windows CPU performance cap & Turbo Boost controller using native powrprof.dll.
-/// Enforces BOTH PROCTHROTTLEMAX (percentage) AND PROCFREQMAX (hard MHz ceiling) plus
-/// disables Turbo Boost when capped below 100% so Intel Speed Shift / AMD CPPC cannot bypass the cap.
+/// Snapshots original per-plan processor power settings before capping and restores them cleanly at 100%.
 /// </summary>
 public static class CpuPerformanceService
 {
@@ -36,18 +39,16 @@ public static class CpuPerformanceService
     private static readonly Guid SubgroupProcessor = new("54533251-82be-4824-96c1-47b60b740d00");
     private static readonly Guid SettingMaxProcessorState = new("bc5038f7-23e0-4960-96da-33abaf5935ec");
     private static readonly Guid SettingMaxProcessorState1 = new("bc5038f7-23e0-4960-96da-33abaf5935ed");
-    private static readonly Guid SettingMaxProcessorState2 = new("bc5038f7-23e0-4960-96da-33abaf5935ee");
     private static readonly Guid SettingMinProcessorState = new("893dee8e-2bef-41e0-89c6-b55d0929964c");
+    private static readonly Guid SettingMinProcessorState1 = new("893dee8e-2bef-41e0-89c6-b55d0929964d");
     private static readonly Guid SettingPerfBoostMode = new("be337238-0d82-4146-a960-4f3749d470c7");
     private static readonly Guid SettingPerfBoostPolicy = new("45bcc044-d885-43e2-8605-ee0ec6e96b59");
     private static readonly Guid SettingPerfAutonomousMode = new("8baa4a8a-14c6-4451-8e8b-14bdbd197537");
     private static readonly Guid SettingAllowThrottleStates = new("3b04d4fd-1cc7-4f23-ab1c-d1337819c4bb");
     private static readonly Guid SettingMaxFrequencyMhz = new("75b0ae3f-bce0-45a7-8c89-c9611c25e100");
     private static readonly Guid SettingMaxFrequencyMhz1 = new("75b0ae3f-bce0-45a7-8c89-c9611c25e101");
-    private static readonly Guid SettingMaxFrequencyMhz2 = new("75b0ae3f-bce0-45a7-8c89-c9611c25e102");
     private static readonly Guid SettingEnergyPerfPreference = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6863");
     private static readonly Guid SettingEnergyPerfPreference1 = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6864");
-    private static readonly Guid SettingEnergyPerfPreference2 = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6865");
     private static readonly Guid SettingCoreParkingMaxCores = new("ea062031-0e34-4ff1-9b6d-eb1059334028");
     private static readonly Guid SettingCoreParkingMinCores = new("0cc5b647-c1df-4637-891a-dec35c318583");
 
@@ -56,8 +57,21 @@ public static class CpuPerformanceService
         "ThrottleStop", "XtuUi", "XtuService", "AMD Ryzen Master", "QuickCPU", "ParkControl"
     };
 
-    private static CpuBoostMode? _preCapBoostAc;
-    private static CpuBoostMode? _preCapBoostDc;
+    private sealed record PreCapSettings(
+        uint? MinState,
+        uint? MinState1,
+        uint? BoostMode,
+        uint? BoostPolicy,
+        uint? AutonomousMode,
+        uint? AllowThrottle,
+        uint? Epp,
+        uint? Epp1,
+        uint? CoreParkingMax,
+        uint? CoreParkingMin);
+
+    private static readonly object SyncLock = new();
+    private static readonly Dictionary<Guid, PreCapSettings> PreCapAcByScheme = [];
+    private static readonly Dictionary<Guid, PreCapSettings> PreCapDcByScheme = [];
 
     public static IReadOnlyList<string> DetectConflictingCpuTuners()
     {
@@ -115,216 +129,233 @@ public static class CpuPerformanceService
         CpuBoostMode.Aggressive => "Aggressive (Max Boost)",
         CpuBoostMode.EfficientEnabled => "Efficient Enabled",
         CpuBoostMode.EfficientAggressive => "Efficient Aggressive",
+        CpuBoostMode.AggressiveAtGuaranteed => "Aggressive At Guaranteed",
+        CpuBoostMode.EfficientAggressiveAtGuaranteed => "Efficient Aggressive At Guaranteed",
         _ => mode.ToString()
     };
 
     public static CpuPerformanceState ReadCurrentState()
     {
-        int baseMhz = ReadBaseClockMhz();
-        try
+        lock (SyncLock)
         {
-            var schemeOpt = PowerPlanService.GetActivePlanGuid();
-            if (!schemeOpt.HasValue)
+            int baseMhz = ReadBaseClockMhz();
+            try
+            {
+                var schemeOpt = PowerPlanService.GetActivePlanGuid();
+                if (!schemeOpt.HasValue)
+                {
+                    return new CpuPerformanceState(100, 100, 5, CpuBoostMode.Aggressive, baseMhz, 0, false);
+                }
+
+                Guid scheme = schemeOpt.Value;
+                uint? maxAc = ReadSetting(scheme, SettingMaxProcessorState, isAc: true);
+                uint? maxDc = ReadSetting(scheme, SettingMaxProcessorState, isAc: false);
+                uint? minAc = ReadSetting(scheme, SettingMinProcessorState, isAc: true);
+                uint? boostAcRaw = ReadSetting(scheme, SettingPerfBoostMode, isAc: true);
+                uint? boostDcRaw = ReadSetting(scheme, SettingPerfBoostMode, isAc: false);
+                uint? freqAc = ReadSetting(scheme, SettingMaxFrequencyMhz, isAc: true);
+                uint? freqDc = ReadSetting(scheme, SettingMaxFrequencyMhz, isAc: false);
+
+                var boostAc = boostAcRaw.HasValue && Enum.IsDefined(typeof(CpuBoostMode), boostAcRaw.Value)
+                    ? (CpuBoostMode)boostAcRaw.Value
+                    : CpuBoostMode.Aggressive;
+                var boostDc = boostDcRaw.HasValue && Enum.IsDefined(typeof(CpuBoostMode), boostDcRaw.Value)
+                    ? (CpuBoostMode)boostDcRaw.Value
+                    : CpuBoostMode.EfficientEnabled;
+
+                return new CpuPerformanceState(
+                    Math.Clamp((int)(maxAc ?? 100u), 0, 100),
+                    Math.Clamp((int)(maxDc ?? 100u), 0, 100),
+                    Math.Clamp((int)(minAc ?? 5u), 0, 100),
+                    boostAc,
+                    baseMhz,
+                    (int)(freqAc ?? 0u),
+                    maxAc.HasValue,
+                    boostDc,
+                    (int)(freqDc ?? 0u));
+            }
+            catch
             {
                 return new CpuPerformanceState(100, 100, 5, CpuBoostMode.Aggressive, baseMhz, 0, false);
             }
-
-            Guid scheme = schemeOpt.Value;
-            Guid sub = SubgroupProcessor;
-            Guid maxGuid = SettingMaxProcessorState;
-            Guid minGuid = SettingMinProcessorState;
-            Guid boostGuid = SettingPerfBoostMode;
-            Guid freqGuid = SettingMaxFrequencyMhz;
-
-            uint maxAc = 100, maxDc = 100, minAc = 5, boostAc = (uint)CpuBoostMode.Aggressive, maxFreqAc = 0;
-            uint r1 = PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref maxGuid, out uint tmpMaxAc);
-            if (r1 == 0) maxAc = tmpMaxAc;
-            if (PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref maxGuid, out uint tmpMaxDc) == 0) maxDc = tmpMaxDc;
-            if (PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref minGuid, out uint tmpMinAc) == 0) minAc = tmpMinAc;
-            if (PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, out uint tmpBoostAc) == 0) boostAc = tmpBoostAc;
-            if (PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freqGuid, out uint tmpFreqAc) == 0) maxFreqAc = tmpFreqAc;
-
-            var boost = Enum.IsDefined(typeof(CpuBoostMode), boostAc)
-                ? (CpuBoostMode)boostAc
-                : CpuBoostMode.Aggressive;
-
-            return new CpuPerformanceState(
-                ClampMaxPercent((int)maxAc),
-                ClampMaxPercent((int)maxDc),
-                Math.Clamp((int)minAc, 5, 100),
-                boost,
-                baseMhz,
-                (int)maxFreqAc,
-                r1 == 0);
-        }
-        catch
-        {
-            return new CpuPerformanceState(100, 100, 5, CpuBoostMode.Aggressive, baseMhz, 0, false);
         }
     }
 
     public static bool SetMaxProcessorPercent(int percent, bool applyToAc = true, bool applyToDc = true)
     {
-        try
+        lock (SyncLock)
         {
-            var schemeOpt = PowerPlanService.GetActivePlanGuid();
-            if (!schemeOpt.HasValue) return false;
-
-            int clamped = ClampMaxPercent(percent);
-            int baseMhz = ReadBaseClockMhz();
-            uint pctVal = (uint)clamped;
-            uint freqCapMhz = (uint)CalculateMaxFreqMhz(baseMhz, clamped);
-
-            Guid scheme = schemeOpt.Value;
-            Guid sub = SubgroupProcessor;
-            Guid maxGuid = SettingMaxProcessorState;
-            Guid max1Guid = SettingMaxProcessorState1;
-            Guid max2Guid = SettingMaxProcessorState2;
-            Guid minGuid = SettingMinProcessorState;
-            Guid freqGuid = SettingMaxFrequencyMhz;
-            Guid freq1Guid = SettingMaxFrequencyMhz1;
-            Guid freq2Guid = SettingMaxFrequencyMhz2;
-            Guid eppGuid = SettingEnergyPerfPreference;
-            Guid epp1Guid = SettingEnergyPerfPreference1;
-            Guid epp2Guid = SettingEnergyPerfPreference2;
-            Guid cpMaxGuid = SettingCoreParkingMaxCores;
-            Guid cpMinGuid = SettingCoreParkingMinCores;
-            Guid boostGuid = SettingPerfBoostMode;
-            Guid boostPolGuid = SettingPerfBoostPolicy;
-            Guid autoGuid = SettingPerfAutonomousMode;
-            Guid throttleGuid = SettingAllowThrottleStates;
-
-            // Intel Speed Shift (HWP) EPP: 0 = max performance, 100 = max power saving
-            // When capped < 100%: disable HWP Autonomous Mode (switch to OS P-state control), set Boost Policy = 0,
-            // and enable Allow Throttle States so custom/Atlas power plans cannot bypass PROCTHROTTLEMAX / PROCFREQMAX.
-            uint eppAc = (uint)Math.Clamp(100 - clamped, 0, 100);
-            uint cpMinAc = clamped >= 100 ? 100u : (uint)Math.Min(clamped, 10);
-            uint eppDc = clamped >= 100 ? 50u : (uint)Math.Clamp(100 - clamped, 0, 100);
-            uint cpMinDc = clamped >= 100 ? 5u : (uint)Math.Min(clamped, 10);
-            uint boostPolAc = clamped >= 100 ? 100u : 0u;
-            uint boostPolDc = clamped >= 100 ? 40u : 0u;
-            uint autonomousVal = clamped >= 100 ? 1u : 0u;
-            uint throttleStatesVal = clamped >= 100 ? 2u : 1u; // 1 = Enabled (allow throttling), 2 = Automatic
-
-            bool ok = true;
-            if (applyToAc)
+            try
             {
-                if (PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref minGuid, out uint minAc) == 0 && minAc > pctVal)
-                {
-                    _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref minGuid, pctVal);
-                }
-                ok &= PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref maxGuid, pctVal) == 0;
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref max1Guid, pctVal);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref max2Guid, pctVal);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freqGuid, freqCapMhz);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1Guid, freqCapMhz);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq2Guid, freqCapMhz);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref eppGuid, eppAc);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref epp1Guid, eppAc);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref epp2Guid, eppAc);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostPolGuid, boostPolAc);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref autoGuid, autonomousVal);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref throttleGuid, throttleStatesVal);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref cpMaxGuid, pctVal);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref cpMinGuid, cpMinAc);
-                if (clamped < 100)
-                {
-                    if (!_preCapBoostAc.HasValue &&
-                        PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, out uint curBoostAc) == 0 &&
-                        curBoostAc != (uint)CpuBoostMode.Disabled &&
-                        Enum.IsDefined(typeof(CpuBoostMode), curBoostAc))
-                    {
-                        _preCapBoostAc = (CpuBoostMode)curBoostAc;
-                    }
-                    _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, (uint)CpuBoostMode.Disabled);
-                }
-                else if (_preCapBoostAc.HasValue ||
-                         (PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, out uint curBoostAc) == 0 && curBoostAc == (uint)CpuBoostMode.Disabled))
-                {
-                    var restore = _preCapBoostAc ?? CpuBoostMode.Aggressive;
-                    _preCapBoostAc = null;
-                    _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, (uint)restore);
-                }
-            }
-            if (applyToDc)
-            {
-                if (PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref minGuid, out uint minDc) == 0 && minDc > pctVal)
-                {
-                    _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref minGuid, pctVal);
-                }
-                ok &= PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref maxGuid, pctVal) == 0;
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref max1Guid, pctVal);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref max2Guid, pctVal);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freqGuid, freqCapMhz);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1Guid, freqCapMhz);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq2Guid, freqCapMhz);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref eppGuid, eppDc);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref epp1Guid, eppDc);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref epp2Guid, eppDc);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostPolGuid, boostPolDc);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref autoGuid, autonomousVal);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref throttleGuid, throttleStatesVal);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref cpMaxGuid, pctVal);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref cpMinGuid, cpMinDc);
-                if (clamped < 100)
-                {
-                    if (!_preCapBoostDc.HasValue &&
-                        PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, out uint curBoostDc) == 0 &&
-                        curBoostDc != (uint)CpuBoostMode.Disabled &&
-                        Enum.IsDefined(typeof(CpuBoostMode), curBoostDc))
-                    {
-                        _preCapBoostDc = (CpuBoostMode)curBoostDc;
-                    }
-                    _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, (uint)CpuBoostMode.Disabled);
-                }
-                else if (_preCapBoostDc.HasValue ||
-                         (PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, out uint curBoostDc) == 0 && curBoostDc == (uint)CpuBoostMode.Disabled))
-                {
-                    var restore = _preCapBoostDc ?? CpuBoostMode.EfficientEnabled;
-                    _preCapBoostDc = null;
-                    _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, (uint)restore);
-                }
-            }
+                var schemeOpt = PowerPlanService.GetActivePlanGuid();
+                if (!schemeOpt.HasValue) return false;
 
-            // Re-activate scheme so Windows enforces PROCTHROTTLEMAX + PROCFREQMAX immediately
-            return PowerPlanService.SetActivePlan(scheme) && ok;
-        }
-        catch
-        {
-            return false;
+                int clamped = ClampMaxPercent(percent);
+                int baseMhz = ReadBaseClockMhz();
+                uint pctVal = (uint)clamped;
+                uint freqCapMhz = (uint)CalculateMaxFreqMhz(baseMhz, clamped);
+                Guid scheme = schemeOpt.Value;
+
+                bool ok = true;
+                if (applyToAc)
+                {
+                    ok &= ApplyRailCap(scheme, isAc: true, clamped, pctVal, freqCapMhz, PreCapAcByScheme);
+                }
+                if (applyToDc)
+                {
+                    ok &= ApplyRailCap(scheme, isAc: false, clamped, pctVal, freqCapMhz, PreCapDcByScheme);
+                }
+
+                // Re-activate scheme so Windows enforces PROCTHROTTLEMAX + PROCFREQMAX immediately
+                return PowerPlanService.SetActivePlan(scheme) && ok;
+            }
+            catch
+            {
+                return false;
+            }
         }
     }
 
     public static bool SetBoostMode(CpuBoostMode mode, bool applyToAc = true, bool applyToDc = true)
     {
-        try
+        lock (SyncLock)
         {
-            var schemeOpt = PowerPlanService.GetActivePlanGuid();
-            if (!schemeOpt.HasValue) return false;
-
-            uint val = (uint)mode;
-            Guid scheme = schemeOpt.Value;
-            Guid sub = SubgroupProcessor;
-            Guid boostGuid = SettingPerfBoostMode;
-
-            bool ok = true;
-            if (applyToAc)
+            try
             {
-                _preCapBoostAc = null;
-                ok &= PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, val) == 0;
-            }
-            if (applyToDc)
-            {
-                _preCapBoostDc = null;
-                ok &= PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostGuid, val) == 0;
-            }
+                var schemeOpt = PowerPlanService.GetActivePlanGuid();
+                if (!schemeOpt.HasValue) return false;
 
-            return PowerPlanService.SetActivePlan(scheme) && ok;
+                uint val = (uint)mode;
+                Guid scheme = schemeOpt.Value;
+
+                bool ok = true;
+                if (applyToAc)
+                {
+                    if (PreCapAcByScheme.TryGetValue(scheme, out var snap))
+                    {
+                        PreCapAcByScheme[scheme] = snap with { BoostMode = val };
+                    }
+                    ok &= WriteSetting(scheme, SettingPerfBoostMode, isAc: true, val);
+                }
+                if (applyToDc)
+                {
+                    if (PreCapDcByScheme.TryGetValue(scheme, out var snap))
+                    {
+                        PreCapDcByScheme[scheme] = snap with { BoostMode = val };
+                    }
+                    ok &= WriteSetting(scheme, SettingPerfBoostMode, isAc: false, val);
+                }
+
+                return PowerPlanService.SetActivePlan(scheme) && ok;
+            }
+            catch
+            {
+                return false;
+            }
         }
-        catch
+    }
+
+    private static bool ApplyRailCap(
+        Guid scheme,
+        bool isAc,
+        int clamped,
+        uint pctVal,
+        uint freqCapMhz,
+        Dictionary<Guid, PreCapSettings> snapshotMap)
+    {
+        bool ok = true;
+        if (clamped < 100)
         {
-            return false;
+            // Snapshot original plan settings ONCE before applying a cap so uncapping restores exact defaults
+            if (!snapshotMap.ContainsKey(scheme))
+            {
+                snapshotMap[scheme] = new PreCapSettings(
+                    MinState: ReadSetting(scheme, SettingMinProcessorState, isAc),
+                    MinState1: ReadSetting(scheme, SettingMinProcessorState1, isAc),
+                    BoostMode: ReadSetting(scheme, SettingPerfBoostMode, isAc),
+                    BoostPolicy: ReadSetting(scheme, SettingPerfBoostPolicy, isAc),
+                    AutonomousMode: ReadSetting(scheme, SettingPerfAutonomousMode, isAc),
+                    AllowThrottle: ReadSetting(scheme, SettingAllowThrottleStates, isAc),
+                    Epp: ReadSetting(scheme, SettingEnergyPerfPreference, isAc),
+                    Epp1: ReadSetting(scheme, SettingEnergyPerfPreference1, isAc),
+                    CoreParkingMax: ReadSetting(scheme, SettingCoreParkingMaxCores, isAc),
+                    CoreParkingMin: ReadSetting(scheme, SettingCoreParkingMinCores, isAc));
+            }
+
+            if (ReadSetting(scheme, SettingMinProcessorState, isAc) is uint minVal && minVal > pctVal)
+            {
+                _ = WriteSetting(scheme, SettingMinProcessorState, isAc, pctVal);
+            }
+            if (ReadSetting(scheme, SettingMinProcessorState1, isAc) is uint min1Val && min1Val > pctVal)
+            {
+                _ = WriteSetting(scheme, SettingMinProcessorState1, isAc, pctVal);
+            }
+
+            uint eppVal = (uint)Math.Clamp(100 - clamped, 0, 100);
+            uint cpMinVal = (uint)Math.Min(clamped, 10);
+
+            ok &= WriteSetting(scheme, SettingMaxProcessorState, isAc, pctVal);
+            _ = WriteSetting(scheme, SettingMaxProcessorState1, isAc, pctVal);
+            _ = WriteSetting(scheme, SettingMaxFrequencyMhz, isAc, freqCapMhz);
+            _ = WriteSetting(scheme, SettingMaxFrequencyMhz1, isAc, freqCapMhz);
+            _ = WriteSetting(scheme, SettingEnergyPerfPreference, isAc, eppVal);
+            _ = WriteSetting(scheme, SettingEnergyPerfPreference1, isAc, eppVal);
+            _ = WriteSetting(scheme, SettingPerfBoostPolicy, isAc, 0u);
+            _ = WriteSetting(scheme, SettingPerfAutonomousMode, isAc, 0u);
+            _ = WriteSetting(scheme, SettingAllowThrottleStates, isAc, 1u);
+            _ = WriteSetting(scheme, SettingCoreParkingMaxCores, isAc, pctVal);
+            _ = WriteSetting(scheme, SettingCoreParkingMinCores, isAc, cpMinVal);
+            _ = WriteSetting(scheme, SettingPerfBoostMode, isAc, (uint)CpuBoostMode.Disabled);
         }
+        else
+        {
+            ok &= WriteSetting(scheme, SettingMaxProcessorState, isAc, 100u);
+            _ = WriteSetting(scheme, SettingMaxProcessorState1, isAc, 100u);
+            _ = WriteSetting(scheme, SettingMaxFrequencyMhz, isAc, 0u);
+            _ = WriteSetting(scheme, SettingMaxFrequencyMhz1, isAc, 0u);
+
+            if (snapshotMap.Remove(scheme, out var snap))
+            {
+                if (snap.MinState.HasValue) _ = WriteSetting(scheme, SettingMinProcessorState, isAc, snap.MinState.Value);
+                if (snap.MinState1.HasValue) _ = WriteSetting(scheme, SettingMinProcessorState1, isAc, snap.MinState1.Value);
+                if (snap.BoostMode.HasValue) _ = WriteSetting(scheme, SettingPerfBoostMode, isAc, snap.BoostMode.Value);
+                if (snap.BoostPolicy.HasValue) _ = WriteSetting(scheme, SettingPerfBoostPolicy, isAc, snap.BoostPolicy.Value);
+                if (snap.AutonomousMode.HasValue) _ = WriteSetting(scheme, SettingPerfAutonomousMode, isAc, snap.AutonomousMode.Value);
+                if (snap.AllowThrottle.HasValue) _ = WriteSetting(scheme, SettingAllowThrottleStates, isAc, snap.AllowThrottle.Value);
+                if (snap.Epp.HasValue) _ = WriteSetting(scheme, SettingEnergyPerfPreference, isAc, snap.Epp.Value);
+                if (snap.Epp1.HasValue) _ = WriteSetting(scheme, SettingEnergyPerfPreference1, isAc, snap.Epp1.Value);
+                if (snap.CoreParkingMax.HasValue) _ = WriteSetting(scheme, SettingCoreParkingMaxCores, isAc, snap.CoreParkingMax.Value);
+                if (snap.CoreParkingMin.HasValue) _ = WriteSetting(scheme, SettingCoreParkingMinCores, isAc, snap.CoreParkingMin.Value);
+            }
+            else
+            {
+                // No snapshot from this session — still clear any leftover cap overrides safely without clobbering intentional Disabled boost
+                _ = WriteSetting(scheme, SettingCoreParkingMaxCores, isAc, 100u);
+                _ = WriteSetting(scheme, SettingPerfBoostPolicy, isAc, isAc ? 100u : 40u);
+                _ = WriteSetting(scheme, SettingPerfAutonomousMode, isAc, 1u);
+                _ = WriteSetting(scheme, SettingAllowThrottleStates, isAc, 2u);
+            }
+        }
+
+        return ok;
+    }
+
+    private static uint? ReadSetting(Guid scheme, Guid setting, bool isAc)
+    {
+        Guid sub = SubgroupProcessor;
+        uint status = isAc
+            ? PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, out uint val)
+            : PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, out val);
+        return status == 0 ? val : null;
+    }
+
+    private static bool WriteSetting(Guid scheme, Guid setting, bool isAc, uint value)
+    {
+        Guid sub = SubgroupProcessor;
+        uint status = isAc
+            ? PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, value)
+            : PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, value);
+        return status == 0;
     }
 
     [DllImport("powrprof.dll")]

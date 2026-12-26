@@ -23,7 +23,7 @@ public sealed class ThermalGuardService
     private DateTime? _overheatedSinceUtc;
     private DateTime? _cooledSinceUtc;
     private DateTime _lastTriggerUtc = DateTime.MinValue;
-    private bool _isThrottled;
+    private volatile bool _isThrottled;
 
     public bool IsThrottled => _isThrottled;
 
@@ -45,24 +45,41 @@ public sealed class ThermalGuardService
             return ThermalGuardAction.None;
         }
 
+        // Guard against backward system clock jumps (NTP sync / manual clock adjust)
+        if (_lastTriggerUtc != DateTime.MinValue && nowUtc < _lastTriggerUtc)
+        {
+            _lastTriggerUtc = DateTime.MinValue;
+        }
+        if (_overheatedSinceUtc.HasValue && nowUtc < _overheatedSinceUtc.Value)
+        {
+            _overheatedSinceUtc = nowUtc;
+        }
+        if (_cooledSinceUtc.HasValue && nowUtc < _cooledSinceUtc.Value)
+        {
+            _cooledSinceUtc = nowUtc;
+        }
+
+        // Switching to Alert-Only while throttled MUST restore CPU immediately even during a sensor dropout
+        if (_isThrottled && !config.AutoThrottleCpu)
+        {
+            _isThrottled = false;
+            _cooledSinceUtc = null;
+            _overheatedSinceUtc = null;
+            return ThermalGuardAction.RestoreCpu;
+        }
+
         double validCpu = double.IsFinite(cpuTempC) && cpuTempC > 0 ? cpuTempC : 0.0;
         double validGpu = double.IsFinite(gpuTempC) && gpuTempC > 0 ? gpuTempC : 0.0;
         double maxTemp = Math.Max(validCpu, validGpu);
         if (maxTemp <= 0)
         {
+            _overheatedSinceUtc = null;
+            _cooledSinceUtc = null;
             return ThermalGuardAction.None;
         }
 
         if (_isThrottled)
         {
-            if (!config.AutoThrottleCpu)
-            {
-                _isThrottled = false;
-                _cooledSinceUtc = null;
-                _overheatedSinceUtc = null;
-                return ThermalGuardAction.RestoreCpu;
-            }
-
             if (maxTemp <= config.ThresholdCelsius - CooldownHysteresisC)
             {
                 _cooledSinceUtc ??= nowUtc;

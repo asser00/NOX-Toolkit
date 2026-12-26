@@ -68,7 +68,7 @@ public sealed class OsdLineConfig
         Items = [.. items];
     }
 
-    public OsdLineConfig Clone() => new(Label, ColorHex, Items);
+    public OsdLineConfig Clone() => new(Label ?? string.Empty, ColorHex ?? "#FFFFFF", Items ?? []);
 }
 
 public sealed class OsdConfig
@@ -174,7 +174,7 @@ public sealed class OsdConfig
         MaxLines = MaxLines,
         MaxItemsPerLine = MaxItemsPerLine,
         ItemSeparator = ItemSeparator,
-        CustomLines = CustomLines.Select(l => l.Clone()).ToList(),
+        CustomLines = (CustomLines ?? []).Where(l => l != null).Select(l => l.Clone()).ToList(),
         ShowFps = ShowFps,
         ShowOnePercentLow = ShowOnePercentLow,
         ShowPointOnePercentLow = ShowPointOnePercentLow,
@@ -319,9 +319,23 @@ public sealed class OsdConfig
         ShowClockTime = false;
         ShowCpuLine = true;
         SplitCpuTwoLines = false;
+        ShowCpuUsage = true;
+        ShowCpuClock = true;
+        ShowCpuTemp = true;
+        ShowCpuPower = true;
         ShowGpuLine = true;
         SplitGpuTwoLines = true;
+        ShowGpuUsage = true;
+        ShowGpuClock = true;
+        ShowGpuTemp = true;
+        ShowGpuPower = true;
+        ShowGpuVoltage = false;
+        ShowGpuVram = true;
+        ShowGpuVramPercent = false;
+        ShowGpuMemClock = true;
         ShowMemoryLine = true;
+        ShowRam = true;
+        ShowRamPercent = true;
         ShowProcessRam = false;
         ShowGpuFanPercent = false;
         ShowGpuFanRpm = false;
@@ -366,6 +380,34 @@ public sealed class OsdConfig
         MaxItemsPerLine = 0;
         ItemSeparator = " | ";
         ShowFrameTimeGraph = true;
+        ShowFps = true;
+        ShowOnePercentLow = true;
+        ShowPointOnePercentLow = false;
+        ShowFrameTimeMs = true;
+        ShowProcessName = true;
+        ShowClockTime = false;
+        ShowCpuLine = true;
+        SplitCpuTwoLines = false;
+        ShowCpuUsage = true;
+        ShowCpuClock = true;
+        ShowCpuTemp = true;
+        ShowCpuPower = true;
+        ShowGpuLine = true;
+        SplitGpuTwoLines = true;
+        ShowGpuUsage = true;
+        ShowGpuClock = true;
+        ShowGpuTemp = true;
+        ShowGpuPower = true;
+        ShowGpuVoltage = false;
+        ShowGpuVram = true;
+        ShowGpuVramPercent = true;
+        ShowGpuMemClock = true;
+        ShowMemoryLine = true;
+        ShowRam = true;
+        ShowRamPercent = true;
+        ShowProcessRam = true;
+        ShowGpuFanPercent = true;
+        ShowGpuFanRpm = true;
         CustomLines = CreateDefaultLines(AccentColorHex, CpuColorHex, GpuColorHex, RamColorHex, OtherColorHex);
     }
 }

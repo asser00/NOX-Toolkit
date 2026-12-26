@@ -27,8 +27,12 @@ public static class MemoryOptimizerService
     private static readonly HashSet<string> SkipProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "System", "Idle", "Registry", "smss", "csrss", "wininit", "services",
-        "lsass", "svchost", "dwm", "winlogon", "fontdrvhost", "MsMpEng", "SecurityHealthService",
-        "audiodg", "spoolsv"
+        "lsass", "lsm", "lsaiso", "svchost", "dwm", "winlogon", "fontdrvhost", "MsMpEng",
+        "SecurityHealthService", "NisSrv", "audiodg", "spoolsv", "explorer", "sihost", "ctfmon",
+        "Memory Compression", "WUDFHost", "dasHost", "NVDisplay.Container", "nvcontainer",
+        "TrustedInstaller", "TiWorker", "msiexec", "EasyAntiCheat", "EasyAntiCheat_EOS",
+        "BEService", "BEDaisy", "vgc", "vgtray", "FACEITClient", "FaceItService",
+        "PnkBstrA", "PnkBstrB", "rtss", "RTSSHooksLoader64", "NOXToolkit", "NOXtuner.App"
     };
 
     public static void TrimSelfWorkingSet(bool aggressiveGc = true)
@@ -61,12 +65,25 @@ public static class MemoryOptimizerService
         int trimmed = 0;
         ulong totalDeltaBytes = 0;
 
+        HashSet<string>? normalizedExcluded = null;
+        if (excludedProcessNames != null && excludedProcessNames.Count > 0)
+        {
+            normalizedExcluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in excludedProcessNames)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                string clean = raw.Trim();
+                if (clean.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) clean = clean[..^4];
+                if (!string.IsNullOrEmpty(clean)) normalizedExcluded.Add(clean);
+            }
+        }
+
         foreach (var proc in Process.GetProcesses())
         {
             try
             {
                 int pid = proc.Id;
-                if (pid <= 4 || pid == selfPid || pid == excludeForegroundPid)
+                if (pid <= 4 || pid == selfPid || pid == excludeForegroundPid || proc.SessionId == 0)
                 {
                     continue;
                 }
@@ -77,7 +94,7 @@ public static class MemoryOptimizerService
                     continue;
                 }
 
-                if (excludedProcessNames != null && excludedProcessNames.Contains(name))
+                if (normalizedExcluded != null && normalizedExcluded.Contains(name))
                 {
                     continue;
                 }
@@ -139,8 +156,9 @@ public static class MemoryOptimizerService
     {
         try
         {
-            ulong beforeStandbyBytes = ReadStandbyListBytes();
+            // Enable SeProfileSingleProcessPrivilege BEFORE reading standby bytes (NtQuerySystemInformation requires it!)
             EnablePrivilege("SeProfileSingleProcessPrivilege");
+            ulong beforeStandbyBytes = ReadStandbyListBytes();
 
             int command = MemoryPurgeStandbyList;
             int status = NtSetSystemInformation(SystemMemoryListInformation, ref command, sizeof(int));

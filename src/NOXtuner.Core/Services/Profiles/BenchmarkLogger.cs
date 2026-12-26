@@ -72,22 +72,39 @@ public sealed class BenchmarkLogger : IDisposable
             }
 
             Directory.CreateDirectory(_benchmarksDir);
-            string safeLabel = string.Concat(label.Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'));
+            string rawLabel = label ?? "session";
+            string safeLabel = string.Concat(rawLabel.Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'));
+            if (safeLabel.Length > 40) safeLabel = safeLabel[..40];
             if (string.IsNullOrWhiteSpace(safeLabel)) safeLabel = "session";
 
             string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff", CultureInfo.InvariantCulture);
-            string fileName = $"NOXToolkit_{safeLabel}_{stamp}.csv";
-            string candidatePath = Path.Combine(_benchmarksDir, fileName);
-            int suffix = 1;
-            while (File.Exists(candidatePath))
-            {
-                candidatePath = Path.Combine(_benchmarksDir, $"NOXToolkit_{safeLabel}_{stamp}_{suffix++}.csv");
-            }
+            string candidatePath = Path.Combine(_benchmarksDir, $"NOXToolkit_{safeLabel}_{stamp}.csv");
 
             StreamWriter? writer = null;
             try
             {
-                writer = new StreamWriter(candidatePath, append: false, Encoding.UTF8) { AutoFlush = false };
+                FileStream? fs = null;
+                for (int suffix = 0; suffix < 1000; suffix++)
+                {
+                    candidatePath = suffix == 0
+                        ? Path.Combine(_benchmarksDir, $"NOXToolkit_{safeLabel}_{stamp}.csv")
+                        : Path.Combine(_benchmarksDir, $"NOXToolkit_{safeLabel}_{stamp}_{suffix}.csv");
+                    try
+                    {
+                        fs = new FileStream(candidatePath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+                        break;
+                    }
+                    catch (IOException) when (File.Exists(candidatePath))
+                    {
+                        // Retry with next unique suffix atomically
+                    }
+                }
+                if (fs == null)
+                {
+                    throw new IOException("Unable to allocate unique benchmark CSV filename.");
+                }
+
+                writer = new StreamWriter(fs, Encoding.UTF8) { AutoFlush = false };
                 writer.WriteLine("TimestampUtc,Process,FPS,OnePercentLowFps,FrameTimeMs,CpuClockMhz,CpuPowerW,CpuUsagePct,CpuTempC,GpuClockMhz,GpuPowerW,GpuUsagePct,GpuTempC,GpuFanPct,GpuFanRpm,VramUsedMb,RamUsedGb,ProcessRamMb");
                 writer.Flush();
                 _writer = writer;
@@ -132,25 +149,42 @@ public sealed class BenchmarkLogger : IDisposable
             var g = snapshot.Gpu;
             var r = snapshot.Ram;
 
+            static double Finite(double v) => double.IsFinite(v) ? v : 0.0;
+
+            double fps = Finite(f.Fps);
+            double low1 = Finite(f.OnePercentLowFps);
+            double frameMs = Finite(f.FrameTimeMs);
+            double cpuClk = Finite(c.ClockMhz);
+            double cpuW = Finite(c.PowerWatts);
+            double cpuUse = Finite(c.UsagePercent);
+            double cpuTemp = Finite(c.TempCelsius);
+            double gpuClk = Finite(g.ClockMhz);
+            double gpuW = Finite(g.PowerWatts);
+            double gpuUse = Finite(g.UsagePercent);
+            double gpuTemp = Finite(g.TempCelsius);
+            double vramMb = Finite(g.VramUsedMb);
+            double ramGb = Finite(r.UsedGb);
+            double procMb = Finite(r.ProcessRamMb);
+
             string line = string.Join(",",
                 snapshot.TimestampUtc.ToString("O", CultureInfo.InvariantCulture),
                 EscapeCsv(f.TargetProcessName),
-                f.Fps.ToString("F1", CultureInfo.InvariantCulture),
-                f.OnePercentLowFps.ToString("F1", CultureInfo.InvariantCulture),
-                f.FrameTimeMs.ToString("F2", CultureInfo.InvariantCulture),
-                c.ClockMhz.ToString("F0", CultureInfo.InvariantCulture),
-                c.PowerWatts.ToString("F1", CultureInfo.InvariantCulture),
-                c.UsagePercent.ToString("F1", CultureInfo.InvariantCulture),
-                c.TempCelsius.ToString("F1", CultureInfo.InvariantCulture),
-                g.ClockMhz.ToString("F0", CultureInfo.InvariantCulture),
-                g.PowerWatts.ToString("F1", CultureInfo.InvariantCulture),
-                g.UsagePercent.ToString("F1", CultureInfo.InvariantCulture),
-                g.TempCelsius.ToString("F1", CultureInfo.InvariantCulture),
+                fps.ToString("F1", CultureInfo.InvariantCulture),
+                low1.ToString("F1", CultureInfo.InvariantCulture),
+                frameMs.ToString("F2", CultureInfo.InvariantCulture),
+                cpuClk.ToString("F0", CultureInfo.InvariantCulture),
+                cpuW.ToString("F1", CultureInfo.InvariantCulture),
+                cpuUse.ToString("F1", CultureInfo.InvariantCulture),
+                cpuTemp.ToString("F1", CultureInfo.InvariantCulture),
+                gpuClk.ToString("F0", CultureInfo.InvariantCulture),
+                gpuW.ToString("F1", CultureInfo.InvariantCulture),
+                gpuUse.ToString("F1", CultureInfo.InvariantCulture),
+                gpuTemp.ToString("F1", CultureInfo.InvariantCulture),
                 g.FanPercent.ToString(CultureInfo.InvariantCulture),
                 g.FanRpm.ToString(CultureInfo.InvariantCulture),
-                g.VramUsedMb.ToString("F0", CultureInfo.InvariantCulture),
-                r.UsedGb.ToString("F2", CultureInfo.InvariantCulture),
-                r.ProcessRamMb.ToString("F1", CultureInfo.InvariantCulture));
+                vramMb.ToString("F0", CultureInfo.InvariantCulture),
+                ramGb.ToString("F2", CultureInfo.InvariantCulture),
+                procMb.ToString("F1", CultureInfo.InvariantCulture));
 
             try
             {
@@ -163,30 +197,30 @@ public sealed class BenchmarkLogger : IDisposable
                 return;
             }
 
-            if (f.Fps > 0)
+            if (fps > 0)
             {
-                _fpsSum += f.Fps;
+                _fpsSum += fps;
                 _fpsSamples++;
             }
-            if (f.OnePercentLowFps > 0 && f.OnePercentLowFps < _minOnePctLow)
+            if (low1 > 0 && low1 < _minOnePctLow)
             {
-                _minOnePctLow = f.OnePercentLowFps;
+                _minOnePctLow = low1;
             }
-            if (c.HasTempSensor)
+            if (c.HasTempSensor && double.IsFinite(c.TempCelsius))
             {
-                _cpuTempSum += c.TempCelsius;
+                _cpuTempSum += cpuTemp;
                 _cpuTempSamples++;
-                if (c.TempCelsius > _maxCpuTemp) _maxCpuTemp = c.TempCelsius;
+                if (cpuTemp > _maxCpuTemp) _maxCpuTemp = cpuTemp;
             }
-            if (g.HasTempSensor)
+            if (g.HasTempSensor && double.IsFinite(g.TempCelsius))
             {
-                _gpuTempSum += g.TempCelsius;
+                _gpuTempSum += gpuTemp;
                 _gpuTempSamples++;
-                if (g.TempCelsius > _maxGpuTemp) _maxGpuTemp = g.TempCelsius;
+                if (gpuTemp > _maxGpuTemp) _maxGpuTemp = gpuTemp;
             }
-            if (g.HasPowerSensor)
+            if (g.HasPowerSensor && double.IsFinite(g.PowerWatts))
             {
-                _gpuPowerSum += g.PowerWatts;
+                _gpuPowerSum += gpuW;
                 _gpuPowerSamples++;
             }
         }
@@ -229,12 +263,15 @@ public sealed class BenchmarkLogger : IDisposable
         }
     }
 
-    private static string EscapeCsv(string? value)
+    internal static string EscapeCsv(string? value)
     {
         if (string.IsNullOrEmpty(value)) return string.Empty;
         string sanitized = value;
         char first = sanitized[0];
-        if (first is '=' or '+' or '-' or '@' or '\t' or '\r')
+        string trimmedStart = sanitized.TrimStart();
+        char firstNonWs = trimmedStart.Length > 0 ? trimmedStart[0] : '\0';
+        if (first is '=' or '+' or '-' or '@' or '\t' or '\r' or '\n'
+            || firstNonWs is '=' or '+' or '-' or '@')
         {
             sanitized = "'" + sanitized;
         }
@@ -273,7 +310,7 @@ public sealed class BenchmarkLogger : IDisposable
                     sb.Append(ch);
                 }
             }
-            else if (ch == '"')
+            else if (ch == '"' && sb.Length == 0)
             {
                 inQuotes = true;
             }
@@ -339,7 +376,7 @@ public sealed class BenchmarkLogger : IDisposable
                     sb.Append(ch);
                 }
             }
-            else if (ch == '"')
+            else if (ch == '"' && sb.Length == 0)
             {
                 inQuotes = true;
             }
@@ -388,6 +425,13 @@ public sealed class BenchmarkLogger : IDisposable
             var rows = ReadCsvRows(filePath);
             if (rows.Count < 2) return null;
 
+            // Validate expected NOX Toolkit benchmark header
+            var header = rows[0];
+            if (header.Length < 13 || !header[0].Trim().Equals("TimestampUtc", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
             int samples = 0;
             double fpsSum = 0; int fpsCount = 0;
             double minLow1 = double.MaxValue;
@@ -401,34 +445,47 @@ public sealed class BenchmarkLogger : IDisposable
                 var cols = rows[i];
                 if (cols.Length < 13) continue;
 
+                bool rowValid = false;
                 if (DateTime.TryParse(cols[0], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var ts))
                 {
                     if (firstTs == DateTime.MinValue) firstTs = ts;
                     lastTs = ts;
+                    rowValid = true;
                 }
-                if (double.TryParse(cols[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double fps) && fps > 0)
+                if (double.TryParse(cols[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double fps) && double.IsFinite(fps))
                 {
-                    fpsSum += fps; fpsCount++;
+                    rowValid = true;
+                    if (fps > 0)
+                    {
+                        fpsSum += fps; fpsCount++;
+                    }
                 }
-                if (double.TryParse(cols[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double low1) && low1 > 0 && low1 < minLow1)
+                if (double.TryParse(cols[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double low1) && double.IsFinite(low1) && low1 > 0 && low1 < minLow1)
                 {
                     minLow1 = low1;
+                    rowValid = true;
                 }
-                if (double.TryParse(cols[8], NumberStyles.Float, CultureInfo.InvariantCulture, out double cpuT) && cpuT > 0)
+                if (double.TryParse(cols[8], NumberStyles.Float, CultureInfo.InvariantCulture, out double cpuT) && double.IsFinite(cpuT) && cpuT > 0)
                 {
                     cpuTempSum += cpuT; cpuTempCount++;
                     if (cpuT > maxCpuTemp) maxCpuTemp = cpuT;
+                    rowValid = true;
                 }
-                if (double.TryParse(cols[10], NumberStyles.Float, CultureInfo.InvariantCulture, out double gpuW) && gpuW > 0)
+                if (double.TryParse(cols[10], NumberStyles.Float, CultureInfo.InvariantCulture, out double gpuW) && double.IsFinite(gpuW) && gpuW > 0)
                 {
                     gpuPowSum += gpuW; gpuPowCount++;
+                    rowValid = true;
                 }
-                if (double.TryParse(cols[12], NumberStyles.Float, CultureInfo.InvariantCulture, out double gpuT) && gpuT > 0)
+                if (double.TryParse(cols[12], NumberStyles.Float, CultureInfo.InvariantCulture, out double gpuT) && double.IsFinite(gpuT) && gpuT > 0)
                 {
                     gpuTempSum += gpuT; gpuTempCount++;
                     if (gpuT > maxGpuTemp) maxGpuTemp = gpuT;
+                    rowValid = true;
                 }
-                samples++;
+                if (rowValid)
+                {
+                    samples++;
+                }
             }
 
             if (samples == 0) return null;

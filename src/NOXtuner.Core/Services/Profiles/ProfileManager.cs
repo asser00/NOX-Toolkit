@@ -42,7 +42,9 @@ public sealed class ProfileManager
     private static string NormalizeProcessName(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return string.Empty;
-        string trimmed = Path.GetFileName(value.Trim());
+        string cleaned = value.Trim().Trim('"', '\'');
+        if (string.IsNullOrWhiteSpace(cleaned)) return string.Empty;
+        string trimmed = Path.GetFileName(cleaned);
         return trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
             ? trimmed[..^4]
             : trimmed;
@@ -52,16 +54,17 @@ public sealed class ProfileManager
     {
         ArgumentNullException.ThrowIfNull(profile);
         string name = string.IsNullOrWhiteSpace(profile.Name) ? "Profile" : profile.Name.Trim();
-        profile.Name = name;
+        var cloned = profile.Clone();
+        cloned.Name = name;
 
         int existingIndex = Settings.Profiles.FindIndex(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         if (existingIndex >= 0)
         {
-            Settings.Profiles[existingIndex] = profile.Clone();
+            Settings.Profiles[existingIndex] = cloned;
         }
         else
         {
-            Settings.Profiles.Add(profile.Clone());
+            Settings.Profiles.Add(cloned);
         }
 
         Settings.ActiveProfileName = name;
@@ -97,8 +100,10 @@ public sealed class ProfileManager
             return false;
         }
 
+        var target = Settings.Profiles[idx];
+        bool activeDeleted = ReferenceEquals(target, ActiveProfile)
+            || string.Equals(Settings.ActiveProfileName, target.Name, StringComparison.OrdinalIgnoreCase);
         Settings.Profiles.RemoveAt(idx);
-        bool activeDeleted = string.Equals(Settings.ActiveProfileName, profileName, StringComparison.OrdinalIgnoreCase);
         if (activeDeleted)
         {
             Settings.ActiveProfileName = Settings.Profiles[0].Name;
@@ -115,7 +120,7 @@ public sealed class ProfileManager
     public void ReplaceSettings(NOXtunerSettings newSettings)
     {
         ArgumentNullException.ThrowIfNull(newSettings);
-        Settings = newSettings;
+        Settings = ConfigStore.Normalize(newSettings);
         Save();
         ActiveProfileChanged?.Invoke(ActiveProfile);
     }

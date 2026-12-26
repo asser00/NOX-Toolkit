@@ -43,6 +43,13 @@ public sealed class RazerBladeHidFanController : IDisposable
     private bool _disposed;
 
     public bool IsSupported { get; private set; }
+    public bool IsManualActive
+    {
+        get
+        {
+            lock (_ioLock) return _manualActive;
+        }
+    }
     public ushort ProductId => _productId;
     public string? DevicePath => _devicePath;
     public int FeatureReportLength { get; private set; }
@@ -55,87 +62,97 @@ public sealed class RazerBladeHidFanController : IDisposable
 
     public bool TryDetectDevice()
     {
-        try
+        lock (_ioLock)
         {
-            HidD_GetHidGuid(out Guid hidGuid);
-            IntPtr deviceInfoSet = SetupDiGetClassDevs(ref hidGuid, null, IntPtr.Zero, DigcfPresent | DigcfDeviceInterface);
-            if (deviceInfoSet == IntPtr.Zero || deviceInfoSet == new IntPtr(-1))
-            {
-                StatusMessage = "HID enumeration failed.";
-                return false;
-            }
+            if (_disposed) return false;
+            IsSupported = false;
+            _devicePath = null;
+            _productId = 0;
+            FeatureReportLength = 0;
 
             try
             {
-                var ifaceData = new SpDeviceInterfaceData { CbSize = Marshal.SizeOf<SpDeviceInterfaceData>() };
-                uint index = 0;
-
-                while (SetupDiEnumDeviceInterfaces(deviceInfoSet, IntPtr.Zero, ref hidGuid, index++, ref ifaceData))
+                HidD_GetHidGuid(out Guid hidGuid);
+                IntPtr deviceInfoSet = SetupDiGetClassDevs(ref hidGuid, null, IntPtr.Zero, DigcfPresent | DigcfDeviceInterface);
+                if (deviceInfoSet == IntPtr.Zero || deviceInfoSet == new IntPtr(-1))
                 {
-                    _ = SetupDiGetDeviceInterfaceDetail(deviceInfoSet, ref ifaceData, IntPtr.Zero, 0, out int requiredSize, IntPtr.Zero);
-                    if (requiredSize <= 0) continue;
+                    StatusMessage = "HID enumeration failed.";
+                    return false;
+                }
 
-                    IntPtr detailBuf = Marshal.AllocHGlobal(requiredSize);
-                    try
+                try
+                {
+                    var ifaceData = new SpDeviceInterfaceData { CbSize = Marshal.SizeOf<SpDeviceInterfaceData>() };
+                    uint index = 0;
+                    int minDetailSize = IntPtr.Size == 8 ? 8 : 6;
+
+                    while (SetupDiEnumDeviceInterfaces(deviceInfoSet, IntPtr.Zero, ref hidGuid, index++, ref ifaceData))
                     {
-                        Marshal.WriteInt32(detailBuf, IntPtr.Size == 8 ? 8 : 6);
-                        if (!SetupDiGetDeviceInterfaceDetail(deviceInfoSet, ref ifaceData, detailBuf, requiredSize, out _, IntPtr.Zero))
-                        {
-                            continue;
-                        }
+                        _ = SetupDiGetDeviceInterfaceDetail(deviceInfoSet, ref ifaceData, IntPtr.Zero, 0, out int requiredSize, IntPtr.Zero);
+                        if (requiredSize < minDetailSize) continue;
 
-                        string path = Marshal.PtrToStringAuto(detailBuf + 4) ?? string.Empty;
-                        if (!path.Contains($"vid_{RazerVendorId:x4}", StringComparison.OrdinalIgnoreCase))
-                        {
-                            continue;
-                        }
-
-                        using var handle = OpenHidDevice(path);
-                        if (handle == null || handle.IsInvalid) continue;
-
-                        var attrs = new HiddAttributes { Size = Marshal.SizeOf<HiddAttributes>() };
-                        if (!HidD_GetAttributes(handle, ref attrs)) continue;
-                        if (attrs.VendorID != RazerVendorId || !KnownRazerBladePids.Contains(attrs.ProductID)) continue;
-
-                        if (!HidD_GetPreparsedData(handle, out IntPtr preparsed)) continue;
+                        IntPtr detailBuf = Marshal.AllocHGlobal(requiredSize);
                         try
                         {
-                            if (HidP_GetCaps(preparsed, out var caps) != HidpStatusSuccess) continue;
-                            if (caps.FeatureReportByteLength >= ReportLength &&
-                                ProbeFanEc(path, caps.FeatureReportByteLength))
+                            Marshal.WriteInt32(detailBuf, minDetailSize);
+                            if (!SetupDiGetDeviceInterfaceDetail(deviceInfoSet, ref ifaceData, detailBuf, requiredSize, out _, IntPtr.Zero))
                             {
-                                _devicePath = path;
-                                _productId = attrs.ProductID;
-                                FeatureReportLength = caps.FeatureReportByteLength;
-                                IsSupported = true;
-                                StatusMessage = $"Razer Blade EC ready (VID_1532 PID_{_productId:X4}, ReportLen={FeatureReportLength})";
-                                return true;
+                                continue;
+                            }
+
+                            string path = Marshal.PtrToStringAuto(detailBuf + 4) ?? string.Empty;
+                            if (!path.Contains($"vid_{RazerVendorId:x4}", StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+
+                            using var handle = OpenHidDevice(path);
+                            if (handle == null || handle.IsInvalid) continue;
+
+                            var attrs = new HiddAttributes { Size = Marshal.SizeOf<HiddAttributes>() };
+                            if (!HidD_GetAttributes(handle, ref attrs)) continue;
+                            if (attrs.VendorID != RazerVendorId || !KnownRazerBladePids.Contains(attrs.ProductID)) continue;
+
+                            if (!HidD_GetPreparsedData(handle, out IntPtr preparsed)) continue;
+                            try
+                            {
+                                if (HidP_GetCaps(preparsed, out var caps) != HidpStatusSuccess) continue;
+                                if (caps.FeatureReportByteLength >= ReportLength &&
+                                    ProbeFanEc(path, caps.FeatureReportByteLength))
+                                {
+                                    _devicePath = path;
+                                    _productId = attrs.ProductID;
+                                    FeatureReportLength = caps.FeatureReportByteLength;
+                                    IsSupported = true;
+                                    StatusMessage = $"Razer Blade EC ready (VID_1532 PID_{_productId:X4}, ReportLen={FeatureReportLength})";
+                                    return true;
+                                }
+                            }
+                            finally
+                            {
+                                _ = HidD_FreePreparsedData(preparsed);
                             }
                         }
                         finally
                         {
-                            _ = HidD_FreePreparsedData(preparsed);
+                            Marshal.FreeHGlobal(detailBuf);
                         }
                     }
-                    finally
-                    {
-                        Marshal.FreeHGlobal(detailBuf);
-                    }
+                }
+                finally
+                {
+                    _ = SetupDiDestroyDeviceInfoList(deviceInfoSet);
                 }
             }
-            finally
+            catch (Exception ex)
             {
-                _ = SetupDiDestroyDeviceInfoList(deviceInfoSet);
+                StatusMessage = $"Razer HID probe error: {ex.Message}";
+                return false;
             }
-        }
-        catch (Exception ex)
-        {
-            StatusMessage = $"Razer HID probe error: {ex.Message}";
+
+            StatusMessage = "No Razer Blade HID feature-report interface found.";
             return false;
         }
-
-        StatusMessage = "No Razer Blade HID feature-report interface found.";
-        return false;
     }
 
     public static int PercentToSafeRpm(int percent)
@@ -182,6 +199,11 @@ public sealed class RazerBladeHidFanController : IDisposable
 
     public static byte ComputeChecksum(byte[] report91)
     {
+        if (report91 == null || report91.Length < 89)
+        {
+            throw new ArgumentException("Razer HID report buffer must be at least 89 bytes.", nameof(report91));
+        }
+
         byte crc = 0;
         // Razer CRC is XOR of payload bytes [2..87] (offset +1 here because buf[0] is Report ID)
         for (int i = 3; i <= 88; i++)
@@ -191,27 +213,31 @@ public sealed class RazerBladeHidFanController : IDisposable
         return crc;
     }
 
+    internal static int? ParseRpmFromReport(byte[] resp)
+    {
+        if (resp == null || resp.Length < ReportLength || resp[1] != 0x02) return null;
+
+        // Check 16-bit big-endian encoding first whenever dataSize >= 4 or low byte is non-zero
+        if (resp[6] >= 0x04 || resp[12] != 0)
+        {
+            int rpmBe = (resp[11] << 8) | resp[12];
+            if (rpmBe is >= 500 and <= 8000) return rpmBe;
+        }
+
+        int rpm = resp[11] * 100;
+        return rpm is >= 500 and <= 8000 ? rpm : null;
+    }
+
     public int? ReadFanRpm(byte fanZone = 0x01)
     {
-        if (!IsSupported || string.IsNullOrEmpty(_devicePath)) return null;
-
         lock (_ioLock)
         {
-            if (_disposed) return null;
+            if (_disposed || !IsSupported || string.IsNullOrEmpty(_devicePath)) return null;
             try
             {
                 var req = BuildRazerReport(CommandClassFan, CommandIdGetFanRpm, 0x03, [0x01, fanZone, 0x00]);
                 var resp = SendAndReceive(_devicePath, FeatureReportLength, req);
-                if (resp == null || resp.Length < ReportLength) return null;
-
-                // Status byte at buf[1] == 0x02 indicates success; RPM sits at args[2] * 100 or big-endian [11..12]
-                if (resp[1] != 0x02) return null;
-                int rpmByte = resp[11];
-                int rpm = rpmByte * 100;
-                if (rpm is >= 500 and <= 8000) return rpm;
-
-                int rpmBe = (resp[11] << 8) | resp[12];
-                return rpmBe is >= 500 and <= 8000 ? rpmBe : null;
+                return resp == null ? null : ParseRpmFromReport(resp);
             }
             catch
             {
@@ -222,17 +248,17 @@ public sealed class RazerBladeHidFanController : IDisposable
 
     public TuningResult SetFanPercent(int percent)
     {
-        if (!IsSupported || string.IsNullOrEmpty(_devicePath))
-        {
-            return TuningResult.Fail(StatusMessage);
-        }
-
         int targetRpm = PercentToSafeRpm(percent);
         byte rpmArg = (byte)Math.Clamp(targetRpm / 100, 24, 53);
 
         lock (_ioLock)
         {
             if (_disposed) return TuningResult.Fail("Razer HID fan controller has been disposed.");
+            if (!IsSupported || string.IsNullOrEmpty(_devicePath))
+            {
+                return TuningResult.Fail(StatusMessage);
+            }
+
             try
             {
                 // 1) Switch EC fan mode to Manual (0x01) for both fan zones
@@ -242,9 +268,12 @@ public sealed class RazerBladeHidFanController : IDisposable
                 {
                     return TuningResult.Fail("Razer EC rejected manual fan mode command (zone 1).");
                 }
+                // Zone 1 is now in Manual mode — mark active immediately and roll back on any partial failure
+                _manualActive = true;
                 if (!SendVerified(mode2))
                 {
-                    return TuningResult.Fail("Razer EC rejected manual fan mode command (zone 2).");
+                    _ = SetFanAutoUnlocked();
+                    return TuningResult.Fail("Razer EC rejected manual fan mode command (zone 2) — restored EC Auto.");
                 }
 
                 // 2) Set target RPM (both fan zones stay balanced for safe laptop cooling)
@@ -252,19 +281,24 @@ public sealed class RazerBladeHidFanController : IDisposable
                 var set2 = BuildRazerReport(CommandClassFan, CommandIdSetFanRpm, 0x03, [0x01, 0x02, rpmArg]);
                 if (!SendVerified(set1))
                 {
-                    return TuningResult.Fail("Razer EC rejected fan RPM command (zone 1).");
+                    _ = SetFanAutoUnlocked();
+                    return TuningResult.Fail("Razer EC rejected fan RPM command (zone 1) — restored EC Auto.");
                 }
                 if (!SendVerified(set2))
                 {
-                    return TuningResult.Fail("Razer EC rejected fan RPM command (zone 2).");
+                    _ = SetFanAutoUnlocked();
+                    return TuningResult.Fail("Razer EC rejected fan RPM command (zone 2) — restored EC Auto.");
                 }
 
-                _manualActive = true;
                 StatusMessage = $"Razer Blade EC: {Math.Clamp(percent, SafeMinPercent, SafeMaxPercent)}% (~{targetRpm} RPM)";
                 return TuningResult.Ok(StatusMessage);
             }
             catch (Exception ex)
             {
+                if (_manualActive)
+                {
+                    _ = SetFanAutoUnlocked();
+                }
                 return TuningResult.Fail($"Razer HID fan error: {ex.Message}");
             }
         }
@@ -272,13 +306,12 @@ public sealed class RazerBladeHidFanController : IDisposable
 
     public TuningResult SetFanAuto()
     {
-        if (!IsSupported || string.IsNullOrEmpty(_devicePath))
-        {
-            return TuningResult.Ok("EC Auto (no Razer HID control active).");
-        }
-
         lock (_ioLock)
         {
+            if (!IsSupported || string.IsNullOrEmpty(_devicePath))
+            {
+                return TuningResult.Ok("EC Auto (no Razer HID control active).");
+            }
             if (_disposed) return TuningResult.Ok("EC Auto already restored.");
             return SetFanAutoUnlocked();
         }
@@ -371,7 +404,12 @@ public sealed class RazerBladeHidFanController : IDisposable
         // Fallback to zero-access query handle for attribute/caps inspection
         handle.Dispose();
         handle = CreateFile(path, 0, FileShareRead | FileShareWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
-        return handle.IsInvalid ? null : handle;
+        if (handle.IsInvalid)
+        {
+            handle.Dispose();
+            return null;
+        }
+        return handle;
     }
 
     public void Dispose() => Dispose(restoreAuto: true);

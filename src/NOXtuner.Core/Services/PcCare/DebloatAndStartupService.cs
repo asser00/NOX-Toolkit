@@ -74,7 +74,7 @@ public static class DebloatAndStartupService
         using (var hklm32 = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32))
         using (var hklm64ForApproval = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
         {
-            ReadRunScope(hklm32, "HKLM", ApprovedRun32Path, items, approvedRootOverride: hklm64ForApproval);
+            ReadRunScope(hklm32, "HKLM32", ApprovedRun32Path, items, approvedRootOverride: hklm64ForApproval);
         }
 
         return items
@@ -100,6 +100,7 @@ public static class DebloatAndStartupService
 
             foreach (var name in runKey.GetValueNames())
             {
+                if (string.IsNullOrEmpty(name)) continue;
                 string cmd = runKey.GetValue(name)?.ToString() ?? string.Empty;
                 bool enabled = true;
                 if (approvedKey?.GetValue(name) is byte[] bytes && bytes.Length >= 1)
@@ -118,19 +119,27 @@ public static class DebloatAndStartupService
 
     public static bool SetStartupEnabled(string name, string scope, bool enabled)
     {
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(scope)) return false;
         try
         {
             string approvedPath = ApprovedRunPath;
-            RegistryKey? ownedRoot = null;
+            using RegistryKey? ownedRoot = scope.Equals("HKLM", StringComparison.OrdinalIgnoreCase)
+                || scope.Equals("HKLM32", StringComparison.OrdinalIgnoreCase)
+                ? RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64)
+                : null;
             RegistryKey root;
 
-            if (scope.Equals("HKLM", StringComparison.OrdinalIgnoreCase))
+            if (scope.Equals("HKLM32", StringComparison.OrdinalIgnoreCase))
             {
-                ownedRoot = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
-                root = ownedRoot;
+                root = ownedRoot!;
+                approvedPath = ApprovedRun32Path;
+            }
+            else if (scope.Equals("HKLM", StringComparison.OrdinalIgnoreCase))
+            {
+                root = ownedRoot!;
 
                 // If the startup value only exists in the 32-bit WOW6432Node Run key, update StartupApproved\Run32
-                using var run64 = ownedRoot.OpenSubKey(RunKeyPath);
+                using var run64 = ownedRoot!.OpenSubKey(RunKeyPath);
                 bool in64 = run64?.GetValueNames().Any(n => n.Equals(name, StringComparison.OrdinalIgnoreCase)) == true;
                 if (!in64)
                 {
@@ -142,24 +151,21 @@ public static class DebloatAndStartupService
                     }
                 }
             }
-            else
+            else if (scope.Equals("HKCU", StringComparison.OrdinalIgnoreCase))
             {
                 root = Registry.CurrentUser;
             }
+            else
+            {
+                return false;
+            }
 
-            try
-            {
-                using var approvedKey = root.CreateSubKey(approvedPath);
-                if (approvedKey == null) return false;
-                var data = new byte[12];
-                data[0] = enabled ? (byte)0x02 : (byte)0x03;
-                approvedKey.SetValue(name, data, RegistryValueKind.Binary);
-                return true;
-            }
-            finally
-            {
-                ownedRoot?.Dispose();
-            }
+            using var approvedKey = root.CreateSubKey(approvedPath);
+            if (approvedKey == null) return false;
+            var data = new byte[12];
+            data[0] = enabled ? (byte)0x02 : (byte)0x03;
+            approvedKey.SetValue(name, data, RegistryValueKind.Binary);
+            return true;
         }
         catch
         {
@@ -345,6 +351,7 @@ public static class DebloatAndStartupService
         catch (OperationCanceledException)
         {
             try { proc.Kill(entireProcessTree: true); } catch { }
+            try { await Task.WhenAll(stdoutTask, stderrTask); } catch { }
             return new PowerShellResult(-1, string.Empty, "PowerShell execution timed out.", true);
         }
     }

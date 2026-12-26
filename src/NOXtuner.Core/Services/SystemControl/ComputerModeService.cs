@@ -19,6 +19,7 @@ public static class ComputerModeService
 
         var notes = new List<string>(5);
 
+        bool planOk = true;
         // 1. Power plan (match invariant Windows GUIDs first so non-English OS locales work, then fallback to keyword)
         var plans = PowerPlanService.ListPowerPlans();
         if (!string.IsNullOrWhiteSpace(mode.PreferredPowerPlanKeyword) && plans.Count > 0)
@@ -37,18 +38,21 @@ public static class ComputerModeService
                     ? plans.FirstOrDefault(p => p.Guid == BalancedPlanGuid || p.Name.Contains("Balanced", StringComparison.OrdinalIgnoreCase))
                     : null);
 
-            if (matched != null && PowerPlanService.SetActivePlan(matched.Guid))
+            if (matched != null)
             {
-                notes.Add($"Plan: {matched.Name}");
+                planOk = PowerPlanService.SetActivePlan(matched.Guid);
+                notes.Add(planOk ? $"Plan: {matched.Name}" : $"Plan: {matched.Name} (failed)");
             }
         }
 
         // 2. CPU Max % (30–100%) + Boost Mode
+        // When cpuPct < 100, SetMaxProcessorPercent intentionally disables Turbo Boost so Speed Shift cannot bypass the cap.
         int cpuPct = CpuPerformanceService.ClampMaxPercent(mode.CpuMaxPercent);
         bool cpuOk = CpuPerformanceService.SetMaxProcessorPercent(cpuPct);
-        bool boostOk = CpuPerformanceService.SetBoostMode(mode.BoostMode);
+        bool boostOk = cpuPct < 100 || CpuPerformanceService.SetBoostMode(mode.BoostMode);
+        string boostLabel = cpuPct < 100 ? "Boost Off for Cap" : mode.BoostMode.ToString();
         notes.Add(cpuOk && boostOk
-            ? $"CPU: {cpuPct}% ({mode.BoostMode})"
+            ? $"CPU: {cpuPct}% ({boostLabel})"
             : $"CPU: {cpuPct}% (partial)");
 
         // 3. Screen Brightness
@@ -65,6 +69,6 @@ public static class ComputerModeService
             notes.Add($"RAM trimmed: ~{trim.FreedMb:F0} MB");
         }
 
-        return new ModeApplyResult(cpuOk && boostOk, $"{mode.Name} applied — {string.Join(" | ", notes)}");
+        return new ModeApplyResult(planOk && cpuOk && boostOk, $"{mode.Name} applied — {string.Join(" | ", notes)}");
     }
 }

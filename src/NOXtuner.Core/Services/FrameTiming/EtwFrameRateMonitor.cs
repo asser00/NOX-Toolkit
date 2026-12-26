@@ -26,7 +26,7 @@ public sealed class EtwFrameRateMonitor : IDisposable
     private volatile int _foregroundPid;
     private string _foregroundProcessName = string.Empty;
     private string _statusMessage = "Initializing...";
-    private long _lastFgCheckMs;
+    private long _lastFgCheckMs = -1000;
 
     public bool IsActive => _etwActive;
     public string StatusMessage => _statusMessage;
@@ -87,7 +87,6 @@ public sealed class EtwFrameRateMonitor : IDisposable
 
                 session.EnableProvider(DxgiProviderGuid, TraceEventLevel.Informational, 0x1);
                 session.EnableProvider(D3D9ProviderGuid, TraceEventLevel.Informational, 0x1);
-                session.EnableProvider(DwmCoreProviderGuid, TraceEventLevel.Informational, 0x2);
 
                 _cts = new CancellationTokenSource();
                 _etwActive = true;
@@ -139,14 +138,19 @@ public sealed class EtwFrameRateMonitor : IDisposable
         finally
         {
             _etwActive = false;
+            CancellationTokenSource? ctsToDispose = null;
             lock (_stateLock)
             {
                 if (ReferenceEquals(_session, session))
                 {
                     try { session.Dispose(); } catch { }
                     _session = null;
+                    _processingTask = null;
+                    ctsToDispose = _cts;
+                    _cts = null;
                 }
             }
+            try { ctsToDispose?.Dispose(); } catch { }
         }
     }
 
@@ -221,15 +225,23 @@ public sealed class EtwFrameRateMonitor : IDisposable
 
     private void DisposeSessionInternal()
     {
-        var session = _session;
-        var task = _processingTask;
-        var cts = _cts;
+        TraceEventSession? session;
+        Task? task;
+        CancellationTokenSource? cts;
 
-        _session = null;
-        _processingTask = null;
-        _cts = null;
-        _etwActive = false;
+        lock (_stateLock)
+        {
+            session = _session;
+            task = _processingTask;
+            cts = _cts;
 
+            _session = null;
+            _processingTask = null;
+            _cts = null;
+            _etwActive = false;
+        }
+
+        // Release _stateLock BEFORE stopping/waiting so ProcessEvents()'s finally block can never deadlock!
         try { cts?.Cancel(); } catch { }
         try { session?.Stop(noThrow: true); } catch { }
 
@@ -248,8 +260,8 @@ public sealed class EtwFrameRateMonitor : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-            DisposeSessionInternal();
         }
+        DisposeSessionInternal();
     }
 
     [DllImport("user32.dll")]

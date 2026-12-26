@@ -10,6 +10,8 @@ public sealed class NetworkPingService : IDisposable
 {
     private readonly string _host;
     private readonly CancellationTokenSource _cts = new();
+    private readonly object _throughputLock = new();
+    private readonly Task _loopTask;
     private volatile bool _isOnline;
     private volatile bool _paused;
     private int _pingMs = -1;
@@ -20,30 +22,35 @@ public sealed class NetworkPingService : IDisposable
     private long _prevRxBytes = -1;
     private long _prevTxBytes = -1;
     private DateTime _prevSampleUtc = DateTime.MinValue;
-    private bool _disposed;
+    private int _disposed;
 
     public bool Paused
     {
         get => _paused;
         set
         {
-            if (value && !_paused)
+            lock (_throughputLock)
             {
-                _prevRxBytes = -1;
-                _prevTxBytes = -1;
-                _prevSampleUtc = DateTime.MinValue;
-                Volatile.Write(ref _downloadMbPerSec, 0.0);
-                Volatile.Write(ref _uploadMbPerSec, 0.0);
+                if (value && !_paused)
+                {
+                    _prevRxBytes = -1;
+                    _prevTxBytes = -1;
+                    _prevSampleUtc = DateTime.MinValue;
+                    _prevPingMs = -1;
+                    Volatile.Write(ref _jitterMs, 0);
+                    Volatile.Write(ref _downloadMbPerSec, 0.0);
+                    Volatile.Write(ref _uploadMbPerSec, 0.0);
+                }
+                _paused = value;
             }
-            _paused = value;
         }
     }
 
     public NetworkPingService(string host = "1.1.1.1")
     {
         _host = host;
-        SampleThroughput();
-        _ = Task.Run(LoopAsync);
+        // Run initial baseline + loop fully on background thread (zero UI-thread blocking)
+        _loopTask = Task.Run(LoopAsync);
     }
 
     public NetworkMetrics GetLatest() => new(
@@ -75,22 +82,27 @@ public sealed class NetworkPingService : IDisposable
                 catch { }
             }
 
-            DateTime now = DateTime.UtcNow;
-            if (_prevRxBytes >= 0 && _prevTxBytes >= 0 && _prevSampleUtc != DateTime.MinValue)
+            lock (_throughputLock)
             {
-                double dt = (now - _prevSampleUtc).TotalSeconds;
-                if (dt >= 0.5)
+                if (_paused) return;
+
+                DateTime now = DateTime.UtcNow;
+                if (_prevRxBytes >= 0 && _prevTxBytes >= 0 && _prevSampleUtc != DateTime.MinValue)
                 {
-                    const double bytesPerMb = 1024.0 * 1024.0;
-                    double dn = Math.Max(0.0, (rx - _prevRxBytes) / bytesPerMb / dt);
-                    double up = Math.Max(0.0, (tx - _prevTxBytes) / bytesPerMb / dt);
-                    Volatile.Write(ref _downloadMbPerSec, dn);
-                    Volatile.Write(ref _uploadMbPerSec, up);
+                    double dt = (now - _prevSampleUtc).TotalSeconds;
+                    if (dt >= 0.5)
+                    {
+                        const double bytesPerMb = 1024.0 * 1024.0;
+                        double dn = Math.Max(0.0, (rx - _prevRxBytes) / bytesPerMb / dt);
+                        double up = Math.Max(0.0, (tx - _prevTxBytes) / bytesPerMb / dt);
+                        Volatile.Write(ref _downloadMbPerSec, dn);
+                        Volatile.Write(ref _uploadMbPerSec, up);
+                    }
                 }
+                _prevRxBytes = rx;
+                _prevTxBytes = tx;
+                _prevSampleUtc = now;
             }
-            _prevRxBytes = rx;
-            _prevTxBytes = tx;
-            _prevSampleUtc = now;
         }
         catch { }
     }
@@ -98,9 +110,9 @@ public sealed class NetworkPingService : IDisposable
     private async Task LoopAsync()
     {
         var ct = _cts.Token;
-        using var ping = new Ping();
         try
         {
+            using var ping = new Ping();
             while (!ct.IsCancellationRequested)
             {
                 if (_paused)
@@ -123,9 +135,8 @@ public sealed class NetworkPingService : IDisposable
                     if (reply.Status == IPStatus.Success)
                     {
                         int ms = (int)reply.RoundtripTime;
-                        int prev = _prevPingMs;
+                        int prev = Interlocked.Exchange(ref _prevPingMs, ms);
                         int jitter = prev >= 0 ? Math.Abs(ms - prev) : 0;
-                        _prevPingMs = ms;
                         Volatile.Write(ref _pingMs, ms);
                         Volatile.Write(ref _jitterMs, jitter);
                         _isOnline = true;
@@ -133,7 +144,9 @@ public sealed class NetworkPingService : IDisposable
                     else
                     {
                         _isOnline = false;
+                        Interlocked.Exchange(ref _prevPingMs, -1);
                         Volatile.Write(ref _pingMs, -1);
+                        Volatile.Write(ref _jitterMs, 0);
                     }
                 }
                 catch (OperationCanceledException)
@@ -143,7 +156,9 @@ public sealed class NetworkPingService : IDisposable
                 catch
                 {
                     _isOnline = false;
+                    Interlocked.Exchange(ref _prevPingMs, -1);
                     Volatile.Write(ref _pingMs, -1);
+                    Volatile.Write(ref _jitterMs, 0);
                 }
 
                 try
@@ -156,20 +171,15 @@ public sealed class NetworkPingService : IDisposable
                 }
             }
         }
-        finally
-        {
-            try { _cts.Dispose(); } catch { }
-        }
+        catch { }
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        try
-        {
-            _cts.Cancel();
-        }
-        catch { }
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try { _cts.Cancel(); } catch { }
+        _ = _loopTask.ContinueWith(
+            _ => { try { _cts.Dispose(); } catch { } },
+            TaskScheduler.Default);
     }
 }

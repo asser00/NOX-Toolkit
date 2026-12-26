@@ -87,7 +87,7 @@ public static class OsdFormatter
 
             OsdMetricId.ProcessRam => r.ProcessRamMb > 0 ? $"{r.ProcessRamMb:F0} MB" : null,
             OsdMetricId.ProcessName => !string.IsNullOrWhiteSpace(f.TargetProcessName) ? f.TargetProcessName : null,
-            OsdMetricId.ClockTime => snapshot.TimestampUtc.ToLocalTime().ToString("HH:mm:ss"),
+            OsdMetricId.ClockTime => (snapshot.TimestampUtc == DateTime.MinValue ? DateTime.UtcNow : snapshot.TimestampUtc).ToLocalTime().ToString("HH:mm:ss"),
             OsdMetricId.NetworkPing => snapshot.Network is { IsOnline: true, PingMs: >= 0 } ? $"PING {snapshot.Network.PingMs} ms" : "PING ---",
             OsdMetricId.NetworkJitter => snapshot.Network is { IsOnline: true } ? $"JIT {snapshot.Network.JitterMs} ms" : "JIT ---",
             OsdMetricId.NetworkDownload => snapshot.Network != null ? $"DN {snapshot.Network.DownloadMbPerSec:F1} MB/s" : "DN ---",
@@ -126,7 +126,7 @@ public static class OsdFormatter
         foreach (var line in lines)
         {
             if (maxLines > 0 && rows.Count >= maxLines) break;
-            if (line.Items == null || line.Items.Count == 0) continue;
+            if (line?.Items == null || line.Items.Count == 0) continue;
 
             var values = new List<string>(line.Items.Count);
             double lineMaxTemp = 0;
@@ -374,6 +374,7 @@ public static class OsdFormatter
     public static string? FormatClockLine(DateTime timestampUtc, OsdConfig config)
     {
         if (!config.ShowClockTime) return null;
-        return $"TIME| {timestampUtc.ToLocalTime():HH:mm:ss}";
+        var safeUtc = timestampUtc == DateTime.MinValue ? DateTime.UtcNow : timestampUtc;
+        return $"TIME| {safeUtc.ToLocalTime():HH:mm:ss}";
     }
 }

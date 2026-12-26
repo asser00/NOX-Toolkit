@@ -38,7 +38,7 @@ public partial class MainWindow : Window
     private GpuTuningConfig _tuning = new();
     private SystemControlConfig _systemCfg = new();
     private int _selectedModeIndex;
-    private bool _suppressEvents = true;
+    private int _suppressDepth = 1;
     private bool _allowClose;
     private int _dragPointIndex = -1;
     private double _lastGpuTempC;
@@ -53,12 +53,41 @@ public partial class MainWindow : Window
     private DateTime _lastSliderUndoPushUtc = DateTime.MinValue;
     private System.Windows.Threading.DispatcherTimer? _displayApplyDebounce;
     private System.Windows.Threading.DispatcherTimer? _saveProfileDebounce;
+    private System.Windows.Threading.DispatcherTimer? _saveSettingsDebounce;
+    private readonly SemaphoreSlim _displayApplyGate = new(1, 1);
     private int _displayApplySeq;
     private DisplayProfile? _pendingDisplayApply;
+    private DateTime _footerNoticeUntilUtc = DateTime.MinValue;
+    private bool _cleanBusy;
+    private bool _bloatBusy;
+    private bool _modeApplyBusy;
+    private bool _cpuForceBusy;
+    private readonly List<TextBlock> _previewLineBlocks = [];
     private readonly List<CpuTargetProcess> _forceTargetCache = [];
     private readonly List<(int Pid, string Name, double WorkingSetMb)> _gameBoostRunningCache = [];
     private readonly List<DetectedDisplay> _detectedDisplays = [];
     private readonly Dictionary<string, System.Windows.Controls.CheckBox> _cleanCheckboxes = new(StringComparer.OrdinalIgnoreCase);
+
+    private bool IsSuppressed => _suppressDepth > 0;
+
+    private SuppressScope SuppressEvents() => new(this);
+
+    private readonly struct SuppressScope : IDisposable
+    {
+        private readonly MainWindow _owner;
+        public SuppressScope(MainWindow owner)
+        {
+            _owner = owner;
+            _owner._suppressDepth++;
+        }
+        public void Dispose() => _owner._suppressDepth = Math.Max(0, _owner._suppressDepth - 1);
+    }
+
+    private void SetFooterNotice(string message, int seconds = 5)
+    {
+        FooterStatusText.Text = message;
+        _footerNoticeUntilUtc = DateTime.UtcNow.AddSeconds(seconds);
+    }
 
     private const double FanPlotMarginLeft = 36;
     private const double FanPlotMarginBottom = 24;
@@ -118,8 +147,9 @@ public partial class MainWindow : Window
         _exitCallback = exitCallback;
 
         var ver = typeof(MainWindow).Assembly.GetName().Version;
-        AppVersionLabel.Text = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v2.2.0";
+        AppVersionLabel.Text = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v2.2.4";
 
+        _suppressDepth = 0;
         InitElevationAndCapabilities();
         LoadActiveProfileIntoUi();
         PopulateAddMetricCombo();
@@ -137,6 +167,7 @@ public partial class MainWindow : Window
         RefreshGameBoostUi();
         RefreshSafeTweaksUi();
         RefreshStartupUi();
+        RefreshStartupTaskCheckboxAsync();
         RefreshProfilesList();
 
         SourceInitialized += (_, _) =>
@@ -151,10 +182,11 @@ public partial class MainWindow : Window
     public void SetOverlayToggleState(bool visible)
     {
         _osd.OverlayVisible = visible;
-        _suppressEvents = true;
-        ChkOverlayVisible.IsChecked = visible;
-        ToggleOverlayButton.Content = visible ? "Hide OSD" : "Show OSD";
-        _suppressEvents = false;
+        using (SuppressEvents())
+        {
+            ChkOverlayVisible.IsChecked = visible;
+            ToggleOverlayButton.Content = visible ? "Hide OSD" : "Show OSD";
+        }
     }
 
     public void SyncCustomPosition(double x, double y)
@@ -163,9 +195,10 @@ public partial class MainWindow : Window
         _osd.CustomX = x;
         _osd.CustomY = y;
 
-        _suppressEvents = true;
-        SelectAnchorCombo(OsdAnchor.Custom);
-        _suppressEvents = false;
+        using (SuppressEvents())
+        {
+            SelectAnchorCombo(OsdAnchor.Custom);
+        }
 
         SaveActiveProfile();
     }
@@ -263,7 +296,10 @@ public partial class MainWindow : Window
             FanStatusBadge.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
         }
 
-        FooterStatusText.Text = $"{snapshot.Frame.StatusMessage}  |  Active Profile: {_profiles.ActiveProfile.Name}";
+        if (DateTime.UtcNow >= _footerNoticeUntilUtc)
+        {
+            FooterStatusText.Text = $"{snapshot.Frame.StatusMessage}  |  Active Profile: {_profiles.ActiveProfile.Name}";
+        }
 
         if (TopRamListBox.IsVisible && SelfRamBadgeText != null)
         {
@@ -293,74 +329,73 @@ public partial class MainWindow : Window
         _osd = profile.Osd.Clone();
         _tuning = profile.Tuning.Clone();
         _systemCfg = profile.System.Clone();
+        _dragPointIndex = -1;
 
-        _suppressEvents = true;
-
-        if (_osd.CustomLines == null || _osd.CustomLines.Count == 0)
+        using (SuppressEvents())
         {
-            _osd.CustomLines = OsdConfig.CreateDefaultLines(_osd.AccentColorHex, _osd.CpuColorHex, _osd.GpuColorHex, _osd.RamColorHex, _osd.OtherColorHex);
+            if (_osd.CustomLines == null || _osd.CustomLines.Count == 0)
+            {
+                _osd.CustomLines = OsdConfig.CreateDefaultLines(_osd.AccentColorHex, _osd.CpuColorHex, _osd.GpuColorHex, _osd.RamColorHex, _osd.OtherColorHex);
+            }
+
+            ChkShowFrameTimeGraph.IsChecked = _osd.ShowFrameTimeGraph;
+            ChkDynamicTempColors.IsChecked = _osd.EnableDynamicTempColors;
+            SelectComboTag(ComboLayoutMode, _osd.LayoutMode.ToString());
+            SelectComboTag(ComboMaxLines, _osd.MaxLines.ToString());
+            SelectComboTag(ComboMaxItemsPerLine, _osd.MaxItemsPerLine.ToString());
+            SelectComboTag(ComboSeparator, _osd.ItemSeparator);
+
+            ChkEnableShadow.IsChecked = _osd.EnableTextShadow;
+            ChkShowBorder.IsChecked = _osd.ShowBorder;
+            ChkOverlayVisible.IsChecked = _osd.OverlayVisible;
+            ChkUnlockDrag.IsChecked = !_osd.ClickThrough;
+            ToggleOverlayButton.Content = _osd.OverlayVisible ? "Hide OSD" : "Show OSD";
+
+            SelectAnchorCombo(_osd.Anchor);
+            SelectPerfModeCombo(_osd.PerformanceMode);
+            SelectComboText(ComboFontFamily, _osd.FontFamilyName);
+            SelectComboText(ComboFontWeight, _osd.FontWeightName);
+
+            SliderFontSize.Value = _osd.FontSize;
+            LblFontSize.Text = $"{_osd.FontSize:F1} px";
+            SliderLineSpacing.Value = _osd.LineSpacing;
+            LblLineSpacing.Text = $"{_osd.LineSpacing:F0} px";
+            SliderPadding.Value = _osd.PaddingSize;
+            SliderCorner.Value = _osd.CornerRadius;
+            LblPaddingCorner.Text = $"{_osd.PaddingSize:F0} / {_osd.CornerRadius:F0} px";
+            SliderOpacity.Value = Math.Round(_osd.BackgroundOpacity * 100);
+            LblOpacity.Text = $"{Math.Round(_osd.BackgroundOpacity * 100):F0}%";
+            SliderRefreshMs.Value = _osd.RefreshIntervalMs;
+            LblRefreshMs.Text = $"{_osd.RefreshIntervalMs} ms";
+
+            HotkeyBadgeText.Text = $"OSD: {Win32Interop.FormatHotkey(_osd.HotkeyModifiers, _osd.HotkeyKey)}";
+
+            RefreshLinesListBox(selectIndex: 0);
+
+            // Tuning
+            SliderPowerLimit.Value = Math.Clamp(_tuning.PowerLimitPercent, SliderPowerLimit.Minimum, SliderPowerLimit.Maximum);
+            SliderTempLimit.Value = Math.Clamp(_tuning.TempLimitCelsius, SliderTempLimit.Minimum, SliderTempLimit.Maximum);
+            SliderCoreOffset.Value = Math.Clamp(_tuning.CoreClockOffsetMhz, SliderCoreOffset.Minimum, SliderCoreOffset.Maximum);
+            SliderMemOffset.Value = Math.Clamp(_tuning.MemoryClockOffsetMhz, SliderMemOffset.Minimum, SliderMemOffset.Maximum);
+            ChkUndervoltCapEnabled.IsChecked = _tuning.UndervoltCapEnabled;
+            SliderMaxVoltageCap.Value = Math.Clamp(_tuning.MaxVoltageCapMv, SliderMaxVoltageCap.Minimum, SliderMaxVoltageCap.Maximum);
+            UpdateTuningLabels();
+
+            ChkFanCurveEnabled.IsChecked = _tuning.FanCurveEnabled;
+            SliderHysteresis.Value = _tuning.FanHysteresisCelsius;
+            LblHysteresis.Text = $"{_tuning.FanHysteresisCelsius}°C";
+
+            // App behavior (ChkStartWithWindows is queried asynchronously to keep profile switching instant)
+            ChkApplyBrightnessOnSwitch.IsChecked = _systemCfg.ApplyBrightnessOnSwitch;
+            ChkApplyPowerPlanOnSwitch.IsChecked = _systemCfg.ApplyPowerPlanOnSwitch;
+            ChkProfileApplyDisplay.IsChecked = _systemCfg.ApplyDisplayProfileOnSwitch;
+            ChkProfileApplyCpuCap.IsChecked = _systemCfg.ApplyCpuCapOnSwitch;
+            SliderProfileCpuCap.Value = Math.Clamp(_systemCfg.TargetCpuCapPercent <= 0 ? 100 : _systemCfg.TargetCpuCapPercent, 30, 100);
+            LblProfileCpuCap.Text = $"{(int)Math.Round(SliderProfileCpuCap.Value)}%";
+            RefreshProfileDisplayCombo(_systemCfg.TargetDisplayProfileName);
+            ChkMinimizeToTray.IsChecked = _profiles.Settings.MinimizeToTray;
+            ChkRestoreAutoFan.IsChecked = _profiles.Settings.RestoreAutoFanOnExit;
         }
-
-        ChkShowFrameTimeGraph.IsChecked = _osd.ShowFrameTimeGraph;
-        ChkDynamicTempColors.IsChecked = _osd.EnableDynamicTempColors;
-        SelectComboTag(ComboLayoutMode, _osd.LayoutMode.ToString());
-        SelectComboTag(ComboMaxLines, _osd.MaxLines.ToString());
-        SelectComboTag(ComboMaxItemsPerLine, _osd.MaxItemsPerLine.ToString());
-        SelectComboTag(ComboSeparator, _osd.ItemSeparator);
-
-        ChkEnableShadow.IsChecked = _osd.EnableTextShadow;
-        ChkShowBorder.IsChecked = _osd.ShowBorder;
-        ChkOverlayVisible.IsChecked = _osd.OverlayVisible;
-        ChkUnlockDrag.IsChecked = !_osd.ClickThrough;
-        ToggleOverlayButton.Content = _osd.OverlayVisible ? "Hide OSD" : "Show OSD";
-
-        SelectAnchorCombo(_osd.Anchor);
-        SelectPerfModeCombo(_osd.PerformanceMode);
-        SelectComboText(ComboFontFamily, _osd.FontFamilyName);
-        SelectComboText(ComboFontWeight, _osd.FontWeightName);
-
-        SliderFontSize.Value = _osd.FontSize;
-        LblFontSize.Text = $"{_osd.FontSize:F1} px";
-        SliderLineSpacing.Value = _osd.LineSpacing;
-        LblLineSpacing.Text = $"{_osd.LineSpacing:F0} px";
-        SliderPadding.Value = _osd.PaddingSize;
-        SliderCorner.Value = _osd.CornerRadius;
-        LblPaddingCorner.Text = $"{_osd.PaddingSize:F0} / {_osd.CornerRadius:F0} px";
-        SliderOpacity.Value = Math.Round(_osd.BackgroundOpacity * 100);
-        LblOpacity.Text = $"{Math.Round(_osd.BackgroundOpacity * 100):F0}%";
-        SliderRefreshMs.Value = _osd.RefreshIntervalMs;
-        LblRefreshMs.Text = $"{_osd.RefreshIntervalMs} ms";
-
-        HotkeyBadgeText.Text = $"OSD: {Win32Interop.FormatHotkey(_osd.HotkeyModifiers, _osd.HotkeyKey)}";
-
-        RefreshLinesListBox(selectIndex: 0);
-
-        // Tuning
-        SliderPowerLimit.Value = _tuning.PowerLimitPercent;
-        SliderTempLimit.Value = _tuning.TempLimitCelsius;
-        SliderCoreOffset.Value = _tuning.CoreClockOffsetMhz;
-        SliderMemOffset.Value = _tuning.MemoryClockOffsetMhz;
-        ChkUndervoltCapEnabled.IsChecked = _tuning.UndervoltCapEnabled;
-        SliderMaxVoltageCap.Value = Math.Clamp(_tuning.MaxVoltageCapMv, 650, 975);
-        UpdateTuningLabels();
-
-        ChkFanCurveEnabled.IsChecked = _tuning.FanCurveEnabled;
-        SliderHysteresis.Value = _tuning.FanHysteresisCelsius;
-        LblHysteresis.Text = $"{_tuning.FanHysteresisCelsius}°C";
-
-        // App behavior
-        ChkApplyBrightnessOnSwitch.IsChecked = _systemCfg.ApplyBrightnessOnSwitch;
-        ChkApplyPowerPlanOnSwitch.IsChecked = _systemCfg.ApplyPowerPlanOnSwitch;
-        ChkProfileApplyDisplay.IsChecked = _systemCfg.ApplyDisplayProfileOnSwitch;
-        ChkProfileApplyCpuCap.IsChecked = _systemCfg.ApplyCpuCapOnSwitch;
-        SliderProfileCpuCap.Value = Math.Clamp(_systemCfg.TargetCpuCapPercent <= 0 ? 100 : _systemCfg.TargetCpuCapPercent, 30, 100);
-        LblProfileCpuCap.Text = $"{(int)Math.Round(SliderProfileCpuCap.Value)}%";
-        RefreshProfileDisplayCombo(_systemCfg.TargetDisplayProfileName);
-        ChkStartWithWindows.IsChecked = StartupTaskService.IsEnabled();
-        ChkMinimizeToTray.IsChecked = _profiles.Settings.MinimizeToTray;
-        ChkRestoreAutoFan.IsChecked = _profiles.Settings.RestoreAutoFanOnExit;
-
-        _suppressEvents = false;
 
         _applyOsdCallback(_osd, ChkUnlockDrag.IsChecked == true);
         RefreshOsdPreview();
@@ -368,10 +403,21 @@ public partial class MainWindow : Window
         RedrawFanCurve();
     }
 
+    private void RefreshStartupTaskCheckboxAsync()
+    {
+        Task.Run(() => StartupTaskService.IsEnabled()).ContinueWith(t =>
+        {
+            if (t.IsFaulted || _allowClose) return;
+            using (SuppressEvents())
+            {
+                ChkStartWithWindows.IsChecked = t.Result;
+            }
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
     private void InitElevationAndCapabilities()
     {
-        _suppressEvents = true;
-        try
+        using (SuppressEvents())
         {
             bool elevated = EtwFrameRateMonitor.IsElevated();
             if (elevated)
@@ -428,10 +474,6 @@ public partial class MainWindow : Window
                 FanStatusBadge.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
             }
         }
-        finally
-        {
-            _suppressEvents = false;
-        }
     }
 
     private void UpdateDashboardGraph(double[] samples)
@@ -462,7 +504,13 @@ public partial class MainWindow : Window
 
     private void OnDashGraphSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        // Next tick will redraw cleanly
+        if (DashGraphMidLine != null && DashGraphCanvas.ActualWidth > 0 && DashGraphCanvas.ActualHeight > 0)
+        {
+            DashGraphMidLine.X2 = DashGraphCanvas.ActualWidth;
+            double midY = DashGraphCanvas.ActualHeight / 2.0;
+            DashGraphMidLine.Y1 = midY;
+            DashGraphMidLine.Y2 = midY;
+        }
     }
 
     private void OnToggleOverlayClick(object sender, RoutedEventArgs e)
@@ -595,22 +643,23 @@ public partial class MainWindow : Window
         _selectedModeIndex = Math.Clamp(_selectedModeIndex, 0, modes.Count - 1);
         var m = modes[_selectedModeIndex];
 
-        _suppressEvents = true;
-        SelectedModeEditTitle.Text = $"CUSTOMIZE MODE: {m.Name.ToUpperInvariant()}";
-        SliderModeCpuPct.Value = CpuPerformanceService.ClampMaxPercent(m.CpuMaxPercent);
-        LblModeCpuPct.Text = $"{CpuPerformanceService.ClampMaxPercent(m.CpuMaxPercent)}%";
-        SliderModeBrightness.Value = Math.Clamp(m.BrightnessPercent, 0, 100);
-        LblModeBrightness.Text = $"{Math.Clamp(m.BrightnessPercent, 0, 100)}%";
-        ChkModeChangeBrightness.IsChecked = m.ChangeBrightness;
-        ChkModeShowOsd.IsChecked = m.ShowOsd;
-        ChkModeTrimRam.IsChecked = m.TrimRamOnApply;
-        ChkModeResetGpu.IsChecked = m.ResetGpuToStock;
-        _suppressEvents = false;
+        using (SuppressEvents())
+        {
+            SelectedModeEditTitle.Text = $"CUSTOMIZE MODE: {m.Name.ToUpperInvariant()}";
+            SliderModeCpuPct.Value = CpuPerformanceService.ClampMaxPercent(m.CpuMaxPercent);
+            LblModeCpuPct.Text = $"{CpuPerformanceService.ClampMaxPercent(m.CpuMaxPercent)}%";
+            SliderModeBrightness.Value = Math.Clamp(m.BrightnessPercent, 0, 100);
+            LblModeBrightness.Text = $"{Math.Clamp(m.BrightnessPercent, 0, 100)}%";
+            ChkModeChangeBrightness.IsChecked = m.ChangeBrightness;
+            ChkModeShowOsd.IsChecked = m.ShowOsd;
+            ChkModeTrimRam.IsChecked = m.TrimRamOnApply;
+            ChkModeResetGpu.IsChecked = m.ResetGpuToStock;
+        }
     }
 
     private void OnModeEditorSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_suppressEvents || LblModeCpuPct == null || LblModeBrightness == null) return;
+        if (IsSuppressed || LblModeCpuPct == null || LblModeBrightness == null) return;
         LblModeCpuPct.Text = $"{SliderModeCpuPct.Value:F0}%";
         LblModeBrightness.Text = $"{SliderModeBrightness.Value:F0}%";
     }
@@ -643,45 +692,59 @@ public partial class MainWindow : Window
 
     private void ApplyComputerMode(ComputerModePreset mode)
     {
-        var result = ComputerModeService.ApplyMode(mode, _lastForegroundPid);
+        if (_modeApplyBusy) return;
+        _modeApplyBusy = true;
+        ModeStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+        ModeStatusText.Text = $"Applying '{mode.Name}'...";
 
-        _osd.OverlayVisible = mode.ShowOsd;
-        SetOverlayToggleState(_osd.OverlayVisible);
-        _applyOsdCallback(_osd, ChkUnlockDrag.IsChecked == true);
+        int fgPid = _lastForegroundPid;
+        var modeSnapshot = mode;
 
-        if (mode.ResetGpuToStock && _tuningProvider.Capabilities.IsSupported)
+        Task.Run(() => ComputerModeService.ApplyMode(modeSnapshot, fgPid)).ContinueWith(t =>
         {
-            _tuning.PowerLimitPercent = 100;
-            _tuning.TempLimitCelsius = 83;
-            _tuning.CoreClockOffsetMhz = 0;
-            _tuning.MemoryClockOffsetMhz = 0;
-            _tuning.UndervoltCapEnabled = false;
-            _tuning.FanCurveEnabled = false;
-            _fanCurve.UpdateConfig(_tuning);
-            _ = _tuningProvider.ResetToDefaults();
+            _modeApplyBusy = false;
+            if (t.IsFaulted || _allowClose) return;
+            var result = t.Result;
 
-            _suppressEvents = true;
-            SliderPowerLimit.Value = Math.Clamp(100, SliderPowerLimit.Minimum, SliderPowerLimit.Maximum);
-            SliderTempLimit.Value = Math.Clamp(83, SliderTempLimit.Minimum, SliderTempLimit.Maximum);
-            SliderCoreOffset.Value = 0;
-            SliderMemOffset.Value = 0;
-            ChkUndervoltCapEnabled.IsChecked = false;
-            ChkFanCurveEnabled.IsChecked = false;
-            UpdateTuningLabels();
-            _suppressEvents = false;
-            RedrawFanCurve();
-        }
+            _osd.OverlayVisible = modeSnapshot.ShowOsd;
+            SetOverlayToggleState(_osd.OverlayVisible);
+            _applyOsdCallback(_osd, ChkUnlockDrag.IsChecked == true);
 
-        _profiles.Settings.ActiveModeId = mode.Id;
-        SaveActiveProfile();
+            if (modeSnapshot.ResetGpuToStock && _tuningProvider.Capabilities.IsSupported)
+            {
+                _tuning.PowerLimitPercent = 100;
+                _tuning.TempLimitCelsius = 83;
+                _tuning.CoreClockOffsetMhz = 0;
+                _tuning.MemoryClockOffsetMhz = 0;
+                _tuning.UndervoltCapEnabled = false;
+                _tuning.FanCurveEnabled = false;
+                _fanCurve.UpdateConfig(_tuning);
+                _ = _tuningProvider.ResetToDefaults();
 
-        ModeStatusText.Foreground = (System.Windows.Media.Brush)FindResource(result.Success ? "GoodBrush" : "WarnBrush");
-        ModeStatusText.Text = result.Summary;
+                using (SuppressEvents())
+                {
+                    SliderPowerLimit.Value = Math.Clamp(100, SliderPowerLimit.Minimum, SliderPowerLimit.Maximum);
+                    SliderTempLimit.Value = Math.Clamp(83, SliderTempLimit.Minimum, SliderTempLimit.Maximum);
+                    SliderCoreOffset.Value = 0;
+                    SliderMemOffset.Value = 0;
+                    ChkUndervoltCapEnabled.IsChecked = false;
+                    ChkFanCurveEnabled.IsChecked = false;
+                    UpdateTuningLabels();
+                }
+                RedrawFanCurve();
+            }
 
-        RefreshCpuPerfUi();
-        RefreshPowerPlansUi();
-        if (mode.ChangeBrightness) RefreshDisplaysUi();
-        RefreshModesGrid();
+            _profiles.Settings.ActiveModeId = modeSnapshot.Id;
+            SaveActiveProfile();
+
+            ModeStatusText.Foreground = (System.Windows.Media.Brush)FindResource(result.Success ? "GoodBrush" : "WarnBrush");
+            ModeStatusText.Text = result.Summary;
+
+            RefreshCpuPerfUi();
+            RefreshPowerPlansUi();
+            if (modeSnapshot.ChangeBrightness) RefreshDisplaysUi();
+            RefreshModesGrid();
+        }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     public void ApplyModeFromExternal(ComputerModePreset mode) => ApplyComputerMode(mode);
@@ -691,16 +754,17 @@ public partial class MainWindow : Window
         try
         {
             var state = CpuPerformanceService.ReadCurrentState();
-            _suppressEvents = true;
-            SliderCpuMaxLock.Value = state.MaxPercentAc;
-            LblCpuMaxLock.Text = $"{state.MaxPercentAc}%";
-            SelectComboTag(ComboCpuBoostMode, state.BoostModeAc.ToString());
-            int capMhz = CpuPerformanceService.CalculateMaxFreqMhz(state.BaseClockMhz, state.MaxPercentAc);
-            string capTxt = capMhz > 0 ? $"{capMhz} MHz hard cap (of {state.BaseClockMhz} MHz base)" : "Uncapped (Full Turbo)";
-            CpuPerfCurrentText.Text = state.IsReadable
-                ? $"Active Cap: {state.MaxPercentAc}% AC / {state.MaxPercentDc}% DC  •  {capTxt}  •  Boost: {CpuPerformanceService.FormatBoostMode(state.BoostModeAc)}"
-                : "Windows power policy active (values ready to apply).";
-            _suppressEvents = false;
+            using (SuppressEvents())
+            {
+                SliderCpuMaxLock.Value = state.MaxPercentAc;
+                LblCpuMaxLock.Text = $"{state.MaxPercentAc}%";
+                SelectComboTag(ComboCpuBoostMode, state.BoostModeAc.ToString());
+                int capMhz = CpuPerformanceService.CalculateMaxFreqMhz(state.BaseClockMhz, state.MaxPercentAc);
+                string capTxt = capMhz > 0 ? $"{capMhz} MHz hard cap (of {state.BaseClockMhz} MHz base)" : "Uncapped (Full Turbo)";
+                CpuPerfCurrentText.Text = state.IsReadable
+                    ? $"Active Cap: {state.MaxPercentAc}% AC / {state.MaxPercentDc}% DC  •  {capTxt}  •  Boost: {CpuPerformanceService.FormatBoostMode(state.BoostModeAc)}"
+                    : "Windows power policy active (values ready to apply).";
+            }
             UpdateCpuConflictWarningUi();
         }
         catch (Exception ex)
@@ -728,7 +792,7 @@ public partial class MainWindow : Window
 
     private void OnCpuPerfSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_suppressEvents || LblCpuMaxLock == null) return;
+        if (IsSuppressed || LblCpuMaxLock == null) return;
         LblCpuMaxLock.Text = $"{SliderCpuMaxLock.Value:F0}%";
     }
 
@@ -789,12 +853,13 @@ public partial class MainWindow : Window
     private void InitForceCpuLimiterUi()
     {
         int totalCores = Math.Max(1, Environment.ProcessorCount);
-        _suppressEvents = true;
-        SliderActiveCores.Maximum = totalCores;
-        SliderActiveCores.Value = Math.Max(1, totalCores / 2);
-        LblForceCpuCap.Text = $"{(int)Math.Round(SliderForceCpuCap.Value)}%";
-        LblActiveCores.Text = $"{(int)Math.Round(SliderActiveCores.Value)} / {totalCores}";
-        _suppressEvents = false;
+        using (SuppressEvents())
+        {
+            SliderActiveCores.Maximum = totalCores;
+            SliderActiveCores.Value = Math.Max(1, totalCores / 2);
+            LblForceCpuCap.Text = $"{(int)Math.Round(SliderForceCpuCap.Value)}%";
+            LblActiveCores.Text = $"{(int)Math.Round(SliderActiveCores.Value)} / {totalCores}";
+        }
         RefreshForceTargetsUi();
     }
 
@@ -818,7 +883,7 @@ public partial class MainWindow : Window
 
     private void OnForceCpuSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_suppressEvents || LblForceCpuCap == null || LblActiveCores == null) return;
+        if (IsSuppressed || LblForceCpuCap == null || LblActiveCores == null) return;
         int totalCores = Math.Max(1, Environment.ProcessorCount);
         LblForceCpuCap.Text = $"{(int)Math.Round(SliderForceCpuCap.Value)}%";
         LblActiveCores.Text = $"{(int)Math.Round(SliderActiveCores.Value)} / {totalCores}";
@@ -828,6 +893,8 @@ public partial class MainWindow : Window
 
     private void OnForceCpuCapClick(object sender, RoutedEventArgs e)
     {
+        if (_cpuForceBusy) return;
+        _cpuForceBusy = true;
         int cap = (int)Math.Round(SliderForceCpuCap.Value);
         int cores = (int)Math.Round(SliderActiveCores.Value);
         int? pid = null;
@@ -836,16 +903,33 @@ public partial class MainWindow : Window
             pid = id;
         }
         bool lowerPrio = ChkForceLowerPriority.IsChecked == true;
-        var res = _cpuForceLimiter.ApplyForceLimit(cap, cores, pid, lowerPrio);
-        ForceCpuStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.JobCapActive ? "GoodBrush" : "WarnBrush");
-        ForceCpuStatusText.Text = res.Summary;
+        ForceCpuStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+        ForceCpuStatusText.Text = "Applying kernel CPU hard cap...";
+
+        Task.Run(() => _cpuForceLimiter.ApplyForceLimit(cap, cores, pid, lowerPrio)).ContinueWith(t =>
+        {
+            _cpuForceBusy = false;
+            if (t.IsFaulted || _allowClose) return;
+            var res = t.Result;
+            ForceCpuStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.JobCapActive ? "GoodBrush" : "WarnBrush");
+            ForceCpuStatusText.Text = res.Summary;
+        }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private void OnReleaseForceCpuCapClick(object sender, RoutedEventArgs e)
     {
-        string msg = _cpuForceLimiter.ReleaseAllLimits();
+        if (_cpuForceBusy) return;
+        _cpuForceBusy = true;
         ForceCpuStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
-        ForceCpuStatusText.Text = msg;
+        ForceCpuStatusText.Text = "Releasing kernel CPU hard cap...";
+
+        Task.Run(_cpuForceLimiter.ReleaseAllLimits).ContinueWith(t =>
+        {
+            _cpuForceBusy = false;
+            if (t.IsFaulted || _allowClose) return;
+            ForceCpuStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+            ForceCpuStatusText.Text = t.Result;
+        }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private void OnRestartAdminClick(object sender, RoutedEventArgs e)
@@ -945,7 +1029,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            FooterStatusText.Text = $"Could not open benchmarks folder: {ex.Message}";
+            SetFooterNotice($"Could not open benchmarks folder: {ex.Message}");
         }
     }
 
@@ -958,7 +1042,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            FooterStatusText.Text = $"Could not open config folder: {ex.Message}";
+            SetFooterNotice($"Could not open config folder: {ex.Message}");
         }
     }
 
@@ -981,83 +1065,79 @@ public partial class MainWindow : Window
 
     private void SyncOsdCheckboxesFromModel()
     {
-        bool prev = _suppressEvents;
-        _suppressEvents = true;
-        ChkShowFrameTimeGraph.IsChecked = _osd.ShowFrameTimeGraph;
-        ChkEnableShadow.IsChecked = _osd.EnableTextShadow;
-        ChkShowBorder.IsChecked = _osd.ShowBorder;
-        SelectComboTag(ComboMaxLines, _osd.MaxLines.ToString());
-        SelectComboTag(ComboMaxItemsPerLine, _osd.MaxItemsPerLine.ToString());
-        SelectComboTag(ComboSeparator, _osd.ItemSeparator);
-        SliderRefreshMs.Value = _osd.RefreshIntervalMs;
-        LblRefreshMs.Text = $"{_osd.RefreshIntervalMs} ms";
-        RefreshLinesListBox(OsdLinesListBox.SelectedIndex >= 0 ? OsdLinesListBox.SelectedIndex : 0);
-        _suppressEvents = prev;
+        using (SuppressEvents())
+        {
+            ChkShowFrameTimeGraph.IsChecked = _osd.ShowFrameTimeGraph;
+            ChkEnableShadow.IsChecked = _osd.EnableTextShadow;
+            ChkShowBorder.IsChecked = _osd.ShowBorder;
+            SelectComboTag(ComboMaxLines, _osd.MaxLines.ToString());
+            SelectComboTag(ComboMaxItemsPerLine, _osd.MaxItemsPerLine.ToString());
+            SelectComboTag(ComboSeparator, _osd.ItemSeparator);
+            SliderRefreshMs.Value = _osd.RefreshIntervalMs;
+            LblRefreshMs.Text = $"{_osd.RefreshIntervalMs} ms";
+            RefreshLinesListBox(OsdLinesListBox.SelectedIndex >= 0 ? OsdLinesListBox.SelectedIndex : 0);
+        }
     }
 
     private void RefreshLinesListBox(int selectIndex = -1)
     {
-        bool prev = _suppressEvents;
-        _suppressEvents = true;
-
-        int prevIdx = selectIndex >= 0 ? selectIndex : OsdLinesListBox.SelectedIndex;
-        OsdLinesListBox.Items.Clear();
-
-        for (int i = 0; i < _osd.CustomLines.Count; i++)
+        using (SuppressEvents())
         {
-            var line = _osd.CustomLines[i];
-            string label = string.IsNullOrWhiteSpace(line.Label) ? "(no label)" : line.Label.Trim();
-            string itemsPreview = line.Items.Count > 0
-                ? string.Join(", ", line.Items.Select(OsdFormatter.GetMetricDisplayName))
-                : "(empty)";
-            OsdLinesListBox.Items.Add($"{i + 1}. [{label}]  {itemsPreview}");
-        }
+            int prevIdx = selectIndex >= 0 ? selectIndex : OsdLinesListBox.SelectedIndex;
+            OsdLinesListBox.Items.Clear();
 
-        if (_osd.CustomLines.Count > 0)
-        {
-            int target = Math.Clamp(prevIdx < 0 ? 0 : prevIdx, 0, _osd.CustomLines.Count - 1);
-            OsdLinesListBox.SelectedIndex = target;
-            RefreshSelectedLineEditor(target);
-        }
-        else
-        {
-            LineItemsListBox.Items.Clear();
-            TxtLineLabel.Text = string.Empty;
-        }
+            for (int i = 0; i < _osd.CustomLines.Count; i++)
+            {
+                var line = _osd.CustomLines[i];
+                string label = string.IsNullOrWhiteSpace(line.Label) ? "(no label)" : line.Label.Trim();
+                string itemsPreview = line.Items.Count > 0
+                    ? string.Join(", ", line.Items.Select(OsdFormatter.GetMetricDisplayName))
+                    : "(empty)";
+                OsdLinesListBox.Items.Add($"{i + 1}. [{label}]  {itemsPreview}");
+            }
 
-        _suppressEvents = prev;
+            if (_osd.CustomLines.Count > 0)
+            {
+                int target = Math.Clamp(prevIdx < 0 ? 0 : prevIdx, 0, _osd.CustomLines.Count - 1);
+                OsdLinesListBox.SelectedIndex = target;
+                RefreshSelectedLineEditor(target);
+            }
+            else
+            {
+                LineItemsListBox.Items.Clear();
+                TxtLineLabel.Text = string.Empty;
+            }
+        }
     }
 
     private void RefreshSelectedLineEditor(int lineIndex, int selectItemIndex = -1)
     {
-        bool prev = _suppressEvents;
-        _suppressEvents = true;
-
-        LineItemsListBox.Items.Clear();
-        if (lineIndex >= 0 && lineIndex < _osd.CustomLines.Count)
+        using (SuppressEvents())
         {
-            var line = _osd.CustomLines[lineIndex];
-            TxtLineLabel.Text = line.Label;
-            foreach (var item in line.Items)
+            LineItemsListBox.Items.Clear();
+            if (lineIndex >= 0 && lineIndex < _osd.CustomLines.Count)
             {
-                LineItemsListBox.Items.Add(new ListBoxItem
+                var line = _osd.CustomLines[lineIndex];
+                TxtLineLabel.Text = line.Label;
+                foreach (var item in line.Items)
                 {
-                    Content = OsdFormatter.GetMetricDisplayName(item),
-                    Tag = item
-                });
-            }
+                    LineItemsListBox.Items.Add(new ListBoxItem
+                    {
+                        Content = OsdFormatter.GetMetricDisplayName(item),
+                        Tag = item
+                    });
+                }
 
-            if (line.Items.Count > 0)
+                if (line.Items.Count > 0)
+                {
+                    LineItemsListBox.SelectedIndex = Math.Clamp(selectItemIndex < 0 ? 0 : selectItemIndex, 0, line.Items.Count - 1);
+                }
+            }
+            else
             {
-                LineItemsListBox.SelectedIndex = Math.Clamp(selectItemIndex < 0 ? 0 : selectItemIndex, 0, line.Items.Count - 1);
+                TxtLineLabel.Text = string.Empty;
             }
         }
-        else
-        {
-            TxtLineLabel.Text = string.Empty;
-        }
-
-        _suppressEvents = prev;
     }
 
     private void CommitOsdLinesChange()
@@ -1083,7 +1163,7 @@ public partial class MainWindow : Window
         PreviewBorder.BorderThickness = new Thickness(_osd.ShowBorder ? 1 : 0);
 
         var rows = OsdFormatter.FormatRenderedRows(snap, _osd);
-        PreviewLinesStack.Children.Clear();
+        int count = Math.Min(rows.Count, 8);
         var ff = new System.Windows.Media.FontFamily(string.IsNullOrWhiteSpace(_osd.FontFamilyName) ? "Consolas" : _osd.FontFamilyName);
         var fw = _osd.FontWeightName switch
         {
@@ -1093,22 +1173,34 @@ public partial class MainWindow : Window
             "Black" => FontWeights.Black,
             _ => FontWeights.Bold
         };
+        double fontSize = Math.Clamp(_osd.FontSize - 1, 9, 14);
 
-        foreach (var row in rows.Take(8))
+        while (_previewLineBlocks.Count < count)
         {
+            var tb = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
+            _previewLineBlocks.Add(tb);
+            PreviewLinesStack.Children.Add(tb);
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            var row = rows[i];
             WpfColor c;
             try { c = (WpfColor)WpfColorConverter.ConvertFromString(row.ColorHex); }
             catch { c = Colors.White; }
 
-            PreviewLinesStack.Children.Add(new TextBlock
-            {
-                Text = row.Text,
-                Foreground = GetCachedPreviewBrush(row.ColorHex ?? "#FFFFFF", c),
-                FontFamily = ff,
-                FontWeight = fw,
-                FontSize = Math.Clamp(_osd.FontSize - 1, 9, 14),
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
+            var tb = _previewLineBlocks[i];
+            tb.Text = row.Text;
+            tb.Foreground = GetCachedPreviewBrush(row.ColorHex ?? "#FFFFFF", c);
+            tb.FontFamily = ff;
+            tb.FontWeight = fw;
+            tb.FontSize = fontSize;
+            tb.Visibility = Visibility.Visible;
+        }
+
+        for (int i = count; i < _previewLineBlocks.Count; i++)
+        {
+            _previewLineBlocks[i].Visibility = Visibility.Collapsed;
         }
     }
 
@@ -1128,13 +1220,13 @@ public partial class MainWindow : Window
 
     private void OnSelectedLineChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         RefreshSelectedLineEditor(OsdLinesListBox.SelectedIndex);
     }
 
     private void OnLineLimitChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         if (ComboMaxLines.SelectedItem is ComboBoxItem ml && ml.Tag is string mlTag && int.TryParse(mlTag, out int maxLines))
         {
             _osd.MaxLines = maxLines;
@@ -1191,19 +1283,19 @@ public partial class MainWindow : Window
 
     private void OnLineLabelChanged(object sender, TextChangedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         int idx = OsdLinesListBox.SelectedIndex;
         if (idx < 0 || idx >= _osd.CustomLines.Count) return;
         _osd.CustomLines[idx].Label = TxtLineLabel.Text;
 
-        bool prev = _suppressEvents;
-        _suppressEvents = true;
-        var line = _osd.CustomLines[idx];
-        string label = string.IsNullOrWhiteSpace(line.Label) ? "(no label)" : line.Label.Trim();
-        string itemsPreview = line.Items.Count > 0 ? string.Join(", ", line.Items.Select(OsdFormatter.GetMetricDisplayName)) : "(empty)";
-        OsdLinesListBox.Items[idx] = $"{idx + 1}. [{label}]  {itemsPreview}";
-        OsdLinesListBox.SelectedIndex = idx;
-        _suppressEvents = prev;
+        using (SuppressEvents())
+        {
+            var line = _osd.CustomLines[idx];
+            string label = string.IsNullOrWhiteSpace(line.Label) ? "(no label)" : line.Label.Trim();
+            string itemsPreview = line.Items.Count > 0 ? string.Join(", ", line.Items.Select(OsdFormatter.GetMetricDisplayName)) : "(empty)";
+            OsdLinesListBox.Items[idx] = $"{idx + 1}. [{label}]  {itemsPreview}";
+            OsdLinesListBox.SelectedIndex = idx;
+        }
 
         CommitOsdLinesChange();
     }
@@ -1300,7 +1392,7 @@ public partial class MainWindow : Window
 
     private void OnOsdSettingChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
 
         _osd.ShowFrameTimeGraph = ChkShowFrameTimeGraph.IsChecked == true;
         _osd.EnableDynamicTempColors = ChkDynamicTempColors.IsChecked == true;
@@ -1326,7 +1418,7 @@ public partial class MainWindow : Window
 
     private void OnPerfModeSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         if (ComboPerfMode.SelectedItem is ComboBoxItem item && item.Tag is string tag &&
             Enum.TryParse<OsdPerformanceMode>(tag, out var mode))
         {
@@ -1338,7 +1430,7 @@ public partial class MainWindow : Window
 
     private void OnStyleComboChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         if (ComboFontFamily.SelectedItem is ComboBoxItem ff && ff.Content is string family)
         {
             _osd.FontFamilyName = family;
@@ -1393,7 +1485,7 @@ public partial class MainWindow : Window
 
     private void OnUnlockDragChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         bool unlocked = ChkUnlockDrag.IsChecked == true;
         _osd.ClickThrough = !unlocked;
         _applyOsdCallback(_osd, unlocked);
@@ -1402,7 +1494,7 @@ public partial class MainWindow : Window
 
     private void OnAnchorSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         if (ComboAnchor.SelectedItem is ComboBoxItem item && item.Tag is string tag && Enum.TryParse<OsdAnchor>(tag, out var anchor))
         {
             _osd.Anchor = anchor;
@@ -1413,7 +1505,7 @@ public partial class MainWindow : Window
 
     private void OnOsdSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_suppressEvents || _profiles == null || LblFontSize == null || LblLineSpacing == null ||
+        if (IsSuppressed || _profiles == null || LblFontSize == null || LblLineSpacing == null ||
             LblPaddingCorner == null || LblOpacity == null || LblRefreshMs == null) return;
 
         _osd.FontSize = SliderFontSize.Value;
@@ -1461,7 +1553,7 @@ public partial class MainWindow : Window
 
     private void OnTuningSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_suppressEvents || SliderPowerLimit == null || SliderTempLimit == null ||
+        if (IsSuppressed || SliderPowerLimit == null || SliderTempLimit == null ||
             SliderCoreOffset == null || SliderMemOffset == null || SliderMaxVoltageCap == null ||
             LblPowerLimit == null || LblMaxVoltageCap == null) return;
         _tuning.PowerLimitPercent = (int)Math.Round(SliderPowerLimit.Value);
@@ -1474,7 +1566,7 @@ public partial class MainWindow : Window
 
     private void OnUndervoltToggleChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         _tuning.UndervoltCapEnabled = ChkUndervoltCapEnabled.IsChecked == true;
         SaveActiveProfile();
     }
@@ -1540,17 +1632,19 @@ public partial class MainWindow : Window
         _tuning.UndervoltCapEnabled = false;
         _tuning.MaxVoltageCapMv = 900;
 
-        _suppressEvents = true;
-        SliderPowerLimit.Value = 100;
-        SliderTempLimit.Value = 83;
-        SliderCoreOffset.Value = 0;
-        SliderMemOffset.Value = 0;
-        ChkUndervoltCapEnabled.IsChecked = false;
-        SliderMaxVoltageCap.Value = 900;
-        ChkFanCurveEnabled.IsChecked = false;
-        UpdateTuningLabels();
-        _suppressEvents = false;
+        using (SuppressEvents())
+        {
+            SliderPowerLimit.Value = Math.Clamp(100, SliderPowerLimit.Minimum, SliderPowerLimit.Maximum);
+            SliderTempLimit.Value = Math.Clamp(83, SliderTempLimit.Minimum, SliderTempLimit.Maximum);
+            SliderCoreOffset.Value = Math.Clamp(0, SliderCoreOffset.Minimum, SliderCoreOffset.Maximum);
+            SliderMemOffset.Value = Math.Clamp(0, SliderMemOffset.Minimum, SliderMemOffset.Maximum);
+            ChkUndervoltCapEnabled.IsChecked = false;
+            SliderMaxVoltageCap.Value = Math.Clamp(900, SliderMaxVoltageCap.Minimum, SliderMaxVoltageCap.Maximum);
+            ChkFanCurveEnabled.IsChecked = false;
+            UpdateTuningLabels();
+        }
 
+        RedrawFanCurve();
         TuningResultText.Foreground = (System.Windows.Media.Brush)FindResource(r.Success ? "GoodBrush" : "WarnBrush");
         TuningResultText.Text = r.Message;
         SaveActiveProfile();
@@ -1558,7 +1652,7 @@ public partial class MainWindow : Window
 
     private void OnFanCurveToggleChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         _tuning.FanCurveEnabled = ChkFanCurveEnabled.IsChecked == true;
         _fanCurve.UpdateConfig(_tuning);
         FanStatusBadge.Text = _fanCurve.LastStatus;
@@ -1567,11 +1661,11 @@ public partial class MainWindow : Window
 
     private void OnHysteresisChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_suppressEvents || _profiles == null || _fanCurve == null || SliderHysteresis == null || LblHysteresis == null) return;
+        if (IsSuppressed || _profiles == null || _fanCurve == null || SliderHysteresis == null || LblHysteresis == null) return;
         _tuning.FanHysteresisCelsius = (int)Math.Round(SliderHysteresis.Value);
         LblHysteresis.Text = $"{_tuning.FanHysteresisCelsius}°C";
         _fanCurve.UpdateConfig(_tuning);
-        SaveActiveProfile();
+        ScheduleSaveActiveProfile();
     }
 
     private void OnResetFanCurveClick(object sender, RoutedEventArgs e)
@@ -1750,10 +1844,23 @@ public partial class MainWindow : Window
 
     private void OnFanCurveMouseUp(object sender, WpfMouseEventArgs e)
     {
+        FinishFanCurveDrag();
+    }
+
+    private void OnFanCurveLostMouseCapture(object sender, WpfMouseEventArgs e)
+    {
+        FinishFanCurveDrag();
+    }
+
+    private void FinishFanCurveDrag()
+    {
         if (_dragPointIndex >= 0)
         {
             _dragPointIndex = -1;
-            FanCurveCanvas.ReleaseMouseCapture();
+            if (FanCurveCanvas.IsMouseCaptured)
+            {
+                FanCurveCanvas.ReleaseMouseCapture();
+            }
             _tuning.FanCurvePoints = _tuning.FanCurvePoints.OrderBy(p => p.TempCelsius).ToList();
             _fanCurve.UpdateConfig(_tuning);
             SaveActiveProfile();
@@ -1772,15 +1879,16 @@ public partial class MainWindow : Window
     {
         if (ProfilesListBox.SelectedItem is AppProfile p)
         {
-            _suppressEvents = true;
-            TxtProfileName.Text = p.Name;
-            TxtAutoProcess.Text = p.AutoAttachProcessName;
-            ChkProfileApplyDisplay.IsChecked = p.System.ApplyDisplayProfileOnSwitch;
-            ChkProfileApplyCpuCap.IsChecked = p.System.ApplyCpuCapOnSwitch;
-            SliderProfileCpuCap.Value = Math.Clamp(p.System.TargetCpuCapPercent <= 0 ? 100 : p.System.TargetCpuCapPercent, 30, 100);
-            LblProfileCpuCap.Text = $"{(int)Math.Round(SliderProfileCpuCap.Value)}%";
-            RefreshProfileDisplayCombo(p.System.TargetDisplayProfileName);
-            _suppressEvents = false;
+            using (SuppressEvents())
+            {
+                TxtProfileName.Text = p.Name;
+                TxtAutoProcess.Text = p.AutoAttachProcessName;
+                ChkProfileApplyDisplay.IsChecked = p.System.ApplyDisplayProfileOnSwitch;
+                ChkProfileApplyCpuCap.IsChecked = p.System.ApplyCpuCapOnSwitch;
+                SliderProfileCpuCap.Value = Math.Clamp(p.System.TargetCpuCapPercent <= 0 ? 100 : p.System.TargetCpuCapPercent, 30, 100);
+                LblProfileCpuCap.Text = $"{(int)Math.Round(SliderProfileCpuCap.Value)}%";
+                RefreshProfileDisplayCombo(p.System.TargetDisplayProfileName);
+            }
         }
     }
 
@@ -1800,10 +1908,25 @@ public partial class MainWindow : Window
         if (ComboProfileDisplay.Items.Count > 0) ComboProfileDisplay.SelectedIndex = selIdx;
     }
 
+    private AppProfile? GetMatchingSelectedProfileForRuleEdit()
+    {
+        var selected = ProfilesListBox.SelectedItem as AppProfile ?? _profiles.ActiveProfile;
+        string typedName = TxtProfileName.Text.Trim();
+        // If user typed a brand-new profile name, don't mutate the previously selected profile;
+        // OnSaveNamedProfileClick will capture the controls for the new profile.
+        if (!string.IsNullOrEmpty(typedName) && !typedName.Equals(selected.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+        return selected;
+    }
+
     private void OnProfileAutoRuleChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents) return;
-        var targetProfile = ProfilesListBox.SelectedItem as AppProfile ?? _profiles.ActiveProfile;
+        if (IsSuppressed) return;
+        var targetProfile = GetMatchingSelectedProfileForRuleEdit();
+        if (targetProfile == null) return;
+
         targetProfile.System.ApplyDisplayProfileOnSwitch = ChkProfileApplyDisplay.IsChecked == true;
         targetProfile.System.TargetDisplayProfileName = (ComboProfileDisplay.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
         targetProfile.System.ApplyCpuCapOnSwitch = ChkProfileApplyCpuCap.IsChecked == true;
@@ -1818,36 +1941,56 @@ public partial class MainWindow : Window
 
     private void OnProfileCpuSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_suppressEvents || LblProfileCpuCap == null) return;
+        if (IsSuppressed || LblProfileCpuCap == null) return;
         int pct = (int)Math.Round(SliderProfileCpuCap.Value);
         LblProfileCpuCap.Text = $"{pct}%";
-        var targetProfile = ProfilesListBox.SelectedItem as AppProfile ?? _profiles.ActiveProfile;
-        targetProfile.System.TargetCpuCapPercent = pct;
+        var targetProfile = GetMatchingSelectedProfileForRuleEdit();
+        if (targetProfile == null) return;
 
+        targetProfile.System.TargetCpuCapPercent = pct;
         if (ReferenceEquals(targetProfile, _profiles.ActiveProfile))
         {
             _systemCfg.TargetCpuCapPercent = pct;
         }
-        _profiles.Save();
+        ScheduleSaveSettings();
     }
 
     private void OnStartWithWindowsChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         bool want = ChkStartWithWindows.IsChecked == true;
-        var res = want
-            ? StartupTaskService.Enable(Environment.ProcessPath ?? string.Empty)
-            : StartupTaskService.Disable();
-        LblStartupTaskStatus.Foreground = (System.Windows.Media.Brush)FindResource(res.Ok ? "GoodBrush" : "WarnBrush");
-        LblStartupTaskStatus.Text = res.Message;
+        ChkStartWithWindows.IsEnabled = false;
+        LblStartupTaskStatus.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+        LblStartupTaskStatus.Text = want ? "Registering Windows startup task..." : "Removing Windows startup task...";
+
+        string exePath = Environment.ProcessPath ?? string.Empty;
+        Task.Run(() => want ? StartupTaskService.Enable(exePath) : StartupTaskService.Disable()).ContinueWith(t =>
+        {
+            if (_allowClose) return;
+            ChkStartWithWindows.IsEnabled = true;
+            if (t.IsFaulted)
+            {
+                using (SuppressEvents()) ChkStartWithWindows.IsChecked = !want;
+                LblStartupTaskStatus.Foreground = (System.Windows.Media.Brush)FindResource("WarnBrush");
+                LblStartupTaskStatus.Text = "Failed to update startup task.";
+                return;
+            }
+            var res = t.Result;
+            if (!res.Ok)
+            {
+                using (SuppressEvents()) ChkStartWithWindows.IsChecked = !want;
+            }
+            LblStartupTaskStatus.Foreground = (System.Windows.Media.Brush)FindResource(res.Ok ? "GoodBrush" : "WarnBrush");
+            LblStartupTaskStatus.Text = res.Message;
+        }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private void OnActivateProfileClick(object sender, RoutedEventArgs e)
     {
         if (ProfilesListBox.SelectedItem is AppProfile p)
         {
-            _profiles.Activate(p.Name);
-            LoadActiveProfileIntoUi();
+            // ActiveProfileChanged handler invokes LoadActiveProfileIntoUi() cleanly
+            _ = _profiles.Activate(p.Name);
         }
     }
 
@@ -1855,9 +1998,12 @@ public partial class MainWindow : Window
     {
         if (ProfilesListBox.SelectedItem is AppProfile p)
         {
-            _profiles.Delete(p.Name);
+            if (!_profiles.Delete(p.Name))
+            {
+                SetFooterNotice("At least one profile must remain.");
+                return;
+            }
             RefreshProfilesList();
-            LoadActiveProfileIntoUi();
         }
     }
 
@@ -1865,13 +2011,19 @@ public partial class MainWindow : Window
 
     private void OnSaveNamedProfileClick(object sender, RoutedEventArgs e)
     {
+        var sysClone = _systemCfg.Clone();
+        sysClone.ApplyDisplayProfileOnSwitch = ChkProfileApplyDisplay.IsChecked == true;
+        sysClone.TargetDisplayProfileName = (ComboProfileDisplay.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+        sysClone.ApplyCpuCapOnSwitch = ChkProfileApplyCpuCap.IsChecked == true;
+        sysClone.TargetCpuCapPercent = (int)Math.Round(SliderProfileCpuCap.Value);
+
         var profile = new AppProfile
         {
             Name = TxtProfileName.Text.Trim(),
             AutoAttachProcessName = TxtAutoProcess.Text.Trim(),
             Osd = _osd.Clone(),
             Tuning = _tuning.Clone(),
-            System = _systemCfg.Clone()
+            System = sysClone
         };
         _profiles.CreateOrUpdate(profile);
         RefreshProfilesList();
@@ -1884,49 +2036,50 @@ public partial class MainWindow : Window
             _detectedDisplays.Clear();
             _detectedDisplays.AddRange(ScreenBrightnessService.DetectAllDisplays(forceRefresh));
 
-            _suppressEvents = true;
-            ComboTargetDisplay.Items.Clear();
-            ComboTargetDisplay.Items.Add(new ComboBoxItem
+            using (SuppressEvents())
             {
-                Content = $"All Screens ({_detectedDisplays.Count})",
-                Tag = ScreenBrightnessService.AllDisplaysId
-            });
-
-            foreach (var d in _detectedDisplays)
-            {
+                ComboTargetDisplay.Items.Clear();
                 ComboTargetDisplay.Items.Add(new ComboBoxItem
                 {
-                    Content = d.FriendlyName,
-                    Tag = d.DeviceName
+                    Content = $"All Screens ({_detectedDisplays.Count})",
+                    Tag = ScreenBrightnessService.AllDisplaysId
                 });
-            }
-            ComboTargetDisplay.SelectedIndex = 0;
 
-            RefreshDisplayProfilesCombo();
-            ChkAutoRestoreScreens.IsChecked = _profiles.Settings.AutoRestoreScreenSettingsOnStartup;
-
-            if (_detectedDisplays.Count == 0)
-            {
-                DisplaysDetectedText.Text = "No display detected.";
-                SliderBrightness.IsEnabled = false;
-            }
-            else
-            {
-                SliderBrightness.IsEnabled = true;
-                DisplaysDetectedText.Text = $"Auto-detected {_detectedDisplays.Count} screen(s) ready for per-screen control.";
-                if (!LoadSavedScreenIntoUi(ScreenBrightnessService.AllDisplaysId))
+                foreach (var d in _detectedDisplays)
                 {
-                    int currentB = _detectedDisplays[0].CurrentBrightnessPercent;
-                    int currentC = _detectedDisplays[0].CurrentContrastPercent;
-                    SliderBrightness.Value = currentB;
-                    LblBrightness.Text = $"{currentB}%";
-                    SliderContrast.Value = currentC;
-                    LblContrast.Text = $"{currentC}%";
-                    SelectComboTag(ComboPanelType, DisplayPanelType.Ips.ToString());
-                    BtnIpsOledLike.IsEnabled = true;
+                    ComboTargetDisplay.Items.Add(new ComboBoxItem
+                    {
+                        Content = d.FriendlyName,
+                        Tag = d.DeviceName
+                    });
+                }
+                ComboTargetDisplay.SelectedIndex = 0;
+
+                RefreshDisplayProfilesCombo();
+                ChkAutoRestoreScreens.IsChecked = _profiles.Settings.AutoRestoreScreenSettingsOnStartup;
+
+                if (_detectedDisplays.Count == 0)
+                {
+                    DisplaysDetectedText.Text = "No display detected.";
+                    SliderBrightness.IsEnabled = false;
+                }
+                else
+                {
+                    SliderBrightness.IsEnabled = true;
+                    DisplaysDetectedText.Text = $"Auto-detected {_detectedDisplays.Count} screen(s) ready for per-screen control.";
+                    if (!LoadSavedScreenIntoUi(ScreenBrightnessService.AllDisplaysId))
+                    {
+                        int currentB = _detectedDisplays[0].CurrentBrightnessPercent;
+                        int currentC = _detectedDisplays[0].CurrentContrastPercent;
+                        SliderBrightness.Value = currentB;
+                        LblBrightness.Text = $"{currentB}%";
+                        SliderContrast.Value = currentC;
+                        LblContrast.Text = $"{currentC}%";
+                        SelectComboTag(ComboPanelType, DisplayPanelType.Ips.ToString());
+                        BtnIpsOledLike.IsEnabled = true;
+                    }
                 }
             }
-            _suppressEvents = false;
             SeedDisplayBaseline(ScreenBrightnessService.AllDisplaysId);
             UpdateUndoButtonState();
         }
@@ -2008,29 +2161,30 @@ public partial class MainWindow : Window
         int enh = Math.Clamp(dp.ColorEnhancePercent, 0, ScreenBrightnessService.SafeMaxColorEnhance);
         bool isIps = dp.PanelType == DisplayPanelType.Ips;
 
-        _suppressEvents = true;
-        SelectComboTag(ComboPanelType, dp.PanelType.ToString());
-        BtnIpsOledLike.IsEnabled = isIps;
-        _ipsOledEmulationActive = isIps && dp.IpsOledEmulationEnabled;
-        SliderBrightness.Value = dp.BrightnessPercent;
-        SliderContrast.Value = c;
-        SliderWarmth.Value = dp.WarmthPercent;
-        SliderGamma.Value = g;
-        SliderRedGain.Value = r;
-        SliderGreenGain.Value = gr;
-        SliderBlueGain.Value = bl;
-        SliderBlackFloor.Value = bf;
-        SliderColorEnhance.Value = enh;
-        LblBrightness.Text = $"{dp.BrightnessPercent}%";
-        LblContrast.Text = $"{c}%";
-        LblWarmth.Text = $"{dp.WarmthPercent}%";
-        LblGamma.Text = $"{g:F2}";
-        LblRedGain.Text = $"{r}%";
-        LblGreenGain.Text = $"{gr}%";
-        LblBlueGain.Text = $"{bl}%";
-        LblBlackFloor.Text = $"{bf}%";
-        LblColorEnhance.Text = $"{enh}%";
-        _suppressEvents = false;
+        using (SuppressEvents())
+        {
+            SelectComboTag(ComboPanelType, dp.PanelType.ToString());
+            BtnIpsOledLike.IsEnabled = isIps;
+            _ipsOledEmulationActive = isIps && dp.IpsOledEmulationEnabled;
+            SliderBrightness.Value = dp.BrightnessPercent;
+            SliderContrast.Value = c;
+            SliderWarmth.Value = dp.WarmthPercent;
+            SliderGamma.Value = g;
+            SliderRedGain.Value = r;
+            SliderGreenGain.Value = gr;
+            SliderBlueGain.Value = bl;
+            SliderBlackFloor.Value = bf;
+            SliderColorEnhance.Value = enh;
+            LblBrightness.Text = $"{dp.BrightnessPercent}%";
+            LblContrast.Text = $"{c}%";
+            LblWarmth.Text = $"{dp.WarmthPercent}%";
+            LblGamma.Text = $"{g:F2}";
+            LblRedGain.Text = $"{r}%";
+            LblGreenGain.Text = $"{gr}%";
+            LblBlueGain.Text = $"{bl}%";
+            LblBlackFloor.Text = $"{bf}%";
+            LblColorEnhance.Text = $"{enh}%";
+        }
     }
 
     private void SeedDisplayBaseline(string targetId)
@@ -2065,10 +2219,43 @@ public partial class MainWindow : Window
         BtnUndoDisplay.Content = count > 0 ? $"Undo ({count})" : "Undo";
     }
 
-    private void CancelPendingDisplayApply()
+    internal void CancelPendingDisplayApply()
     {
         _displayApplyDebounce?.Stop();
         _pendingDisplayApply = null;
+        Interlocked.Increment(ref _displayApplySeq);
+    }
+
+    private void QueueSerializedDisplayApply(string targetId, DisplayProfile profile, Func<(int bCount, int cCount), string> formatStatus, bool isReset = false)
+    {
+        int seq = Interlocked.Increment(ref _displayApplySeq);
+        var profileCopy = profile.Clone();
+
+        _ = Task.Run(() =>
+        {
+            _displayApplyGate.Wait();
+            try
+            {
+                if (seq != Volatile.Read(ref _displayApplySeq))
+                {
+                    return ((int bCount, int cCount)?)(null);
+                }
+
+                if (isReset)
+                {
+                    return ScreenBrightnessService.ResetDisplay(targetId);
+                }
+                return ScreenBrightnessService.ApplyDisplayProfile(targetId, profileCopy);
+            }
+            finally
+            {
+                _displayApplyGate.Release();
+            }
+        }).ContinueWith(t =>
+        {
+            if (t.IsFaulted || _allowClose || !t.Result.HasValue || seq != Volatile.Read(ref _displayApplySeq)) return;
+            BrightnessStatusText.Text = formatStatus(t.Result.Value);
+        }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private void OnUndoDisplayClick(object sender, RoutedEventArgs e)
@@ -2084,14 +2271,14 @@ public partial class MainWindow : Window
 
         ApplyDisplayProfileToControls(prev);
         _lastAppliedDisplayState[targetId] = prev.Clone();
-        var (bCount, cCount) = ScreenBrightnessService.ApplyDisplayProfile(targetId, prev);
         UpdateUndoButtonState();
-        BrightnessStatusText.Text = $"Undid last change on {targetId} (Brightness: {bCount}, Color LUT: {cCount} screen(s)).";
+        QueueSerializedDisplayApply(targetId, prev,
+            res => $"Undid last change on {targetId} (Brightness: {res.bCount}, Color LUT: {res.cCount} screen(s)).");
     }
 
     private void OnTargetDisplayChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         CancelPendingDisplayApply();
         string targetId = GetSelectedDisplayId();
         if (LoadSavedScreenIntoUi(targetId))
@@ -2104,27 +2291,33 @@ public partial class MainWindow : Window
 
         var disp = _detectedDisplays.FirstOrDefault(d => d.DeviceName.Equals(targetId, StringComparison.OrdinalIgnoreCase))
             ?? _detectedDisplays.FirstOrDefault();
-        if (disp != null)
+        var defaultForScreen = new DisplayProfile
         {
-            _suppressEvents = true;
-            SliderBrightness.Value = disp.CurrentBrightnessPercent;
-            LblBrightness.Text = $"{disp.CurrentBrightnessPercent}%";
-            SliderContrast.Value = disp.CurrentContrastPercent;
-            LblContrast.Text = $"{disp.CurrentContrastPercent}%";
-            _suppressEvents = false;
-            BrightnessStatusText.Text = $"Targeting: {disp.FriendlyName}";
-        }
-        else
-        {
-            BrightnessStatusText.Text = $"Targeting: All Screens ({_detectedDisplays.Count})";
-        }
+            Name = "Default",
+            TargetDisplayId = targetId,
+            PanelType = DisplayPanelType.Ips,
+            BrightnessPercent = disp?.CurrentBrightnessPercent ?? 80,
+            ContrastPercent = disp?.CurrentContrastPercent ?? 100,
+            WarmthPercent = 0,
+            Gamma = 1.00,
+            RedGainPercent = 100,
+            GreenGainPercent = 100,
+            BlueGainPercent = 100,
+            BlackFloorPercent = 0,
+            ColorEnhancePercent = 0,
+            IpsOledEmulationEnabled = false
+        };
+        ApplyDisplayProfileToControls(defaultForScreen);
+        BrightnessStatusText.Text = disp != null
+            ? $"Targeting: {disp.FriendlyName}"
+            : $"Targeting: All Screens ({_detectedDisplays.Count})";
         SeedDisplayBaseline(targetId);
         UpdateUndoButtonState();
     }
 
     private void OnPanelTypeChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents || BtnIpsOledLike == null) return;
+        if (IsSuppressed || BtnIpsOledLike == null) return;
         var pt = GetSelectedPanelType();
         bool isIps = pt == DisplayPanelType.Ips;
         BtnIpsOledLike.IsEnabled = isIps;
@@ -2159,8 +2352,8 @@ public partial class MainWindow : Window
         RecordUndoSnapshot(oled.TargetDisplayId);
         ApplyDisplayProfileToControls(oled);
         _lastAppliedDisplayState[oled.TargetDisplayId] = oled.Clone();
-        var (bCount, cCount) = ScreenBrightnessService.ApplyDisplayProfile(oled.TargetDisplayId, oled);
-        BrightnessStatusText.Text = $"Configured {oled.TargetDisplayId} as OLED (True Black 12%, Color Enhance 55%) — {bCount} bright / {cCount} color LUT updated.";
+        QueueSerializedDisplayApply(oled.TargetDisplayId, oled,
+            res => $"Configured {oled.TargetDisplayId} as OLED (True Black 12%, Color Enhance 55%) — {res.bCount} bright / {res.cCount} color LUT updated.");
     }
 
     private void OnEnhanceColorClick(object sender, RoutedEventArgs e)
@@ -2178,8 +2371,8 @@ public partial class MainWindow : Window
         RecordUndoSnapshot(current.TargetDisplayId);
         ApplyDisplayProfileToControls(current);
         _lastAppliedDisplayState[current.TargetDisplayId] = current.Clone();
-        var (_, cCount) = ScreenBrightnessService.ApplyDisplayProfile(current.TargetDisplayId, current);
-        BrightnessStatusText.Text = $"Enhanced Color applied to {current.TargetDisplayId} (S-Curve {enh}%, Contrast {current.ContrastPercent}%, {cCount} screen(s)).";
+        QueueSerializedDisplayApply(current.TargetDisplayId, current,
+            res => $"Enhanced Color applied to {current.TargetDisplayId} (S-Curve {enh}%, Contrast {current.ContrastPercent}%, {res.cCount} screen(s)).");
     }
 
     private void OnIpsOledLikeClick(object sender, RoutedEventArgs e)
@@ -2209,8 +2402,8 @@ public partial class MainWindow : Window
         RecordUndoSnapshot(profile.TargetDisplayId);
         ApplyDisplayProfileToControls(profile);
         _lastAppliedDisplayState[profile.TargetDisplayId] = profile.Clone();
-        var (bCount, cCount) = ScreenBrightnessService.ApplyDisplayProfile(profile.TargetDisplayId, profile);
-        BrightnessStatusText.Text = $"IPS → OLED-Like active on {profile.TargetDisplayId} (Black Floor 14%, S-Curve 75%, {bCount} bright / {cCount} color LUT).";
+        QueueSerializedDisplayApply(profile.TargetDisplayId, profile,
+            res => $"IPS → OLED-Like active on {profile.TargetDisplayId} (Black Floor 14%, S-Curve 75%, {res.bCount} bright / {res.cCount} color LUT).");
     }
 
     private void OnSaveCurrentScreenSettingsClick(object sender, RoutedEventArgs e)
@@ -2225,14 +2418,14 @@ public partial class MainWindow : Window
 
     private void OnAutoRestoreScreensChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         _profiles.Settings.AutoRestoreScreenSettingsOnStartup = ChkAutoRestoreScreens.IsChecked == true;
         _profiles.Save();
     }
 
     private void OnDisplaySliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_suppressEvents || LblBrightness == null || LblContrast == null || LblWarmth == null || LblGamma == null
+        if (IsSuppressed || LblBrightness == null || LblContrast == null || LblWarmth == null || LblGamma == null
             || LblRedGain == null || LblGreenGain == null || LblBlueGain == null
             || LblBlackFloor == null || LblColorEnhance == null) return;
 
@@ -2265,18 +2458,11 @@ public partial class MainWindow : Window
                 if (pending == null) return;
                 _pendingDisplayApply = null;
 
-                int seq = ++_displayApplySeq;
-                var profileCopy = pending.Clone();
                 string targetId = pending.TargetDisplayId;
                 string targetLabel = targetId == ScreenBrightnessService.AllDisplaysId ? "All Screens" : targetId;
                 ScheduleSaveActiveProfile();
-
-                _ = Task.Run(() => ScreenBrightnessService.ApplyDisplayProfile(targetId, profileCopy)).ContinueWith(t =>
-                {
-                    if (t.IsFaulted || seq != _displayApplySeq) return;
-                    var (bCount, cCount) = t.Result;
-                    BrightnessStatusText.Text = $"Applied to {targetLabel} (Brightness: {bCount}, Contrast/Color LUT: {cCount} screen(s)).";
-                }, TaskScheduler.FromCurrentSynchronizationContext());
+                QueueSerializedDisplayApply(targetId, pending,
+                    res => $"Applied to {targetLabel} (Brightness: {res.bCount}, Contrast/Color LUT: {res.cCount} screen(s)).");
             };
         }
 
@@ -2294,8 +2480,8 @@ public partial class MainWindow : Window
             ApplyDisplayProfileToControls(dp);
             _lastAppliedDisplayState[targetId] = dp.Clone();
             TxtDisplayProfileName.Text = dp.Name;
-            var (bCount, cCount) = ScreenBrightnessService.ApplyDisplayProfile(targetId, dp);
-            BrightnessStatusText.Text = $"Applied profile '{dp.Name}' (Brightness: {bCount}, Color LUT: {cCount} screen(s)).";
+            QueueSerializedDisplayApply(targetId, dp,
+                res => $"Applied profile '{dp.Name}' (Brightness: {res.bCount}, Color LUT: {res.cCount} screen(s)).");
         }
     }
 
@@ -2386,8 +2572,9 @@ public partial class MainWindow : Window
         RecordUndoSnapshot(targetId);
         ApplyDisplayProfileToControls(stock);
         _lastAppliedDisplayState[targetId] = stock.Clone();
-        _ = ScreenBrightnessService.ResetDisplay(targetId);
-        BrightnessStatusText.Text = $"Reset {targetId} to stock (80% brightness, 100% contrast, 0% warmth, 1.00 gamma, RGB 100/100/100%, Black 0%, Enhance 0%).";
+        QueueSerializedDisplayApply(targetId, stock,
+            _ => $"Reset {targetId} to stock (80% brightness, 100% contrast, 0% warmth, 1.00 gamma, RGB 100/100/100%, Black 0%, Enhance 0%).",
+            isReset: true);
     }
 
     private void RefreshPowerPlansUi()
@@ -2451,7 +2638,7 @@ public partial class MainWindow : Window
 
     private void OnSystemProfileOptionChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         _systemCfg.ApplyBrightnessOnSwitch = ChkApplyBrightnessOnSwitch.IsChecked == true;
         _systemCfg.ApplyPowerPlanOnSwitch = ChkApplyPowerPlanOnSwitch.IsChecked == true;
         SaveActiveProfile();
@@ -2515,27 +2702,28 @@ public partial class MainWindow : Window
     private void RefreshAutoRamUi()
     {
         var cfg = _profiles.Settings.RamCare;
-        _suppressEvents = true;
-        ChkAutoRamTrim.IsChecked = cfg.AutoTrimEnabled;
-        SliderAutoRamThreshold.Value = Math.Clamp(cfg.AutoTrimThresholdPercent, 50, 95);
-        LblAutoRamThreshold.Text = $"{Math.Clamp(cfg.AutoTrimThresholdPercent, 50, 95)}%";
-        _suppressEvents = false;
+        using (SuppressEvents())
+        {
+            ChkAutoRamTrim.IsChecked = cfg.AutoTrimEnabled;
+            SliderAutoRamThreshold.Value = Math.Clamp(cfg.AutoTrimThresholdPercent, 50, 95);
+            LblAutoRamThreshold.Text = $"{Math.Clamp(cfg.AutoTrimThresholdPercent, 50, 95)}%";
+        }
     }
 
     private void OnAutoRamSettingChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         _profiles.Settings.RamCare.AutoTrimEnabled = ChkAutoRamTrim.IsChecked == true;
         _profiles.Save();
     }
 
     private void OnAutoRamThresholdChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_suppressEvents || LblAutoRamThreshold == null) return;
+        if (IsSuppressed || LblAutoRamThreshold == null) return;
         int pct = (int)Math.Round(SliderAutoRamThreshold.Value);
         _profiles.Settings.RamCare.AutoTrimThresholdPercent = pct;
         LblAutoRamThreshold.Text = $"{pct}%";
-        _profiles.Save();
+        ScheduleSaveSettings();
     }
 
     private void OnFlushDnsClick(object sender, RoutedEventArgs e)
@@ -2590,19 +2778,20 @@ public partial class MainWindow : Window
     private void RefreshScheduleUi()
     {
         var sc = _profiles.Settings.DisplaySchedule;
-        _suppressEvents = true;
-        ChkScheduleEnabled.IsChecked = sc.Enabled;
-        SelectComboTag(ComboNightHour, sc.NightStartHour.ToString());
-        SelectComboTag(ComboDayHour, sc.DayStartHour.ToString());
-        LblScheduleStatus.Text = sc.Enabled
-            ? $"Active: Night '{sc.NightProfileName}' at {sc.NightStartHour:00}:00  •  Day '{sc.DayProfileName}' at {sc.DayStartHour:00}:00"
-            : "Disabled — manual screen control active.";
-        _suppressEvents = false;
+        using (SuppressEvents())
+        {
+            ChkScheduleEnabled.IsChecked = sc.Enabled;
+            SelectComboTag(ComboNightHour, sc.NightStartHour.ToString());
+            SelectComboTag(ComboDayHour, sc.DayStartHour.ToString());
+            LblScheduleStatus.Text = sc.Enabled
+                ? $"Active: Night '{sc.NightProfileName}' at {sc.NightStartHour:00}:00  •  Day '{sc.DayProfileName}' at {sc.DayStartHour:00}:00"
+                : "Disabled — manual screen control active.";
+        }
     }
 
     private void OnScheduleSettingChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents || ComboNightHour == null || ComboDayHour == null) return;
+        if (IsSuppressed || ComboNightHour == null || ComboDayHour == null) return;
         var sc = _profiles.Settings.DisplaySchedule;
         sc.Enabled = ChkScheduleEnabled.IsChecked == true;
         if (ComboNightHour.SelectedItem is ComboBoxItem ni && ni.Tag is string nt && int.TryParse(nt, out int nh))
@@ -2618,17 +2807,18 @@ public partial class MainWindow : Window
     private void RefreshThermalGuardUi()
     {
         var tg = _profiles.Settings.ThermalGuard;
-        _suppressEvents = true;
-        ChkThermalGuardEnabled.IsChecked = tg.Enabled;
-        ChkThermalAutoThrottle.IsChecked = tg.AutoThrottleCpu;
-        SliderThermalThreshold.Value = Math.Clamp(tg.ThresholdCelsius, 75, 96);
-        LblThermalThreshold.Text = $"{Math.Clamp(tg.ThresholdCelsius, 75, 96)} °C";
-        _suppressEvents = false;
+        using (SuppressEvents())
+        {
+            ChkThermalGuardEnabled.IsChecked = tg.Enabled;
+            ChkThermalAutoThrottle.IsChecked = tg.AutoThrottleCpu;
+            SliderThermalThreshold.Value = Math.Clamp(tg.ThresholdCelsius, 75, 96);
+            LblThermalThreshold.Text = $"{Math.Clamp(tg.ThresholdCelsius, 75, 96)} °C";
+        }
     }
 
     private void OnThermalGuardChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         _profiles.Settings.ThermalGuard.Enabled = ChkThermalGuardEnabled.IsChecked == true;
         _profiles.Settings.ThermalGuard.AutoThrottleCpu = ChkThermalAutoThrottle.IsChecked == true;
         _profiles.Save();
@@ -2636,11 +2826,11 @@ public partial class MainWindow : Window
 
     private void OnThermalThresholdChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_suppressEvents || LblThermalThreshold == null) return;
+        if (IsSuppressed || LblThermalThreshold == null) return;
         int t = (int)Math.Round(SliderThermalThreshold.Value);
         _profiles.Settings.ThermalGuard.ThresholdCelsius = t;
         LblThermalThreshold.Text = $"{t} °C";
-        _profiles.Save();
+        ScheduleSaveSettings();
     }
 
     private void OnRefreshRamTopClick(object sender, RoutedEventArgs e) => RefreshTopRamUi();
@@ -2671,10 +2861,16 @@ public partial class MainWindow : Window
         RefreshTopRamUi();
     }
 
-    private void OnScanCleanClick(object sender, RoutedEventArgs e) => RunCleanScan(statusAfterScan: null);
+    private void OnScanCleanClick(object sender, RoutedEventArgs e)
+    {
+        if (_cleanBusy) return;
+        RunCleanScan(statusAfterScan: null);
+    }
 
     private void RunCleanScan(string? statusAfterScan)
     {
+        _cleanBusy = true;
+        BtnRunClean.IsEnabled = false;
         if (string.IsNullOrEmpty(statusAfterScan))
         {
             CleanStatusText.Text = "Scanning safe cleanup locations...";
@@ -2682,6 +2878,9 @@ public partial class MainWindow : Window
 
         Task.Run(PcCleanerService.ScanTargets).ContinueWith(t =>
         {
+            _cleanBusy = false;
+            if (_allowClose) return;
+            BtnRunClean.IsEnabled = true;
             if (t.IsFaulted) return;
             CleanTargetsPanel.Children.Clear();
             _cleanCheckboxes.Clear();
@@ -2709,16 +2908,30 @@ public partial class MainWindow : Window
 
     private void OnRunCleanClick(object sender, RoutedEventArgs e)
     {
+        if (_cleanBusy) return;
         var selected = _cleanCheckboxes.Where(kv => kv.Value.IsChecked == true).Select(kv => kv.Key).ToList();
         if (selected.Count == 0)
         {
             CleanStatusText.Text = "Click 'Scan' and check at least one category first.";
             return;
         }
+        _cleanBusy = true;
+        BtnRunClean.IsEnabled = false;
         CleanStatusText.Text = "Cleaning selected items...";
         Task.Run(() => PcCleanerService.CleanTargets(selected)).ContinueWith(t =>
         {
-            if (t.IsFaulted) return;
+            if (_allowClose)
+            {
+                _cleanBusy = false;
+                return;
+            }
+            if (t.IsFaulted)
+            {
+                _cleanBusy = false;
+                BtnRunClean.IsEnabled = true;
+                CleanStatusText.Text = "Clean failed — check permissions and try again.";
+                return;
+            }
             var r = t.Result;
             string summary = $"Cleaned {r.DeletedFiles} files (~{r.FreedMb:F1} MB freed, {r.SkippedLockedFiles} in-use skipped).";
             CleanStatusText.Text = summary;
@@ -2741,12 +2954,24 @@ public partial class MainWindow : Window
             string id = tweak.Id;
             cb.Checked += (_, _) =>
             {
+                if (IsSuppressed) return;
                 var r = DebloatAndStartupService.SetSafeTweak(id, true);
+                if (!r.Success)
+                {
+                    using (SuppressEvents()) cb.IsChecked = false;
+                }
+                DebloatStatusText.Foreground = (System.Windows.Media.Brush)FindResource(r.Success ? "GoodBrush" : "WarnBrush");
                 DebloatStatusText.Text = r.Message;
             };
             cb.Unchecked += (_, _) =>
             {
+                if (IsSuppressed) return;
                 var r = DebloatAndStartupService.SetSafeTweak(id, false);
+                if (!r.Success)
+                {
+                    using (SuppressEvents()) cb.IsChecked = true;
+                }
+                DebloatStatusText.Foreground = (System.Windows.Media.Brush)FindResource(r.Success ? "GoodBrush" : "WarnBrush");
                 DebloatStatusText.Text = r.Message;
             };
             SafeTweaksPanel.Children.Add(cb);
@@ -2790,10 +3015,21 @@ public partial class MainWindow : Window
 
     private async void OnScanBloatwareClick(object sender, RoutedEventArgs e)
     {
+        await ScanBloatwareAsync(preserveStatus: null);
+    }
+
+    private async Task ScanBloatwareAsync(string? preserveStatus)
+    {
+        if (_bloatBusy) return;
+        _bloatBusy = true;
         try
         {
-            DebloatStatusText.Text = "Scanning safe removable apps...";
+            if (string.IsNullOrEmpty(preserveStatus))
+            {
+                DebloatStatusText.Text = "Scanning safe removable apps...";
+            }
             var pkgs = await DebloatAndStartupService.GetInstalledOptionalBloatwareAsync();
+            if (_allowClose) return;
             _bloatCache.Clear();
             BloatwareListBox.Items.Clear();
             foreach (var p in pkgs)
@@ -2801,28 +3037,49 @@ public partial class MainWindow : Window
                 _bloatCache.Add(p);
                 BloatwareListBox.Items.Add($"{p.Name} — {p.Description}");
             }
-            DebloatStatusText.Text = pkgs.Count > 0 ? $"Found {pkgs.Count} optional app(s)." : "No optional bloatware apps found.";
+            DebloatStatusText.Text = !string.IsNullOrEmpty(preserveStatus)
+                ? preserveStatus
+                : (pkgs.Count > 0 ? $"Found {pkgs.Count} optional app(s)." : "No optional bloatware apps found.");
         }
         catch (Exception ex)
         {
             DebloatStatusText.Text = $"Scan error: {ex.Message}";
         }
+        finally
+        {
+            _bloatBusy = false;
+        }
     }
 
     private async void OnRemoveBloatwareClick(object sender, RoutedEventArgs e)
     {
+        if (_bloatBusy) return;
+        int idx = BloatwareListBox.SelectedIndex;
+        if (idx < 0 || idx >= _bloatCache.Count) return;
+
+        _bloatBusy = true;
+        string? resultMessage = null;
         try
         {
-            int idx = BloatwareListBox.SelectedIndex;
-            if (idx < 0 || idx >= _bloatCache.Count) return;
             var pkg = _bloatCache[idx];
+            DebloatStatusText.Text = $"Removing {pkg.Name}...";
             var res = await DebloatAndStartupService.RemoveAppxPackageAsync(pkg.PackageFullName);
+            resultMessage = res.Message;
+            DebloatStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Success ? "GoodBrush" : "WarnBrush");
             DebloatStatusText.Text = res.Message;
-            OnScanBloatwareClick(sender, e);
         }
         catch (Exception ex)
         {
             DebloatStatusText.Text = $"Remove error: {ex.Message}";
+        }
+        finally
+        {
+            _bloatBusy = false;
+        }
+
+        if (resultMessage != null && !_allowClose)
+        {
+            await ScanBloatwareAsync(preserveStatus: resultMessage);
         }
     }
 
@@ -2838,11 +3095,11 @@ public partial class MainWindow : Window
             try
             {
                 _store.ExportBundle(_profiles.Settings, dlg.FileName);
-                FooterStatusText.Text = $"Exported config bundle to {System.IO.Path.GetFileName(dlg.FileName)}";
+                SetFooterNotice($"Exported config bundle to {System.IO.Path.GetFileName(dlg.FileName)}");
             }
             catch (Exception ex)
             {
-                FooterStatusText.Text = $"Export failed: {ex.Message}";
+                SetFooterNotice($"Export failed: {ex.Message}");
             }
         }
     }
@@ -2860,7 +3117,7 @@ public partial class MainWindow : Window
                 var imported = _store.ImportBundle(dlg.FileName);
                 if (imported == null)
                 {
-                    FooterStatusText.Text = "Import failed: invalid or empty NOX Toolkit bundle file.";
+                    SetFooterNotice("Import failed: invalid or empty NOX Toolkit bundle file.");
                     return;
                 }
 
@@ -2876,12 +3133,15 @@ public partial class MainWindow : Window
                 RefreshScheduleUi();
                 RefreshAutoRamUi();
                 RefreshGameBoostUi();
-                ChkAutoRestoreScreens.IsChecked = target.AutoRestoreScreenSettingsOnStartup;
-                FooterStatusText.Text = $"Imported config bundle from {System.IO.Path.GetFileName(dlg.FileName)}";
+                using (SuppressEvents())
+                {
+                    ChkAutoRestoreScreens.IsChecked = target.AutoRestoreScreenSettingsOnStartup;
+                }
+                SetFooterNotice($"Imported config bundle from {System.IO.Path.GetFileName(dlg.FileName)}");
             }
             catch (Exception ex)
             {
-                FooterStatusText.Text = $"Import failed: {ex.Message}";
+                SetFooterNotice($"Import failed: {ex.Message}");
             }
         }
     }
@@ -2895,15 +3155,16 @@ public partial class MainWindow : Window
     private void RefreshGameBoostUi()
     {
         var cfg = _profiles.Settings.GameBoost;
-        _suppressEvents = true;
-        ChkGameBoostEnabled.IsChecked = cfg.Enabled;
-        ChkGameBoostPriority.IsChecked = cfg.BoostGamePriority;
-        ChkGameBoostBgThrottle.IsChecked = cfg.ThrottleBackgroundApps;
-        ChkGameBoostTrimRam.IsChecked = cfg.TrimBackgroundRam;
-        ChkGameBoostPowerPlan.IsChecked = cfg.SwitchHighPerformancePower;
-        ChkGameBoostTimer.IsChecked = cfg.EnableHighResTimer;
-        ChkGameBoostFullscreen.IsChecked = cfg.AutoDetectFullscreenGames;
-        _suppressEvents = false;
+        using (SuppressEvents())
+        {
+            ChkGameBoostEnabled.IsChecked = cfg.Enabled;
+            ChkGameBoostPriority.IsChecked = cfg.BoostGamePriority;
+            ChkGameBoostBgThrottle.IsChecked = cfg.ThrottleBackgroundApps;
+            ChkGameBoostTrimRam.IsChecked = cfg.TrimBackgroundRam;
+            ChkGameBoostPowerPlan.IsChecked = cfg.SwitchHighPerformancePower;
+            ChkGameBoostTimer.IsChecked = cfg.EnableHighResTimer;
+            ChkGameBoostFullscreen.IsChecked = cfg.AutoDetectFullscreenGames;
+        }
 
         RefreshGameBoostListsUi();
         RefreshGameBoostRunningAppsUi();
@@ -2989,7 +3250,7 @@ public partial class MainWindow : Window
 
     private void OnGameBoostSettingChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents || _profiles == null) return;
+        if (IsSuppressed || _profiles == null) return;
         var cfg = _profiles.Settings.GameBoost;
         cfg.Enabled = ChkGameBoostEnabled.IsChecked == true;
         cfg.BoostGamePriority = ChkGameBoostPriority.IsChecked == true;
@@ -3156,7 +3417,7 @@ public partial class MainWindow : Window
 
     private void OnAppBehaviorChanged(object sender, RoutedEventArgs e)
     {
-        if (_suppressEvents) return;
+        if (IsSuppressed) return;
         _profiles.Settings.MinimizeToTray = ChkMinimizeToTray.IsChecked == true;
         _profiles.Settings.RestoreAutoFanOnExit = ChkRestoreAutoFan.IsChecked == true;
         _profiles.Save();
@@ -3164,7 +3425,7 @@ public partial class MainWindow : Window
 
     private void OnMainTabSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressEvents || !ReferenceEquals(e.Source, MainTabs)) return;
+        if (IsSuppressed || !ReferenceEquals(e.Source, MainTabs)) return;
         if (MainTabs.SelectedItem is TabItem tab)
         {
             string header = tab.Header?.ToString() ?? string.Empty;
@@ -3180,7 +3441,29 @@ public partial class MainWindow : Window
             {
                 RefreshTopRamUi();
             }
+            else if (header.Equals("Profiles", StringComparison.OrdinalIgnoreCase))
+            {
+                RefreshStartupTaskCheckboxAsync();
+            }
         }
+    }
+
+    private void ScheduleSaveSettings()
+    {
+        if (_saveSettingsDebounce == null)
+        {
+            _saveSettingsDebounce = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(300)
+            };
+            _saveSettingsDebounce.Tick += (_, _) =>
+            {
+                _saveSettingsDebounce.Stop();
+                _profiles?.Save();
+            };
+        }
+        _saveSettingsDebounce.Stop();
+        _saveSettingsDebounce.Start();
     }
 
     private void ScheduleSaveActiveProfile()
@@ -3201,12 +3484,17 @@ public partial class MainWindow : Window
         _saveProfileDebounce.Start();
     }
 
-    private void FlushPendingProfileSave()
+    internal void FlushPendingProfileSave()
     {
         if (_saveProfileDebounce != null && _saveProfileDebounce.IsEnabled)
         {
             _saveProfileDebounce.Stop();
             SaveActiveProfile();
+        }
+        if (_saveSettingsDebounce != null && _saveSettingsDebounce.IsEnabled)
+        {
+            _saveSettingsDebounce.Stop();
+            _profiles?.Save();
         }
     }
 

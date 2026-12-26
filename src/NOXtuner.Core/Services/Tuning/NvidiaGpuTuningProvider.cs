@@ -20,6 +20,8 @@ public sealed class NvidiaGpuTuningProvider : IGpuTuningProvider
     private readonly RazerBladeHidFanController _razerFan;
     private readonly bool _ownsNvml;
     private readonly bool _useRazerFan;
+    private bool _nvapiManualFanActive;
+    private bool _disposed;
     private readonly uint _defaultPowerLimitMw;
     private readonly int _defaultTempLimitC = 83;
 
@@ -81,7 +83,10 @@ public sealed class NvidiaGpuTuningProvider : IGpuTuningProvider
             ? $"Connected: {gpuName} (NVML + NVAPI | Fan: {fanSource})"
             : $"Connected: {gpuName} (NVML only; NVAPI: {_nvapi.LastError})";
 
-        bool supportsPowerLimit = _nvml.HasPowerLimitConstraints && _nvml.GetCurrentPowerLimitMw().HasValue;
+        bool supportsPowerLimit = _nvml.HasPowerLimitConstraints &&
+            _nvml.MaxPowerLimitMw > _nvml.MinPowerLimitMw &&
+            maxPowerPct > minPowerPct &&
+            _nvml.GetCurrentPowerLimitMw().HasValue;
 
         Capabilities = new GpuCapabilities(
             gpuName,
@@ -135,15 +140,30 @@ public sealed class NvidiaGpuTuningProvider : IGpuTuningProvider
 
         int tempC = _nvapi.ReadThermalLimitCelsius()?.CurrentTempC ?? _defaultTempLimitC;
         var offsets = _nvapi.ReadClockOffsetsMhz();
-        var cooler = _nvapi.ReadCoolerStatus();
+        bool isManualFan;
+        int fanPercent;
+        if (_useRazerFan)
+        {
+            isManualFan = _razerFan.IsManualActive;
+            int? rpm = _razerFan.ReadFanRpm();
+            fanPercent = rpm.HasValue
+                ? RazerBladeHidFanController.RpmToPercent(rpm.Value)
+                : (int)(_nvml.ReadSnapshot()?.FanPercent ?? 0);
+        }
+        else
+        {
+            var cooler = _nvapi.ReadCoolerStatus();
+            isManualFan = cooler?.IsManual ?? false;
+            fanPercent = cooler?.CurrentLevel ?? (int)(_nvml.ReadSnapshot()?.FanPercent ?? 0);
+        }
 
         return new GpuTuningState(
             powerPct,
             tempC,
             offsets?.CoreOffsetMhz ?? 0,
             offsets?.MemoryOffsetMhz ?? 0,
-            cooler?.IsManual ?? false,
-            cooler?.CurrentLevel ?? (int)(_nvml.ReadSnapshot()?.FanPercent ?? 0));
+            isManualFan,
+            fanPercent);
     }
 
     public TuningResult ApplyPowerLimit(int powerLimitPercent)
@@ -207,16 +227,37 @@ public sealed class NvidiaGpuTuningProvider : IGpuTuningProvider
         }
 
         int clamped = Math.Clamp(fanPercent, FanCurveController.SafeManualFloorPercent, 100);
-        return _useRazerFan
-            ? _razerFan.SetFanPercent(clamped)
-            : _nvapi.SetFanPercent(clamped);
+        if (_useRazerFan)
+        {
+            return _razerFan.SetFanPercent(clamped);
+        }
+
+        var res = _nvapi.SetFanPercent(clamped);
+        if (res.Success)
+        {
+            _nvapiManualFanActive = true;
+        }
+        return res;
     }
 
     public TuningResult SetFanAuto()
     {
-        return _useRazerFan
-            ? _razerFan.SetFanAuto()
-            : _nvapi.RestoreFanAuto();
+        if (!Capabilities.SupportsFanControl)
+        {
+            return TuningResult.Fail("Fan speed control is not supported on this GPU.");
+        }
+
+        if (_useRazerFan)
+        {
+            return _razerFan.SetFanAuto();
+        }
+
+        var res = _nvapi.RestoreFanAuto();
+        if (res.Success)
+        {
+            _nvapiManualFanActive = false;
+        }
+        return res;
     }
 
     public TuningResult ResetToDefaults()
@@ -268,7 +309,15 @@ public sealed class NvidiaGpuTuningProvider : IGpuTuningProvider
 
     public void Dispose(bool restoreAuto)
     {
+        if (_disposed) return;
+        _disposed = true;
+
         _razerFan.Dispose(restoreAuto);
+        if (restoreAuto && _nvapiManualFanActive)
+        {
+            try { _ = _nvapi.RestoreFanAuto(); } catch { }
+            _nvapiManualFanActive = false;
+        }
         _nvapi.Dispose();
         if (_ownsNvml)
         {

@@ -45,8 +45,9 @@ public static class HardwareHealthService
                     {
                         string inst = obj["InstanceName"]?.ToString() ?? string.Empty;
                         uint val = Convert.ToUInt32(obj["DesignedCapacity"] ?? 0u);
-                        if (val > 0) designedByInstance[inst] = val;
+                        if (val > 0 && val != uint.MaxValue) designedByInstance[inst] = val;
                     }
+                    catch { }
                     finally { obj.Dispose(); }
                 }
             }
@@ -60,14 +61,15 @@ public static class HardwareHealthService
                     {
                         string inst = obj["InstanceName"]?.ToString() ?? string.Empty;
                         uint val = Convert.ToUInt32(obj["FullChargedCapacity"] ?? 0u);
-                        if (val > 0) fullByInstance[inst] = val;
+                        if (val > 0 && val != uint.MaxValue) fullByInstance[inst] = val;
                     }
+                    catch { }
                     finally { obj.Dispose(); }
                 }
             }
 
-            uint design = 0;
-            uint full = 0;
+            ulong design = 0;
+            ulong full = 0;
             foreach (var kv in designedByInstance)
             {
                 if (fullByInstance.TryGetValue(kv.Key, out uint f) && f > 0)
@@ -77,8 +79,8 @@ public static class HardwareHealthService
                 }
             }
 
-            // Fallback if WMI InstanceNames didn't match but single entries exist
-            if ((design == 0 || full == 0) && designedByInstance.Count > 0 && fullByInstance.Count > 0)
+            // Fallback only when both WMI tables contain exactly one unmatched entry
+            if ((design == 0 || full == 0) && designedByInstance.Count == 1 && fullByInstance.Count == 1)
             {
                 design = designedByInstance.Values.First();
                 full = fullByInstance.Values.First();
@@ -91,7 +93,9 @@ public static class HardwareHealthService
 
             double healthPct = Math.Clamp(full * 100.0 / design, 0.0, 100.0);
             double wearPct = Math.Max(0.0, 100.0 - healthPct);
-            return new BatteryHealthInfo(true, design, full, healthPct, wearPct);
+            uint designClamped = (uint)Math.Min(design, uint.MaxValue);
+            uint fullClamped = (uint)Math.Min(full, uint.MaxValue);
+            return new BatteryHealthInfo(true, designClamped, fullClamped, healthPct, wearPct);
         }
         catch
         {

@@ -31,7 +31,7 @@ public partial class App : System.Windows.Application
     private DateTime _lastScheduleCheckUtc = DateTime.MinValue;
     private DateTime _lastAutoRamCheckUtc = DateTime.MinValue;
     private DateTime _lastAutoRamTrimUtc = DateTime.MinValue;
-    private DateTime _lastSelfTrimUtc = DateTime.MinValue;
+    private long _lastSelfTrimUtcTicks;
     private IGpuTuningProvider? _tuningProvider;
     private FanCurveController? _fanCurve;
     private CpuForceLimiterService? _cpuForceLimiter;
@@ -51,6 +51,7 @@ public partial class App : System.Windows.Application
     private int? _preThermalGuardCpuCap;
     private Task? _inFlightSamplingTask;
     private int _pollInFlight;
+    private int _crashCleanupOnce;
     private volatile bool _exiting;
 
     protected override void OnStartup(StartupEventArgs e)
@@ -69,6 +70,11 @@ public partial class App : System.Windows.Application
                 LogCrash("AppDomainUnhandledException", ex);
             }
             BestEffortRestoreFansOnCrash();
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            LogCrash("UnobservedTaskException", args.Exception);
+            args.SetObserved();
         };
 
         _singleInstance = new SingleInstanceGuard();
@@ -90,7 +96,7 @@ public partial class App : System.Windows.Application
         _ping = new NetworkPingService();
 
         _tuningProvider = CreateTuningProvider(_hardware.SharedNvml);
-        _fanCurve = new FanCurveController(_tuningProvider, () => _lastGpuTempC);
+        _fanCurve = new FanCurveController(_tuningProvider, () => Volatile.Read(ref _lastGpuTempC));
         _cpuForceLimiter = new CpuForceLimiterService();
         _gameBooster = new GameBoosterService(() => _thermalGuard.IsThrottled);
         _benchmark = new BenchmarkLogger(_store.BenchmarksDirectory);
@@ -121,18 +127,21 @@ public partial class App : System.Windows.Application
                 if (_exiting || _mainWindow == null) return;
                 _mainWindow.LoadActiveProfileIntoUi();
                 UpdatePollInterval(p.Osd.RefreshIntervalMs);
+                RegisterOsdHotkey(p.Osd);
                 if (p.System.ApplyBrightnessOnSwitch)
                 {
-                    _ = Task.Run(() => ScreenBrightnessService.SetBrightnessAll(p.System.TargetBrightnessPercent));
+                    int targetBr = p.System.TargetBrightnessPercent;
+                    _ = Task.Run(() => ScreenBrightnessService.SetBrightnessAll(targetBr));
                 }
                 if (p.System.ApplyPowerPlanOnSwitch && !string.IsNullOrWhiteSpace(p.System.TargetPowerPlanGuid))
                 {
-                    _ = PowerPlanService.SetActivePlan(p.System.TargetPowerPlanGuid);
+                    string planGuid = p.System.TargetPowerPlanGuid;
+                    _ = Task.Run(() => PowerPlanService.SetActivePlan(planGuid));
                 }
                 if (p.System.ApplyDisplayProfileOnSwitch && !string.IsNullOrWhiteSpace(p.System.TargetDisplayProfileName))
                 {
                     var dp = _profiles.Settings.DisplayProfiles.FirstOrDefault(
-                        d => d.Name.Equals(p.System.TargetDisplayProfileName, StringComparison.OrdinalIgnoreCase));
+                        d => d.Name.Equals(p.System.TargetDisplayProfileName, StringComparison.OrdinalIgnoreCase))?.Clone();
                     if (dp != null)
                     {
                         _ = Task.Run(() => ScreenBrightnessService.ApplyDisplayProfile(dp.TargetDisplayId, dp));
@@ -140,21 +149,29 @@ public partial class App : System.Windows.Application
                 }
                 if (p.System.ApplyCpuCapOnSwitch)
                 {
-                    _ = CpuPerformanceService.SetMaxProcessorPercent(p.System.TargetCpuCapPercent);
+                    int targetCpu = p.System.TargetCpuCapPercent;
+                    _ = Task.Run(() => CpuPerformanceService.SetMaxProcessorPercent(targetCpu));
                 }
             });
         };
 
-        ApplyOsd(_profiles.ActiveProfile.Osd, unlocked: false);
+        ApplyOsd(_profiles.ActiveProfile.Osd, unlocked: !_profiles.ActiveProfile.Osd.ClickThrough);
         _fanCurve.UpdateConfig(_profiles.ActiveProfile.Tuning);
 
-        // Auto-restore saved per-screen display settings (OLED / IPS-OLED / Color / Brightness)
+        // Auto-restore saved per-screen display settings off the UI thread so slow DDC/CI I2C doesn't stall startup
         if (_profiles.Settings.AutoRestoreScreenSettingsOnStartup && _profiles.Settings.SavedScreenSettings.Count > 0)
         {
-            foreach (var kv in _profiles.Settings.SavedScreenSettings)
+            var savedScreens = _profiles.Settings.SavedScreenSettings
+                .Select(kv => (Key: kv.Key, Profile: kv.Value.Clone()))
+                .ToList();
+            _ = Task.Run(() =>
             {
-                try { _ = ScreenBrightnessService.ApplyDisplayProfile(kv.Key, kv.Value); } catch { }
-            }
+                foreach (var item in savedScreens)
+                {
+                    if (_exiting) break;
+                    try { _ = ScreenBrightnessService.ApplyDisplayProfile(item.Key, item.Profile); } catch { }
+                }
+            });
         }
 
         bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
@@ -185,7 +202,7 @@ public partial class App : System.Windows.Application
             if (!_exiting)
             {
                 MemoryOptimizerService.TrimSelfWorkingSet(aggressiveGc: true);
-                _lastSelfTrimUtc = DateTime.UtcNow;
+                Interlocked.Exchange(ref _lastSelfTrimUtcTicks, DateTime.UtcNow.Ticks);
             }
         });
     }
@@ -213,7 +230,7 @@ public partial class App : System.Windows.Application
         bool dashboardVisible = _mainWindow != null && _mainWindow.IsVisible && _mainWindow.WindowState != WindowState.Minimized;
         bool benchmarkActive = _benchmark?.IsRecording == true;
         bool fanCurveEnabled = _fanCurve?.IsEnabled == true;
-        bool thermalGuardEnabled = _profiles.Settings.ThermalGuard.Enabled;
+        bool thermalGuardEnabled = _profiles.Settings.ThermalGuard.Enabled || _thermalGuard.IsThrottled;
         bool scheduleEnabled = _profiles.Settings.DisplaySchedule.Enabled;
         bool autoRamEnabled = _profiles.Settings.RamCare.AutoTrimEnabled;
         bool gameBoostEnabled = _profiles.Settings.GameBoost.Enabled || _gameBooster?.Status.IsBoosting == true;
@@ -283,7 +300,7 @@ public partial class App : System.Windows.Application
 
                 var snapshot = t.Result.Snapshot;
                 var boostStatus = t.Result.Boost;
-                _lastGpuTempC = snapshot.Gpu.TempCelsius;
+                Volatile.Write(ref _lastGpuTempC, snapshot.Gpu.TempCelsius);
 
                 if (boostStatus.IsBoosting && !_wasGameBoosting)
                 {
@@ -305,16 +322,19 @@ public partial class App : System.Windows.Application
                     snapshot.TimestampUtc);
                 if (tgAction == ThermalGuardAction.ThrottleCpu)
                 {
-                    _preThermalGuardCpuCap ??= CpuPerformanceService.ReadCurrentState().MaxPercentAc;
                     int safePct = CpuPerformanceService.ClampMaxPercent(_profiles.Settings.ThermalGuard.ThrottleCpuPercent);
-                    _ = CpuPerformanceService.SetMaxProcessorPercent(safePct);
+                    _ = Task.Run(() =>
+                    {
+                        _preThermalGuardCpuCap ??= CpuPerformanceService.ReadCurrentState().MaxPercentAc;
+                        _ = CpuPerformanceService.SetMaxProcessorPercent(safePct);
+                    });
                     _trayIcon?.ShowBalloonTip(4000, "NOX Toolkit — Thermal Guard", $"High temperature detected! CPU capped to {safePct}% for safety.", WinForms.ToolTipIcon.Warning);
                 }
                 else if (tgAction == ThermalGuardAction.RestoreCpu)
                 {
                     int restorePct = CpuPerformanceService.ClampMaxPercent(_preThermalGuardCpuCap ?? 100);
                     _preThermalGuardCpuCap = null;
-                    _ = CpuPerformanceService.SetMaxProcessorPercent(restorePct);
+                    _ = Task.Run(() => CpuPerformanceService.SetMaxProcessorPercent(restorePct));
                     _trayIcon?.ShowBalloonTip(3500, "NOX Toolkit — Thermal Guard", $"Temperatures cooled down — CPU cap restored to {restorePct}%.", WinForms.ToolTipIcon.Info);
                 }
                 else if (tgAction == ThermalGuardAction.AlertOnly)
@@ -333,10 +353,11 @@ public partial class App : System.Windows.Application
                     if (!string.IsNullOrEmpty(targetDpName))
                     {
                         var dp = _profiles.Settings.DisplayProfiles.FirstOrDefault(
-                            d => d.Name.Equals(targetDpName, StringComparison.OrdinalIgnoreCase));
+                            d => d.Name.Equals(targetDpName, StringComparison.OrdinalIgnoreCase))?.Clone();
                         if (dp != null)
                         {
-                            _ = ScreenBrightnessService.ApplyDisplayProfile(schedCfg.TargetDisplayId, dp);
+                            string targetDisplayId = schedCfg.TargetDisplayId;
+                            _ = Task.Run(() => ScreenBrightnessService.ApplyDisplayProfile(targetDisplayId, dp));
                         }
                     }
                 }
@@ -358,9 +379,10 @@ public partial class App : System.Windows.Application
 
                 // Periodic self-trim while hidden/minimized to keep footprint near ~15–25 MB
                 bool hiddenNow = _mainWindow == null || !_mainWindow.IsVisible || _mainWindow.WindowState == WindowState.Minimized;
-                if (hiddenNow && (snapshot.TimestampUtc - _lastSelfTrimUtc).TotalSeconds >= 60.0)
+                long lastSelfTrimTicks = Interlocked.Read(ref _lastSelfTrimUtcTicks);
+                if (hiddenNow && (snapshot.TimestampUtc - new DateTime(lastSelfTrimTicks, DateTimeKind.Utc)).TotalSeconds >= 60.0)
                 {
-                    _lastSelfTrimUtc = snapshot.TimestampUtc;
+                    Interlocked.Exchange(ref _lastSelfTrimUtcTicks, snapshot.TimestampUtc.Ticks);
                     _ = Task.Run(() => MemoryOptimizerService.TrimSelfWorkingSet(aggressiveGc: true));
                 }
 
@@ -376,7 +398,7 @@ public partial class App : System.Windows.Application
                     }
                 }
 
-                if (osd.OverlayVisible)
+                if (_profiles.ActiveProfile.Osd.OverlayVisible)
                 {
                     _overlay?.UpdateTelemetry(snapshot);
                 }
@@ -457,9 +479,18 @@ public partial class App : System.Windows.Application
         _hotkeySource?.AddHook(WndProc);
 
         var osd = _profiles.ActiveProfile.Osd;
-        Win32Interop.RegisterGlobalHotKey(hwnd, HotkeyId, osd.HotkeyModifiers, osd.HotkeyKey);
+        RegisterOsdHotkey(osd);
         // Ctrl + Shift + M for Quick Floating Mode Switcher
         Win32Interop.RegisterGlobalHotKey(hwnd, QuickSwitcherHotkeyId, Win32Interop.ModControl | Win32Interop.ModShift, 0x4D);
+    }
+
+    private void RegisterOsdHotkey(OsdConfig osd)
+    {
+        if (_mainWindow == null) return;
+        IntPtr hwnd = new WindowInteropHelper(_mainWindow).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        Win32Interop.UnregisterGlobalHotKey(hwnd, HotkeyId);
+        Win32Interop.RegisterGlobalHotKey(hwnd, HotkeyId, osd.HotkeyModifiers, osd.HotkeyKey);
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -569,21 +600,25 @@ public partial class App : System.Windows.Application
 
     private void BestEffortRestoreFansOnCrash()
     {
+        if (Interlocked.Exchange(ref _crashCleanupOnce, 1) != 0) return;
+
+        try { _fanCurve?.RestoreAuto(); } catch { }
+        try { _ = _tuningProvider?.SetFanAuto(); } catch { }
         try
         {
-            _fanCurve?.RestoreAuto();
+            if (_thermalGuard.IsThrottled)
+            {
+                int restorePct = CpuPerformanceService.ClampMaxPercent(_preThermalGuardCpuCap ?? 100);
+                _ = CpuPerformanceService.SetMaxProcessorPercent(restorePct);
+            }
         }
         catch { }
-
+        try { _gameBooster?.Dispose(); } catch { }
+        try { _cpuForceLimiter?.Dispose(); } catch { }
+        try { _etw?.Dispose(); } catch { }
         try
         {
-            _ = _tuningProvider?.SetFanAuto();
-        }
-        catch { }
-
-        try
-        {
-            _gameBooster?.Dispose();
+            if (_trayIcon != null) _trayIcon.Visible = false;
         }
         catch { }
     }
@@ -618,6 +653,8 @@ public partial class App : System.Windows.Application
 
         if (_mainWindow != null)
         {
+            _mainWindow.FlushPendingProfileSave();
+            _mainWindow.CancelPendingDisplayApply();
             _mainWindow.AllowShutdown();
             var hwnd = new WindowInteropHelper(_mainWindow).Handle;
             if (hwnd != IntPtr.Zero)
@@ -628,7 +665,12 @@ public partial class App : System.Windows.Application
         }
 
         try { _quickSwitcher?.Close(); } catch { }
-        try { _overlay?.Close(); } catch { }
+        try
+        {
+            _overlay?.AllowShutdown();
+            _overlay?.Close();
+        }
+        catch { }
         try { _ping?.Dispose(); } catch { }
 
         _hotkeySource?.RemoveHook(WndProc);

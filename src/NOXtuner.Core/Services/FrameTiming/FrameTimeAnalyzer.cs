@@ -55,18 +55,19 @@ public sealed class FrameTimeAnalyzer
             if (_lastTimestampMs >= 0)
             {
                 double delta = timestampMs - _lastTimestampMs;
-                if (delta < 0)
+                if (delta <= 0.2)
                 {
-                    // Ignore out-of-order ETW events without moving baseline backwards
+                    // Ignore duplicate or out-of-order ETW events without advancing baseline or staleness
                     return;
                 }
-                if (delta is > 0.2 and < 2000.0)
+                if (delta < 2000.0)
                 {
                     AddSampleInternal(delta, arrivalMs);
                 }
-                else if (delta >= 2000.0)
+                else
                 {
-                    // Stale gap (loading/alt-tab) — reset baseline without polluting 1% lows
+                    // Stale gap (loading/alt-tab) — clear pre-pause samples so a single repaint never revives old FPS
+                    ResetInternal();
                     _lastTimestampMs = timestampMs;
                     _lastArrivalTimestampMs = arrivalMs;
                     return;

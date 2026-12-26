@@ -1199,9 +1199,9 @@ public class Phase2LiveFeatureTests
         Assert.NotNull(items);
         foreach (var i in items)
         {
-            Assert.True(i.Scope is "HKCU" or "HKLM");
+            Assert.True(i.Scope is "HKCU" or "HKLM" or "HKLM32");
         }
-        _output.WriteLine($"Startup items: {items.Count} (HKCU={items.Count(x => x.Scope == "HKCU")}, HKLM={items.Count(x => x.Scope == "HKLM")})");
+        _output.WriteLine($"Startup items: {items.Count} (HKCU={items.Count(x => x.Scope == "HKCU")}, HKLM={items.Count(x => x.Scope == "HKLM")}, HKLM32={items.Count(x => x.Scope == "HKLM32")})");
     }
 
     [Fact]
@@ -1829,10 +1829,277 @@ public class Phase2LiveFeatureTests
         Assert.Equal(0, CpuPerformanceService.CalculateMaxFreqMhz(2800, 100));
     }
 
+    [Fact]
+    public void RazerBladeHidFanController_Parses16BitRpmAndRejectsShortChecksumBuffer()
+    {
+        // 16-bit big-endian 2400 RPM (0x0960) with dataSize = 4
+        var resp2400 = new byte[91];
+        resp2400[1] = 0x02;
+        resp2400[6] = 0x04;
+        resp2400[11] = 0x09;
+        resp2400[12] = 0x60;
+        Assert.Equal(2400, RazerBladeHidFanController.ParseRpmFromReport(resp2400));
+
+        // 16-bit big-endian 5300 RPM (0x14B4) even with dataSize = 3 (low byte non-zero)
+        var resp5300 = new byte[91];
+        resp5300[1] = 0x02;
+        resp5300[6] = 0x03;
+        resp5300[11] = 0x14;
+        resp5300[12] = 0xB4;
+        Assert.Equal(5300, RazerBladeHidFanController.ParseRpmFromReport(resp5300));
+
+        // Single-byte * 100 encoding (36 -> 3600 RPM)
+        var resp3600 = new byte[91];
+        resp3600[1] = 0x02;
+        resp3600[6] = 0x03;
+        resp3600[11] = 36;
+        resp3600[12] = 0;
+        Assert.Equal(3600, RazerBladeHidFanController.ParseRpmFromReport(resp3600));
+
+        // Non-success status byte rejected
+        resp3600[1] = 0x03;
+        Assert.Null(RazerBladeHidFanController.ParseRpmFromReport(resp3600));
+
+        // Short buffer throws cleanly instead of IndexOutOfRangeException
+        Assert.Throws<ArgumentException>(() => RazerBladeHidFanController.ComputeChecksum(new byte[16]));
+    }
+
+    [Fact]
+    public void FrameTimeAnalyzer_StaleGapClearsOldBufferAndDuplicateDoesNotAdvanceBaseline()
+    {
+        var analyzer = new FrameTimeAnalyzer(60);
+        analyzer.RecordTimestampMs(1000.0);
+        analyzer.RecordTimestampMs(1010.0); // 10ms (100 FPS)
+        analyzer.RecordTimestampMs(1020.0); // 10ms (100 FPS)
+        analyzer.RecordTimestampMs(1020.05); // Duplicate sub-0.2ms timestamp: must not shift baseline
+        analyzer.RecordTimestampMs(1030.0); // Still 10ms from 1020.0
+
+        var active = analyzer.ComputeMetrics(1035.0, etwActive: true, statusMessage: "OK");
+        Assert.InRange(active.Fps, 95.0, 105.0);
+
+        // Stale gap >= 2000 ms followed by a single repaint must clear old buffer instead of reviving 100 FPS
+        analyzer.RecordTimestampMs(5000.0);
+        var afterGap = analyzer.ComputeMetrics(5010.0, etwActive: true, statusMessage: "OK");
+        Assert.Equal(0.0, afterGap.Fps);
+    }
+
+    [Fact]
+    public void FanCurveController_RecoversFromExceptionAndRestoresAutoAfterThreeInvalidTempTicks()
+    {
+        double temp = 70.0;
+        var mock = new MockFanTuningProvider { ThrowOnManual = true };
+        using var ctrl = new FanCurveController(mock, () => temp);
+        var cfg = new GpuTuningConfig
+        {
+            FanCurveEnabled = true,
+            FanHysteresisCelsius = 3,
+            FanCurvePoints = [new(30, 40), new(70, 80)]
+        };
+        ctrl.UpdateConfig(cfg);
+
+        // Provider exception must be swallowed cleanly without crashing the timer thread
+        ctrl.StepOnce();
+        Assert.Contains("error", ctrl.LastStatus, StringComparison.OrdinalIgnoreCase);
+
+        // Now allow manual fan apply
+        mock.ThrowOnManual = false;
+        ctrl.StepOnce();
+        Assert.Equal(80, ctrl.LastAppliedFanPercent);
+        Assert.Equal(0, mock.AutoRestoreCalls);
+
+        // 3 consecutive invalid temperature readings while manual is active must fail-safe to Auto
+        temp = double.NaN;
+        ctrl.StepOnce();
+        ctrl.StepOnce();
+        Assert.Equal(0, mock.AutoRestoreCalls);
+        ctrl.StepOnce();
+        Assert.Equal(1, mock.AutoRestoreCalls);
+        Assert.Equal(-1, ctrl.LastAppliedFanPercent);
+    }
+
+    [Fact]
+    public void ScreenBrightnessService_LidClosedExternalMonitorDoesNotStealWmiAndGdiBandClampWorks()
+    {
+        var extOnly = new List<DetectedDisplay>
+        {
+            new(@"\\.\DISPLAY2", "Screen 1 — External Monitor", 2560, 1440, true, false, true, true, 80, 100)
+        };
+        // WMI reports internal panel SDC4142, while the only active monitor is external DEL41A2 (lid closed)
+        var assigned = ScreenBrightnessService.AssignWmiInternalPanel(
+            extOnly,
+            wmiBrightness: 65,
+            wmiPanelName: "Internal Panel",
+            monitorHardwareIds: ["DEL41A2"],
+            wmiHardwareId: "SDC4142");
+
+        Assert.Single(assigned);
+        Assert.False(assigned[0].SupportsWmiBrightness);
+        Assert.True(assigned[0].SupportsDdcBrightness);
+        Assert.Equal(80, assigned[0].CurrentBrightnessPercent);
+
+        // Extreme ramp exceeding GDI's +/-32767 identity band must be clamped cleanly inside the safe band
+        var extreme = new ushort[768];
+        Array.Fill(extreme, (ushort)65535);
+        var clamped = ScreenBrightnessService.ClampRampToGdiSafeBand(extreme);
+        for (int ch = 0; ch < 3; ch++)
+        {
+            for (int i = 0; i < 256; i++)
+            {
+                int identity = i * 256;
+                Assert.True(Math.Abs(clamped[ch * 256 + i] - identity) <= 32767);
+            }
+        }
+    }
+
+    [Fact]
+    public void ThermalGuardService_HandlesSensorDropoutAndBackwardClockJump()
+    {
+        var guard = new ThermalGuardService();
+        var cfg = new ThermalGuardConfig { Enabled = true, ThresholdCelsius = 85, DurationSeconds = 5, AutoThrottleCpu = true };
+        var t0 = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+
+        // Start hot at t0, then simulate NTP backward clock jump — must NOT trigger throttle
+        Assert.Equal(ThermalGuardAction.None, guard.Evaluate(90, 0, cfg, t0));
+        Assert.Equal(ThermalGuardAction.None, guard.Evaluate(90, 0, cfg, t0.AddSeconds(-30)));
+        Assert.False(guard.IsThrottled);
+
+        // Hold hot for 6 seconds -> ThrottleCpu
+        Assert.Equal(ThermalGuardAction.ThrottleCpu, guard.Evaluate(90, 0, cfg, t0.AddSeconds(-24)));
+        Assert.True(guard.IsThrottled);
+
+        // Even if temperature sensors drop to 0/0 when AutoThrottleCpu is toggled off, CPU MUST still restore immediately
+        cfg.AutoThrottleCpu = false;
+        Assert.Equal(ThermalGuardAction.RestoreCpu, guard.Evaluate(0, 0, cfg, t0.AddSeconds(-23)));
+        Assert.False(guard.IsThrottled);
+    }
+
+    [Fact]
+    public void BenchmarkLogger_HardensCsvFormulaInjectionMidFieldQuotesAndInvalidHeaders()
+    {
+        Assert.StartsWith("'", BenchmarkLogger.EscapeCsv("  =SUM(A1:A2)"));
+        Assert.StartsWith("\"'", BenchmarkLogger.EscapeCsv("\n=CMD|'calc'"));
+
+        var split = BenchmarkLogger.SplitCsvLine("2026-01-01,foo\"bar,120.0");
+        Assert.Equal(3, split.Length);
+        Assert.Equal("foo\"bar", split[1]);
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_CsvHarden_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // Non-NOX CSV header must be rejected
+            string badCsv = Path.Combine(tempDir, "not_nox.csv");
+            File.WriteAllText(badCsv, "ColA,ColB,ColC\n1,2,3\n");
+            Assert.Null(BenchmarkLogger.ParseCsv(badCsv));
+
+            // NaN / Infinity telemetry must not poison averages
+            using var logger = new BenchmarkLogger(tempDir);
+            string path = logger.Start(null!);
+            var snap = new TelemetrySnapshot(
+                DateTime.UtcNow,
+                new FrameMetrics(double.NaN, double.PositiveInfinity, 0, double.NaN, "Game", 1, true, "OK", []),
+                new CpuMetrics("CPU", double.NaN, 0, 0, double.PositiveInfinity, true, false),
+                new GpuMetrics("GPU", GpuVendor.Nvidia, 0, 0, double.NaN, 0, double.NaN, 0, 0, 0, 0, true, true, false),
+                new RamMetrics(0, 16, 0, "Game"));
+            logger.Record(snap);
+            var summary = logger.Stop();
+            Assert.NotNull(summary);
+            Assert.True(double.IsFinite(summary!.AverageFps));
+            Assert.True(double.IsFinite(summary.AverageGpuTempC));
+            Assert.True(double.IsFinite(summary.AverageGpuPowerW));
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ConfigStoreAndProfileManager_RepairNullCustomLinesPreserveSettingsAndStripQuotedProcess()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_Norm224_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // Empty Profiles array must still preserve other settings like GameBoost.Enabled = false
+            File.WriteAllText(Path.Combine(tempDir, "settings.json"),
+                """
+                {
+                  "GameBoost": { "Enabled": false },
+                  "Profiles": []
+                }
+                """);
+            var store = new ConfigStore(tempDir);
+            var loaded = store.Load();
+            Assert.False(loaded.GameBoost.Enabled);
+            Assert.NotEmpty(loaded.Profiles);
+
+            // ReplaceSettings must normalize [null] CustomLines and invalid hex colors
+            var mgr = new ProfileManager(store);
+            var badSettings = new NOXtunerSettings
+            {
+                ActiveModeId = "nonexistent",
+                Profiles =
+                [
+                    new AppProfile
+                    {
+                        Name = "Test",
+                        AutoAttachProcessName = "\"C:\\Games\\MyGame.exe\"",
+                        Osd = new OsdConfig
+                        {
+                            AccentColorHex = "not-a-color",
+                            FontSize = 999,
+                            CustomLines = [null!]
+                        }
+                    }
+                ]
+            };
+            mgr.ReplaceSettings(badSettings);
+            Assert.NotEqual("nonexistent", mgr.Settings.ActiveModeId);
+            Assert.Equal("#FF6B2B", mgr.ActiveProfile.Osd.AccentColorHex);
+            Assert.Equal(36.0, mgr.ActiveProfile.Osd.FontSize);
+            Assert.NotEmpty(mgr.ActiveProfile.Osd.CustomLines);
+            Assert.All(mgr.ActiveProfile.Osd.CustomLines, Assert.NotNull);
+
+            // Quoted AutoAttachProcessName matches cleanly
+            Assert.NotNull(mgr.MatchProcess("MyGame"));
+
+            // ApplyPresetDefault & ApplyPresetCompact reset legacy Show* flags cleanly
+            var osd = new OsdConfig();
+            osd.ApplyPresetMinimal();
+            Assert.False(osd.ShowCpuLine);
+            osd.ApplyPresetDefault();
+            Assert.True(osd.ShowCpuLine);
+            Assert.True(osd.ShowGpuLine);
+            Assert.True(osd.ShowMemoryLine);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void GameBooster_MatchesInvariantPowerPlanGuidsAndExcludesNonMinecraftJava()
+    {
+        var balanced = new PowerPlanInfo(new Guid("381b4222-f694-41f0-9685-ff5bb260df2e"), "Ausbalanciert", true);
+        var highPerfLocalized = new PowerPlanInfo(new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"), "Höchstleistung", false);
+        var ultimateLocalized = new PowerPlanInfo(new Guid("e9a42b02-d5df-448d-aa00-03f14749eb61"), "Ultimative Leistung", false);
+
+        Assert.Equal(ultimateLocalized.Guid, GameBoosterService.SelectBestGamingPowerPlan([balanced, highPerfLocalized, ultimateLocalized])!.Guid);
+        Assert.Equal(highPerfLocalized.Guid, GameBoosterService.SelectBestGamingPowerPlan([balanced, highPerfLocalized])!.Guid);
+
+        // Non-Minecraft Java IDE / tool windowed at 20 FPS must NOT be falsely boosted; Minecraft rendering frames MUST boost
+        var cfg = new GameBoostConfig();
+        Assert.False(GameBoosterService.ShouldDetectAsGame("javaw", @"C:\Program Files\JetBrains\jbr\bin\javaw.exe", isFullscreen: false, activeFps: 20, cfg));
+        Assert.True(GameBoosterService.ShouldDetectAsGame("javaw", @"E:\Games\Minecraft\runtime\bin\javaw.exe", isFullscreen: false, activeFps: 60, cfg));
+    }
+
     private sealed class MockFanTuningProvider : IGpuTuningProvider
     {
         public int ManualSetCalls { get; private set; }
         public int AutoRestoreCalls { get; private set; }
+        public bool ThrowOnManual { get; set; }
 
         public GpuCapabilities Capabilities { get; } = new(
             "Mock GPU", GpuVendor.Nvidia, true, false, false, false, true, false, false,
@@ -1844,7 +2111,12 @@ public class Phase2LiveFeatureTests
         public TuningResult ApplyClockOffsets(int coreOffsetMhz, int memoryOffsetMhz) => TuningResult.Fail("N/A");
         public TuningResult ApplyUndervoltCapMv(int maxVoltageMv) => TuningResult.Fail("N/A");
         public TuningResult ClearUndervoltCap() => TuningResult.Ok("OK");
-        public TuningResult SetFanSpeed(int fanPercent) { ManualSetCalls++; return TuningResult.Ok("OK"); }
+        public TuningResult SetFanSpeed(int fanPercent)
+        {
+            if (ThrowOnManual) throw new InvalidOperationException("Simulated HID/NVAPI failure");
+            ManualSetCalls++;
+            return TuningResult.Ok("OK");
+        }
         public TuningResult SetFanAuto() { AutoRestoreCalls++; return TuningResult.Ok("OK"); }
         public TuningResult ResetToDefaults() => TuningResult.Ok("OK");
         public void Dispose() { }

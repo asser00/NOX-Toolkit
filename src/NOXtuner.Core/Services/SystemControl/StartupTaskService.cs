@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Security.Principal;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 
 namespace NOXtuner.Core.Services.SystemControl;
@@ -72,19 +74,38 @@ public static class StartupTaskService
         string tempXml = Path.Combine(Path.GetTempPath(), $"NOXtuner_Task_{Guid.NewGuid():N}.xml");
         try
         {
+            string fullExe = Path.GetFullPath(exePath);
+            string workDir = Path.GetDirectoryName(fullExe) ?? string.Empty;
+            string? userSid = null;
+            try { userSid = WindowsIdentity.GetCurrent().User?.Value; } catch { }
+
             XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+            var logonTrigger = new XElement(ns + "LogonTrigger",
+                new XElement(ns + "Enabled", "true"));
+            var principal = new XElement(ns + "Principal",
+                new XAttribute("id", "Author"),
+                new XElement(ns + "LogonType", "InteractiveToken"),
+                new XElement(ns + "RunLevel", "HighestAvailable"));
+            if (!string.IsNullOrWhiteSpace(userSid))
+            {
+                logonTrigger.Add(new XElement(ns + "UserId", userSid));
+                principal.AddFirst(new XElement(ns + "UserId", userSid));
+            }
+
+            var execElement = new XElement(ns + "Exec",
+                new XElement(ns + "Command", fullExe),
+                new XElement(ns + "Arguments", "--minimized"));
+            if (!string.IsNullOrWhiteSpace(workDir))
+            {
+                execElement.Add(new XElement(ns + "WorkingDirectory", workDir));
+            }
+
             var doc = new XDocument(
                 new XDeclaration("1.0", "utf-16", null),
                 new XElement(ns + "Task",
                     new XAttribute("version", "1.2"),
-                    new XElement(ns + "Triggers",
-                        new XElement(ns + "LogonTrigger",
-                            new XElement(ns + "Enabled", "true"))),
-                    new XElement(ns + "Principals",
-                        new XElement(ns + "Principal",
-                            new XAttribute("id", "Author"),
-                            new XElement(ns + "LogonType", "InteractiveToken"),
-                            new XElement(ns + "RunLevel", "HighestAvailable"))),
+                    new XElement(ns + "Triggers", logonTrigger),
+                    new XElement(ns + "Principals", principal),
                     new XElement(ns + "Settings",
                         new XElement(ns + "MultipleInstancesPolicy", "IgnoreNew"),
                         new XElement(ns + "DisallowStartIfOnBatteries", "false"),
@@ -97,11 +118,18 @@ public static class StartupTaskService
                         new XElement(ns + "ExecutionTimeLimit", "PT0S")),
                     new XElement(ns + "Actions",
                         new XAttribute("Context", "Author"),
-                        new XElement(ns + "Exec",
-                            new XElement(ns + "Command", Path.GetFullPath(exePath)),
-                            new XElement(ns + "Arguments", "--minimized")))));
+                        execElement)));
 
-            File.WriteAllText(tempXml, doc.ToString(), Encoding.Unicode);
+            var xmlSettings = new XmlWriterSettings
+            {
+                Encoding = Encoding.Unicode,
+                Indent = true,
+                OmitXmlDeclaration = false
+            };
+            using (var writer = XmlWriter.Create(tempXml, xmlSettings))
+            {
+                doc.Save(writer);
+            }
 
             var (code, output) = RunSchtasks(["/Create", "/F", "/TN", TaskName, "/XML", tempXml]);
             return code == 0
@@ -122,6 +150,12 @@ public static class StartupTaskService
     {
         try
         {
+            var (qCode, _) = RunSchtasks(["/Query", "/TN", TaskName]);
+            if (qCode != 0)
+            {
+                return (true, "Silent auto-start disabled.");
+            }
+
             var (code, output) = RunSchtasks(["/Delete", "/F", "/TN", TaskName]);
             return code == 0
                 ? (true, "Silent auto-start disabled.")
@@ -157,6 +191,7 @@ public static class StartupTaskService
         if (!proc.WaitForExit(5000))
         {
             try { proc.Kill(entireProcessTree: true); } catch { }
+            try { Task.WaitAll([stdoutTask, stderrTask], 1000); } catch { }
             return (-2, "schtasks.exe timed out.");
         }
 
