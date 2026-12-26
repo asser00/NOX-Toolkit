@@ -1,0 +1,47 @@
+<Window x:Class="NOXtuner.App.TaskbarNetworkWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NOX Taskbar Network Monitor"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        Width="98"
+        Height="34"
+        Closing="OnWindowClosing">
+    <Border x:Name="RootBorder"
+            Background="#01000000"
+            CornerRadius="5"
+            Padding="5,2"
+            Cursor="Hand"
+            MouseLeftButtonUp="OnTaskbarWidgetClick"
+            MouseEnter="OnWidgetMouseEnter"
+            MouseLeave="OnWidgetMouseLeave">
+        <Border.ContextMenu>
+            <ContextMenu>
+                <MenuItem Header="Switch Units (MB/s ↔ Mbps)" Click="OnToggleUnitsClick"/>
+                <MenuItem Header="Open Network Monitor" Click="OnOpenNetworkTabClick"/>
+                <Separator/>
+                <MenuItem Header="Hide Taskbar Monitor" Click="OnHideClick"/>
+            </ContextMenu>
+        </Border.ContextMenu>
+        <Grid VerticalAlignment="Center">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <TextBlock x:Name="ArrowUpText" Grid.Row="0" Grid.Column="0" Text="↑" FontFamily="Consolas" FontSize="10.5" FontWeight="Bold" Foreground="#38BDF8" VerticalAlignment="Center"/>
+            <TextBlock x:Name="SpeedUpText" Grid.Row="0" Grid.Column="1" Text="0.0 KB/s" FontFamily="Consolas" FontSize="10.5" FontWeight="SemiBold" Foreground="#F2F4F8" TextAlignment="Right" VerticalAlignment="Center"/>
+
+            <TextBlock x:Name="ArrowDownText" Grid.Row="1" Grid.Column="0" Text="↓" FontFamily="Consolas" FontSize="10.5" FontWeight="Bold" Foreground="#34D399" VerticalAlignment="Center"/>
+            <TextBlock x:Name="SpeedDownText" Grid.Row="1" Grid.Column="1" Text="0.0 KB/s" FontFamily="Consolas" FontSize="10.5" FontWeight="SemiBold" Foreground="#F2F4F8" TextAlignment="Right" VerticalAlignment="Center"/>
+        </Grid>
+    </Border>
+</Window>

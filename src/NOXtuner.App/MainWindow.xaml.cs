@@ -34,6 +34,7 @@ public partial class MainWindow : Window
     private readonly NetworkTrafficService _networkTraffic;
     private readonly PerAppNetworkMonitor _perAppNetwork;
     private readonly NetworkAppActionsService _networkActions;
+    private readonly Action<bool> _setTaskbarMonitorVisible;
     private readonly Action<bool> _setFloatingPillVisible;
     private readonly Action<OsdConfig, bool> _applyOsdCallback;
     private readonly Action _exitCallback;
@@ -71,8 +72,21 @@ public partial class MainWindow : Window
     private readonly List<(int Pid, string Name, double WorkingSetMb)> _gameBoostRunningCache = [];
     private readonly List<PerAppTrafficRow> _perAppNetCache = [];
     private string? _selectedNetGroupKey;
+    private string _netSortColumn = "DOWN/s";
+    private bool _netSortDescending = true;
     private DateTime _lastPerAppNetUiRefreshUtc = DateTime.MinValue;
+    private DateTime _lastSidebarRamCheckUtc = DateTime.MinValue;
     private readonly List<DetectedDisplay> _detectedDisplays = [];
+
+    private sealed record NetworkAppGridItem(
+        string StatusBadge,
+        System.Windows.Media.Brush StatusBadgeBrush,
+        string DisplayName,
+        string DownSpeedText,
+        string UpSpeedText,
+        string TotalBytesText,
+        string InitiatedBy,
+        PerAppTrafficRow Row);
     private readonly Dictionary<string, System.Windows.Controls.CheckBox> _cleanCheckboxes = new(StringComparer.OrdinalIgnoreCase);
 
     private bool IsSuppressed => _suppressDepth > 0;
@@ -141,6 +155,7 @@ public partial class MainWindow : Window
         NetworkTrafficService networkTraffic,
         PerAppNetworkMonitor perAppNetwork,
         NetworkAppActionsService networkActions,
+        Action<bool> setTaskbarMonitorVisible,
         Action<bool> setFloatingPillVisible,
         Action<OsdConfig, bool> applyOsdCallback,
         Action exitCallback)
@@ -157,12 +172,13 @@ public partial class MainWindow : Window
         _networkTraffic = networkTraffic;
         _perAppNetwork = perAppNetwork;
         _networkActions = networkActions;
+        _setTaskbarMonitorVisible = setTaskbarMonitorVisible;
         _setFloatingPillVisible = setFloatingPillVisible;
         _applyOsdCallback = applyOsdCallback;
         _exitCallback = exitCallback;
 
         var ver = typeof(MainWindow).Assembly.GetName().Version;
-        AppVersionLabel.Text = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v2.3.0";
+        AppVersionLabel.Text = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v2.4.0";
 
         _suppressDepth = 0;
         InitElevationAndCapabilities();
@@ -198,7 +214,42 @@ public partial class MainWindow : Window
     public void OpenNetworkTab()
     {
         MainTabs.SelectedItem = TabNetwork;
+        SyncSidebarToTabIndex(MainTabs.SelectedIndex);
         RefreshPerAppNetworkListUi(force: true);
+    }
+
+    private void OnSidebarNavChecked(object sender, RoutedEventArgs e)
+    {
+        if (IsSuppressed || MainTabs == null) return;
+        if (sender is System.Windows.Controls.RadioButton rb && rb.Tag is string tag && int.TryParse(tag, out int idx))
+        {
+            if (idx >= 0 && idx < MainTabs.Items.Count && MainTabs.SelectedIndex != idx)
+            {
+                MainTabs.SelectedIndex = idx;
+            }
+        }
+    }
+
+    private void SyncSidebarToTabIndex(int idx)
+    {
+        using (SuppressEvents())
+        {
+            System.Windows.Controls.RadioButton? target = idx switch
+            {
+                0 => NavDashboard,
+                1 => NavGameBooster,
+                2 => NavNetwork,
+                3 => NavSetMyPc,
+                4 => NavCpuPerf,
+                5 => NavOsdLayout,
+                6 => NavGpuTuning,
+                7 => NavDisplay,
+                8 => NavPcCare,
+                9 => NavProfiles,
+                _ => null
+            };
+            if (target != null) target.IsChecked = true;
+        }
     }
 
     public void SyncNetworkConfigToUi() => RefreshNetworkTabConfigUi();
@@ -240,9 +291,23 @@ public partial class MainWindow : Window
             ApplyGameBoostStatusToUi(boostStatus);
         }
 
-        if (netSnap != null && TabNetwork != null && ReferenceEquals(MainTabs.SelectedItem, TabNetwork))
+        if (netSnap != null)
         {
-            UpdateNetworkTabLiveUi(netSnap, snapshot.Network);
+            bool useBits = _profiles.Settings.Network.UseBitsPerSecond;
+            if (SidebarNetSpeedText != null)
+            {
+                SidebarNetSpeedText.Text = $"↓ {NetworkFormatHelper.FormatSpeed(netSnap.DownloadBytesPerSec, useBits)}  ↑ {NetworkFormatHelper.FormatSpeed(netSnap.UploadBytesPerSec, useBits)}";
+            }
+            if (TabNetwork != null && ReferenceEquals(MainTabs.SelectedItem, TabNetwork))
+            {
+                UpdateNetworkTabLiveUi(netSnap, snapshot.Network);
+            }
+        }
+
+        if (SidebarRamText != null && (DateTime.UtcNow - _lastSidebarRamCheckUtc).TotalSeconds >= 2.0)
+        {
+            _lastSidebarRamCheckUtc = DateTime.UtcNow;
+            SidebarRamText.Text = $"{RamCareService.GetSelfWorkingSetMb():F1} MB";
         }
 
         // Frame KPIs
@@ -3183,6 +3248,7 @@ public partial class MainWindow : Window
     private void OnOpenGameBoosterTabClick(object sender, RoutedEventArgs e)
     {
         MainTabs.SelectedItem = TabGameBooster;
+        SyncSidebarToTabIndex(MainTabs.SelectedIndex);
         RefreshGameBoostRunningAppsUi();
     }
 
@@ -3270,6 +3336,11 @@ public partial class MainWindow : Window
             DashBoostPillText.Text = $"BOOSTING: {status.ActiveGameName}";
             DashBoostPillText.Foreground = accent;
             DashBoostPillBorder.Background = BoostPillActiveBg;
+            if (SidebarBoostStateText != null)
+            {
+                SidebarBoostStateText.Text = $"Boost: {status.ActiveGameName}";
+                SidebarBoostStateText.Foreground = accent;
+            }
         }
         else if (_profiles.Settings.GameBoost.Enabled)
         {
@@ -3281,6 +3352,11 @@ public partial class MainWindow : Window
             DashBoostPillText.Text = "GAME BOOST: WATCHING";
             DashBoostPillText.Foreground = good;
             DashBoostPillBorder.Background = BoostPillIdleBg;
+            if (SidebarBoostStateText != null)
+            {
+                SidebarBoostStateText.Text = "Boost: Watching";
+                SidebarBoostStateText.Foreground = good;
+            }
         }
         else
         {
@@ -3292,6 +3368,11 @@ public partial class MainWindow : Window
             DashBoostPillText.Text = "GAME BOOST: PAUSED";
             DashBoostPillText.Foreground = muted;
             DashBoostPillBorder.Background = BoostPillPausedBg;
+            if (SidebarBoostStateText != null)
+            {
+                SidebarBoostStateText.Text = "Boost: Paused";
+                SidebarBoostStateText.Foreground = muted;
+            }
         }
     }
 
@@ -3511,6 +3592,8 @@ public partial class MainWindow : Window
             if (ComboNetAdapter.Items.Count > 0) ComboNetAdapter.SelectedIndex = selIdx;
 
             BtnNetToggleUnits.Content = cfg.UseBitsPerSecond ? "Units: Mbps" : "Units: MB/s";
+            ChkNetTaskbarMonitor.IsChecked = cfg.ShowTaskbarMonitor;
+            ChkNetHideTaskbarInGame.IsChecked = cfg.HideTaskbarMonitorWhileGaming;
             ChkNetFloatingPill.IsChecked = cfg.ShowFloatingPill;
             ChkNetHidePillInGame.IsChecked = cfg.HideFloatingPillWhileGaming;
             ChkNetExcludeLocalhost.IsChecked = cfg.ExcludeLocalhost;
@@ -3546,30 +3629,71 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnNetColumnHeaderClick(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is GridViewColumnHeader hdr && hdr.Column != null && hdr.Column.Header is string colName)
+        {
+            if (_netSortColumn.Equals(colName, StringComparison.OrdinalIgnoreCase))
+            {
+                _netSortDescending = !_netSortDescending;
+            }
+            else
+            {
+                _netSortColumn = colName;
+                _netSortDescending = colName is "DOWN/s" or "UP/s" or "TOTAL";
+            }
+            RefreshPerAppNetworkListUi(force: true);
+        }
+    }
+
     private void RefreshPerAppNetworkListUi(bool force)
     {
-        if (PerAppNetworkListBox == null) return;
+        if (PerAppNetworkListView == null) return;
         _lastPerAppNetUiRefreshUtc = DateTime.UtcNow;
 
-        var rows = _perAppNetwork.GetSnapshot(
+        IEnumerable<PerAppTrafficRow> query = _perAppNetwork.GetSnapshot(
             pids => _networkActions.IsAnyPidSuspended(pids),
             exe => _networkActions.IsFirewallBlocked(exe));
 
         string filter = TxtNetFilter?.Text?.Trim() ?? string.Empty;
         if (!string.IsNullOrEmpty(filter))
         {
-            rows = rows.Where(r =>
+            query = query.Where(r =>
                 r.DisplayName.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
                 r.InitiatedBySummary.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
                 r.HostedServiceName.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-                r.CompanyName.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
+                r.CompanyName.Contains(filter, StringComparison.OrdinalIgnoreCase));
         }
 
+        query = _netSortColumn switch
+        {
+            "APP / SERVICE" => _netSortDescending
+                ? query.OrderByDescending(r => r.DisplayName, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.DisplayName, StringComparer.OrdinalIgnoreCase),
+            "UP/s" => _netSortDescending
+                ? query.OrderByDescending(r => r.UploadBytesPerSec).ThenByDescending(r => r.TotalBytes)
+                : query.OrderBy(r => r.UploadBytesPerSec).ThenBy(r => r.TotalBytes),
+            "TOTAL" => _netSortDescending
+                ? query.OrderByDescending(r => r.TotalBytes)
+                : query.OrderBy(r => r.TotalBytes),
+            "INITIATED BY (ORIGIN)" => _netSortDescending
+                ? query.OrderByDescending(r => r.InitiatedBySummary, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.InitiatedBySummary, StringComparer.OrdinalIgnoreCase),
+            _ => _netSortDescending
+                ? query.OrderByDescending(r => r.DownloadBytesPerSec).ThenByDescending(r => r.TotalBytes)
+                : query.OrderBy(r => r.DownloadBytesPerSec).ThenBy(r => r.TotalBytes)
+        };
+
+        var rows = query.ToList();
         bool useBits = _profiles.Settings.Network.UseBitsPerSecond;
+        var dangerBrush = (System.Windows.Media.Brush)FindResource("DangerBrush");
+        var warnBrush = (System.Windows.Media.Brush)FindResource("WarnBrush");
+        var mutedBrush = (System.Windows.Media.Brush)FindResource("TextMuted");
+
         using (SuppressEvents())
         {
             _perAppNetCache.Clear();
-            PerAppNetworkListBox.Items.Clear();
+            PerAppNetworkListView.Items.Clear();
 
             int restoreIndex = -1;
             long sumDown = 0, sumUp = 0;
@@ -3581,12 +3705,18 @@ public partial class MainWindow : Window
                 sumDown += r.TotalDownloadBytes;
                 sumUp += r.TotalUploadBytes;
 
-                string badge = r.IsFirewallBlocked ? "[BLOCK] " : (r.IsSuspended ? "[FROZEN] " : "");
-                string nameCol = TruncatePad(badge + r.DisplayName, 31);
-                string dnCol = NetworkFormatHelper.FormatSpeed(r.DownloadBytesPerSec, useBits).PadLeft(11);
-                string upCol = NetworkFormatHelper.FormatSpeed(r.UploadBytesPerSec, useBits).PadLeft(11);
-                string totCol = NetworkFormatHelper.FormatBytes(r.TotalBytes).PadLeft(11);
-                PerAppNetworkListBox.Items.Add($"{nameCol}  {dnCol}  {upCol}  {totCol}   {r.InitiatedBySummary}");
+                string badge = r.IsFirewallBlocked ? "[BLOCK]" : (r.IsSuspended ? "[FROZEN]" : "");
+                var badgeBrush = r.IsFirewallBlocked ? dangerBrush : (r.IsSuspended ? warnBrush : mutedBrush);
+
+                PerAppNetworkListView.Items.Add(new NetworkAppGridItem(
+                    badge,
+                    badgeBrush,
+                    r.DisplayName,
+                    NetworkFormatHelper.FormatSpeed(r.DownloadBytesPerSec, useBits),
+                    NetworkFormatHelper.FormatSpeed(r.UploadBytesPerSec, useBits),
+                    NetworkFormatHelper.FormatBytes(r.TotalBytes),
+                    r.InitiatedBySummary,
+                    r));
 
                 if (_selectedNetGroupKey != null && r.GroupKey.Equals(_selectedNetGroupKey, StringComparison.OrdinalIgnoreCase))
                 {
@@ -3596,21 +3726,15 @@ public partial class MainWindow : Window
 
             if (restoreIndex >= 0)
             {
-                PerAppNetworkListBox.SelectedIndex = restoreIndex;
+                PerAppNetworkListView.SelectedIndex = restoreIndex;
             }
-            NetTotalFooterText.Text = $"Tracked apps: {rows.Count}  |  Total Captured: {NetworkFormatHelper.FormatBytes(sumDown + sumUp)} (↓ {NetworkFormatHelper.FormatBytes(sumDown)} / ↑ {NetworkFormatHelper.FormatBytes(sumUp)})";
+            NetTotalFooterText.Text = $"Tracked apps: {rows.Count}  |  Total Captured: {NetworkFormatHelper.FormatBytes(sumDown + sumUp)} (↓ {NetworkFormatHelper.FormatBytes(sumDown)} / ↑ {NetworkFormatHelper.FormatBytes(sumUp)})  •  Click any column header to sort";
         }
-    }
-
-    private static string TruncatePad(string text, int width)
-    {
-        if (text.Length > width) return text[..(width - 1)] + "…";
-        return text.PadRight(width);
     }
 
     private PerAppTrafficRow? GetSelectedNetRow()
     {
-        int idx = PerAppNetworkListBox.SelectedIndex;
+        int idx = PerAppNetworkListView.SelectedIndex;
         return idx >= 0 && idx < _perAppNetCache.Count ? _perAppNetCache[idx] : null;
     }
 
@@ -3737,6 +3861,8 @@ public partial class MainWindow : Window
     {
         if (IsSuppressed) return;
         var cfg = _profiles.Settings.Network;
+        cfg.ShowTaskbarMonitor = ChkNetTaskbarMonitor.IsChecked == true;
+        cfg.HideTaskbarMonitorWhileGaming = ChkNetHideTaskbarInGame.IsChecked == true;
         cfg.ShowFloatingPill = ChkNetFloatingPill.IsChecked == true;
         cfg.HideFloatingPillWhileGaming = ChkNetHidePillInGame.IsChecked == true;
         cfg.ExcludeLocalhost = ChkNetExcludeLocalhost.IsChecked == true;
@@ -3745,6 +3871,7 @@ public partial class MainWindow : Window
 
         _perAppNetwork.ExcludeLocalhost = cfg.ExcludeLocalhost;
         _networkTraffic.ApplyConfig(cfg);
+        _setTaskbarMonitorVisible(cfg.ShowTaskbarMonitor);
         _setFloatingPillVisible(cfg.ShowFloatingPill);
         _profiles.Save();
 
@@ -3786,6 +3913,12 @@ public partial class MainWindow : Window
 
     private void OnNetFilterChanged(object sender, TextChangedEventArgs e)
     {
+        if (TxtNetFilterPlaceholder != null)
+        {
+            TxtNetFilterPlaceholder.Visibility = string.IsNullOrEmpty(TxtNetFilter.Text)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
         if (IsSuppressed) return;
         RefreshPerAppNetworkListUi(force: true);
     }
@@ -3913,6 +4046,7 @@ public partial class MainWindow : Window
     private void OnMainTabSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (IsSuppressed || !ReferenceEquals(e.Source, MainTabs)) return;
+        SyncSidebarToTabIndex(MainTabs.SelectedIndex);
         if (MainTabs.SelectedItem is TabItem tab)
         {
             string header = tab.Header?.ToString() ?? string.Empty;
@@ -4019,16 +4153,19 @@ public partial class MainWindow : Window
 
     private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        CancelPendingDisplayApply();
+        FlushPendingProfileSave();
+
         if (!_allowClose && _profiles.Settings.MinimizeToTray)
         {
-            e.Cancel = true;
-            Hide();
-            _ = Task.Run(() => MemoryOptimizerService.TrimSelfWorkingSet(aggressiveGc: true));
+            // Let MainWindow actually close & release all 10 WPF visual trees for ultra-low tray RAM!
+            // App.ShutdownMode is OnExplicitShutdown and recreates MainWindow on demand.
             return;
         }
 
-        CancelPendingDisplayApply();
-        FlushPendingProfileSave();
-        _exitCallback();
+        if (!_allowClose)
+        {
+            _exitCallback();
+        }
     }
 }

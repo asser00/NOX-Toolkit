@@ -65,6 +65,20 @@ public static class Win32Interop
             SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
     }
 
+    public static void SetToolWindowNoActivate(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        IntPtr stylePtr = GetWindowLongPtrSafe(hwnd, GwlExStyle);
+        if (stylePtr == IntPtr.Zero && Marshal.GetLastWin32Error() != 0) return;
+
+        long exStyle = stylePtr.ToInt64();
+        exStyle |= WsExToolWindow | WsExNoActivate;
+        exStyle &= ~WsExTransparent;
+        _ = SetWindowLongPtrSafe(hwnd, GwlExStyle, new IntPtr(exStyle));
+        _ = SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+            SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
+    }
+
     public static bool RegisterGlobalHotKey(IntPtr hwnd, int id, uint modifiers, uint vk) =>
         hwnd != IntPtr.Zero && RegisterHotKey(hwnd, id, modifiers, vk);
 

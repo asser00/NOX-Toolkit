@@ -3,12 +3,13 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="NOX Toolkit — Performance, Display &amp; PC Care Suite"
         Icon="pack://application:,,,/Assets/NOXtuner.ico"
-        Width="1080"
-        Height="770"
-        MinWidth="920"
-        MinHeight="640"
+        Width="1160"
+        Height="780"
+        MinWidth="980"
+        MinHeight="650"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource BgDeep}"
+        TextElement.FontFamily="Segoe UI"
         TextElement.Foreground="{StaticResource TextPrimary}"
         Closing="OnWindowClosing">
     <Grid>
@@ -46,8 +47,57 @@
             </Grid>
         </Border>
 
-        <!-- Main Tabs -->
-        <TabControl x:Name="MainTabs" Grid.Row="1" Background="Transparent" BorderThickness="0" Padding="16,10,16,12" SelectionChanged="OnMainTabSelectionChanged">
+        <!-- Main Content Area: Grouped Left Sidebar + Content Pane -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="192"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Grouped Left Navigation Sidebar -->
+            <Border Grid.Column="0" Background="#13161D" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,1,0">
+                <DockPanel>
+                    <!-- Live Mini Status Card at Bottom of Sidebar -->
+                    <Border DockPanel.Dock="Bottom" Background="#171B24" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="7" Margin="10,8,10,10" Padding="10,8">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,3">
+                                <TextBlock Text="NOX ENGINE" FontSize="9.5" FontWeight="Bold" Foreground="{StaticResource TextMuted}"/>
+                                <TextBlock x:Name="SidebarRamText" Text="-- MB" FontFamily="Consolas" FontSize="10" FontWeight="Bold" Foreground="{StaticResource GoodBrush}" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <TextBlock x:Name="SidebarBoostStateText" Text="Boost: Watching" FontFamily="Consolas" FontSize="10.5" Foreground="{StaticResource GoodBrush}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="SidebarNetSpeedText" Text="↓ 0.0 KB/s  ↑ 0.0 KB/s" FontFamily="Consolas" FontSize="10" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Border>
+
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,8,0,4">
+                        <StackPanel>
+                            <TextBlock Text="MONITOR" FontSize="10" FontWeight="Bold" Foreground="#6C7689" Margin="18,6,10,4"/>
+                            <RadioButton x:Name="NavDashboard" Content="Dashboard" Tag="0" IsChecked="True" Style="{StaticResource SidebarNavButton}" Checked="OnSidebarNavChecked"/>
+                            <RadioButton x:Name="NavNetwork" Content="Network" Tag="2" Style="{StaticResource SidebarNavButton}" Checked="OnSidebarNavChecked"/>
+                            <RadioButton x:Name="NavOsdLayout" Content="OSD Layout" Tag="5" Style="{StaticResource SidebarNavButton}" Checked="OnSidebarNavChecked"/>
+
+                            <TextBlock Text="BOOST &amp; TUNE" FontSize="10" FontWeight="Bold" Foreground="#6C7689" Margin="18,12,10,4"/>
+                            <RadioButton x:Name="NavGameBooster" Content="Game Booster" Tag="1" Style="{StaticResource SidebarNavButton}" Checked="OnSidebarNavChecked"/>
+                            <RadioButton x:Name="NavSetMyPc" Content="Set My PC" Tag="3" Style="{StaticResource SidebarNavButton}" Checked="OnSidebarNavChecked"/>
+                            <RadioButton x:Name="NavCpuPerf" Content="CPU Performance" Tag="4" Style="{StaticResource SidebarNavButton}" Checked="OnSidebarNavChecked"/>
+                            <RadioButton x:Name="NavGpuTuning" Content="GPU Tuning" Tag="6" Style="{StaticResource SidebarNavButton}" Checked="OnSidebarNavChecked"/>
+
+                            <TextBlock Text="SYSTEM" FontSize="10" FontWeight="Bold" Foreground="#6C7689" Margin="18,12,10,4"/>
+                            <RadioButton x:Name="NavDisplay" Content="Display &amp; Power" Tag="7" Style="{StaticResource SidebarNavButton}" Checked="OnSidebarNavChecked"/>
+                            <RadioButton x:Name="NavPcCare" Content="PC Care" Tag="8" Style="{StaticResource SidebarNavButton}" Checked="OnSidebarNavChecked"/>
+                            <RadioButton x:Name="NavProfiles" Content="Profiles" Tag="9" Style="{StaticResource SidebarNavButton}" Checked="OnSidebarNavChecked"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+
+            <!-- Content Pages (Tab strip hidden — controlled cleanly by the Left Sidebar) -->
+            <TabControl x:Name="MainTabs" Grid.Column="1" Background="Transparent" BorderThickness="0" Padding="18,6,18,14" SelectionChanged="OnMainTabSelectionChanged">
+                <TabControl.ItemContainerStyle>
+                    <Style TargetType="TabItem">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                    </Style>
+                </TabControl.ItemContainerStyle>
             <!-- TAB 1: DASHBOARD -->
             <TabItem Header="Dashboard">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -458,13 +508,17 @@
                                 </Grid>
 
                                 <WrapPanel VerticalAlignment="Center">
+                                    <CheckBox x:Name="ChkNetTaskbarMonitor" Content="Taskbar Network Monitor" IsChecked="True" Margin="0,0,14,2" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
+                                    <CheckBox x:Name="ChkNetHideTaskbarInGame" Content="Hide Taskbar in Games" IsChecked="True" Margin="0,0,14,2" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
                                     <CheckBox x:Name="ChkNetFloatingPill" Content="Floating Speed Pill" Margin="0,0,14,2" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
                                     <CheckBox x:Name="ChkNetHidePillInGame" Content="Hide Pill in Games" IsChecked="True" Margin="0,0,14,2" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
-                                    <CheckBox x:Name="ChkNetExcludeLocalhost" Content="Exclude Localhost (127.0.0.1 / ::1)" IsChecked="True" Margin="0,0,14,2" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
-                                    <CheckBox x:Name="ChkNetTrackBackground" Content="Track Per-App 24/7 (Auto-Pauses in Games)" IsChecked="True" Margin="0,0,14,2" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
-                                    <CheckBox x:Name="ChkNetDailyCap" Content="Daily Cap Alert:" Margin="0,0,6,2" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
-                                    <Slider x:Name="SliderNetDailyCapGb" Minimum="1" Maximum="200" Value="10" Width="85" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center" ValueChanged="OnNetDailyCapSliderChanged"/>
-                                    <TextBlock x:Name="LblNetDailyCapGb" Text="10 GB" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                    <CheckBox x:Name="ChkNetExcludeLocalhost" Content="Exclude Localhost" IsChecked="True" Margin="0,0,14,2" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
+                                    <CheckBox x:Name="ChkNetTrackBackground" Content="Track Per-App 24/7" IsChecked="True" Margin="0,0,14,2" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,2">
+                                        <CheckBox x:Name="ChkNetDailyCap" Content="Daily Cap:" Margin="0,0,6,0" VerticalAlignment="Center" Checked="OnNetOptionChanged" Unchecked="OnNetOptionChanged"/>
+                                        <Slider x:Name="SliderNetDailyCapGb" Minimum="1" Maximum="200" Value="10" Width="85" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center" ValueChanged="OnNetDailyCapSliderChanged"/>
+                                        <TextBlock x:Name="LblNetDailyCapGb" Text="10 GB" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                    </StackPanel>
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
@@ -475,21 +529,65 @@
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="180"/>
+                                        <ColumnDefinition Width="220"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock Text="PER-APP INTERNET USAGE &amp; INITIATOR" FontSize="11" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
                                         <TextBlock x:Name="NetEtwStatusText" Text="  •  Active" FontSize="11" Foreground="{StaticResource GoodBrush}" VerticalAlignment="Center"/>
                                     </StackPanel>
-                                    <TextBox Grid.Column="1" x:Name="TxtNetFilter" FontSize="11.5" Padding="6,3" Margin="0,0,8,0" ToolTip="Filter by app, service, or initiator" TextChanged="OnNetFilterChanged"/>
-                                    <Button Grid.Column="2" Content="Clear App List" Padding="9,3" FontSize="11" Click="OnNetClearAppsClick"/>
+                                    <Grid Grid.Column="1" Margin="0,0,8,0">
+                                        <TextBox x:Name="TxtNetFilter" FontSize="11.5" Padding="7,4" ToolTip="Filter by app, service, or initiator" TextChanged="OnNetFilterChanged"/>
+                                        <TextBlock x:Name="TxtNetFilterPlaceholder" Text="Search app, service, or initiator..." FontSize="11" Foreground="#6C7689" IsHitTestVisible="False" VerticalAlignment="Center" Margin="9,0,0,0"/>
+                                    </Grid>
+                                    <Button Grid.Column="2" Content="Clear List" Padding="10,4" FontSize="11" Click="OnNetClearAppsClick"/>
                                 </Grid>
 
-                                <TextBlock Text="APP / SERVICE                    DOWN/s       UP/s         TOTAL        INITIATED BY (ORIGIN)"
-                                           FontFamily="Consolas" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMuted}" Margin="6,0,0,4"/>
-                                <ListBox x:Name="PerAppNetworkListBox" Height="195" FontFamily="Consolas" FontSize="11.5" SelectionChanged="OnPerAppNetworkSelectionChanged"/>
-                                <TextBlock x:Name="NetTotalFooterText" Text="Total tracked apps: 0" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="2,6,0,0"/>
+                                <ListView x:Name="PerAppNetworkListView" Height="215" SelectionChanged="OnPerAppNetworkSelectionChanged" GridViewColumnHeader.Click="OnNetColumnHeaderClick">
+                                    <ListView.View>
+                                        <GridView>
+                                            <GridViewColumn Header="APP / SERVICE" Width="235">
+                                                <GridViewColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding StatusBadge}" FontFamily="Consolas" FontSize="10" FontWeight="Bold" Foreground="{Binding StatusBadgeBrush}" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                                                            <TextBlock Text="{Binding DisplayName}" FontFamily="Consolas" FontSize="11.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                        </StackPanel>
+                                                    </DataTemplate>
+                                                </GridViewColumn.CellTemplate>
+                                            </GridViewColumn>
+                                            <GridViewColumn Header="DOWN/s" Width="96">
+                                                <GridViewColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding DownSpeedText}" FontFamily="Consolas" FontSize="11.5" Foreground="#34D399" TextAlignment="Right"/>
+                                                    </DataTemplate>
+                                                </GridViewColumn.CellTemplate>
+                                            </GridViewColumn>
+                                            <GridViewColumn Header="UP/s" Width="96">
+                                                <GridViewColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding UpSpeedText}" FontFamily="Consolas" FontSize="11.5" Foreground="#38BDF8" TextAlignment="Right"/>
+                                                    </DataTemplate>
+                                                </GridViewColumn.CellTemplate>
+                                            </GridViewColumn>
+                                            <GridViewColumn Header="TOTAL" Width="96">
+                                                <GridViewColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding TotalBytesText}" FontFamily="Consolas" FontSize="11.5" FontWeight="SemiBold" TextAlignment="Right"/>
+                                                    </DataTemplate>
+                                                </GridViewColumn.CellTemplate>
+                                            </GridViewColumn>
+                                            <GridViewColumn Header="INITIATED BY (ORIGIN)" Width="265">
+                                                <GridViewColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding InitiatedBy}" FontFamily="Consolas" FontSize="11" Foreground="#B4BECA" TextTrimming="CharacterEllipsis"/>
+                                                    </DataTemplate>
+                                                </GridViewColumn.CellTemplate>
+                                            </GridViewColumn>
+                                        </GridView>
+                                    </ListView.View>
+                                </ListView>
+                                <TextBlock x:Name="NetTotalFooterText" Text="Tracked apps: 0" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="2,6,0,0"/>
                             </StackPanel>
                         </Border>
 
@@ -1547,6 +1645,7 @@
                 </ScrollViewer>
             </TabItem>
         </TabControl>
+        </Grid>
 
         <!-- Footer Status Bar -->
         <Border Grid.Row="2" Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,0" Padding="16,7">

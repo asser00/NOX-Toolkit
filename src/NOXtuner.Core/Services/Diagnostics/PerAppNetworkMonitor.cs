@@ -70,7 +70,7 @@ public sealed class PerAppNetworkMonitor : IDisposable
                 _session = new TraceEventSession(SessionName)
                 {
                     StopOnDispose = true,
-                    BufferSizeMB = 8
+                    BufferSizeMB = 2
                 };
                 _session.EnableProvider(KernelNetworkProviderGuid, TraceEventLevel.Informational, ulong.MaxValue);
 

@@ -10,6 +10,7 @@
         ResizeMode="NoResize"
         SizeToContent="WidthAndHeight"
         WindowStartupLocation="CenterScreen"
+        TextElement.FontFamily="Segoe UI"
         TextElement.Foreground="{StaticResource TextPrimary}"
         KeyDown="OnWindowKeyDown"
         Deactivated="OnWindowDeactivated">

@@ -81,7 +81,8 @@ public sealed class EtwFrameRateMonitor : IDisposable
 
                 var session = new TraceEventSession(SessionName)
                 {
-                    StopOnDispose = true
+                    StopOnDispose = true,
+                    BufferSizeMB = 4
                 };
                 _session = session;
 

@@ -9,6 +9,7 @@
         MinHeight="480"
         WindowStartupLocation="CenterOwner"
         Background="{StaticResource BgDeep}"
+        TextElement.FontFamily="Segoe UI"
         TextElement.Foreground="{StaticResource TextPrimary}">
     <Grid Margin="16">
         <Grid.RowDefinitions>

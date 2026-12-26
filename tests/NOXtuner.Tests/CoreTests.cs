@@ -2302,6 +2302,38 @@ public class Phase2LiveFeatureTests
         Assert.Contains("TOP steam (4.2 MB/s)", rows[0].Text);
     }
 
+    [Fact]
+    public void TaskbarNetworkPlacement_ComputesDpiAwarePositionAndHidesWhenTaskbarCollapsed()
+    {
+        // Standard 1920x1080 taskbar (48px tall at 100% DPI), TrayNotifyWnd starts at X=1680
+        var (vis1, left1, top1) = NetworkFormatHelper.ComputeTaskbarWidgetPlacement(
+            taskbarLeftPx: 0, taskbarTopPx: 1032, taskbarRightPx: 1920, taskbarBottomPx: 1080,
+            trayLeftPx: 1680, trayTopPx: 1032, trayRightPx: 1920, trayBottomPx: 1080,
+            dpiScaleX: 1.0, dpiScaleY: 1.0,
+            widgetWidthDip: 98, widgetHeightDip: 34, gapPx: 6);
+        Assert.True(vis1);
+        Assert.Equal(1576.0, left1, 1); // 1680 - 6 - 98 = 1576
+        Assert.Equal(1039.0, top1, 1);  // 1032 + (48 - 34)/2 = 1039
+
+        // 150% DPI monitor (2880x1620 taskbar 72px tall, TrayNotifyWnd starts at X=2520)
+        var (vis2, left2, top2) = NetworkFormatHelper.ComputeTaskbarWidgetPlacement(
+            taskbarLeftPx: 0, taskbarTopPx: 1548, taskbarRightPx: 2880, taskbarBottomPx: 1620,
+            trayLeftPx: 2520, trayTopPx: 1548, trayRightPx: 2880, trayBottomPx: 1620,
+            dpiScaleX: 1.5, dpiScaleY: 1.5,
+            widgetWidthDip: 98, widgetHeightDip: 34, gapPx: 6);
+        Assert.True(vis2);
+        Assert.Equal((2520 - 6) / 1.5 - 98, left2, 1);
+        Assert.Equal(1548 / 1.5 + (48 - 34) / 2.0, top2, 1);
+
+        // Auto-hidden / collapsed taskbar (height = 2px) MUST return Visible = false
+        var (visHidden, _, _) = NetworkFormatHelper.ComputeTaskbarWidgetPlacement(
+            taskbarLeftPx: 0, taskbarTopPx: 1078, taskbarRightPx: 1920, taskbarBottomPx: 1080,
+            trayLeftPx: 1680, trayTopPx: 1078, trayRightPx: 1920, trayBottomPx: 1080,
+            dpiScaleX: 1.0, dpiScaleY: 1.0,
+            widgetWidthDip: 98, widgetHeightDip: 34);
+        Assert.False(visHidden);
+    }
+
     private sealed class MockFanTuningProvider : IGpuTuningProvider
     {
         public int ManualSetCalls { get; private set; }

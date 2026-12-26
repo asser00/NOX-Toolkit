@@ -7,6 +7,8 @@ public sealed class NetworkMonitorConfig
     public string SelectedAdapterId { get; set; } = "ALL";
     public bool UseBitsPerSecond { get; set; } = false;
     public bool ExcludeLocalhost { get; set; } = true;
+    public bool ShowTaskbarMonitor { get; set; } = true;
+    public bool HideTaskbarMonitorWhileGaming { get; set; } = true;
     public bool ShowFloatingPill { get; set; } = false;
     public double FloatingPillX { get; set; } = -1;
     public double FloatingPillY { get; set; } = -1;
@@ -20,6 +22,8 @@ public sealed class NetworkMonitorConfig
         SelectedAdapterId = SelectedAdapterId ?? "ALL",
         UseBitsPerSecond = UseBitsPerSecond,
         ExcludeLocalhost = ExcludeLocalhost,
+        ShowTaskbarMonitor = ShowTaskbarMonitor,
+        HideTaskbarMonitorWhileGaming = HideTaskbarMonitorWhileGaming,
         ShowFloatingPill = ShowFloatingPill,
         FloatingPillX = FloatingPillX,
         FloatingPillY = FloatingPillY,
@@ -167,5 +171,47 @@ public static class NetworkFormatHelper
         if (bytesPerSec >= mb) return string.Format(CultureInfo.InvariantCulture, "{0:F2} MB/s", bytesPerSec / mb);
         if (bytesPerSec >= kb) return string.Format(CultureInfo.InvariantCulture, "{0:F1} KB/s", bytesPerSec / kb);
         return string.Format(CultureInfo.InvariantCulture, "{0:F0} B/s", bytesPerSec);
+    }
+
+    /// <summary>
+    /// Computes the DPI-independent (DIP) placement of the Taskbar Network Monitor
+    /// immediately to the left of the Windows system tray (TrayNotifyWnd) on a horizontal taskbar.
+    /// Returns Visible = false when the taskbar is collapsed/auto-hidden off-screen.
+    /// </summary>
+    public static (bool Visible, double LeftDip, double TopDip) ComputeTaskbarWidgetPlacement(
+        int taskbarLeftPx, int taskbarTopPx, int taskbarRightPx, int taskbarBottomPx,
+        int trayLeftPx, int trayTopPx, int trayRightPx, int trayBottomPx,
+        double dpiScaleX, double dpiScaleY,
+        double widgetWidthDip, double widgetHeightDip,
+        int gapPx = 6)
+    {
+        double sx = dpiScaleX > 0.1 ? dpiScaleX : 1.0;
+        double sy = dpiScaleY > 0.1 ? dpiScaleY : 1.0;
+
+        int tbWidthPx = taskbarRightPx - taskbarLeftPx;
+        int tbHeightPx = taskbarBottomPx - taskbarTopPx;
+
+        // Taskbar is auto-hidden or collapsed
+        if (tbWidthPx < 200 || tbHeightPx < 20)
+        {
+            return (false, 0, 0);
+        }
+
+        double tbLeft = taskbarLeftPx / sx;
+        double tbTop = taskbarTopPx / sy;
+        double tbRight = taskbarRightPx / sx;
+        double tbHeight = tbHeightPx / sy;
+
+        double anchorRightDip = (trayLeftPx > taskbarLeftPx && trayLeftPx < taskbarRightPx)
+            ? (trayLeftPx - gapPx) / sx
+            : tbRight - 140.0;
+
+        double leftDip = anchorRightDip - widgetWidthDip;
+        double minLeftDip = tbLeft + 80.0;
+        if (leftDip < minLeftDip) leftDip = minLeftDip;
+        if (leftDip + widgetWidthDip > tbRight - 4.0) leftDip = Math.Max(tbLeft + 4.0, tbRight - widgetWidthDip - 4.0);
+
+        double topDip = tbTop + Math.Max(0.0, (tbHeight - widgetHeightDip) / 2.0);
+        return (true, leftDip, topDip);
     }
 }

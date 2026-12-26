@@ -45,6 +45,7 @@ public partial class App : System.Windows.Application
     private BenchmarkLogger? _benchmark;
     private OverlayWindow? _overlay;
     private NetworkPillWindow? _networkPill;
+    private TaskbarNetworkWindow? _taskbarNetwork;
     private QuickSwitcherWindow? _quickSwitcher;
     private MainWindow? _mainWindow;
     private WinForms.NotifyIcon? _trayIcon;
@@ -167,22 +168,26 @@ public partial class App : System.Windows.Application
             _networkPill.Show();
         }
 
-        _mainWindow = new MainWindow(
-            _profiles,
-            _store,
-            _tuningProvider,
-            _fanCurve,
-            _cpuForceLimiter,
-            _gameBooster,
-            _benchmark,
-            _networkTraffic,
-            _perAppNetwork,
-            _networkActions,
-            SetFloatingPillVisible,
-            ApplyOsd,
-            ExitApplication);
+        _taskbarNetwork = new TaskbarNetworkWindow(
+            onToggleUnits: () =>
+            {
+                if (_profiles == null) return;
+                _profiles.Settings.Network.UseBitsPerSecond = !_profiles.Settings.Network.UseBitsPerSecond;
+                _profiles.Save();
+                _mainWindow?.SyncNetworkConfigToUi();
+            },
+            onOpenNetworkTab: () =>
+            {
+                ShowMainWindow();
+                _mainWindow?.OpenNetworkTab();
+            },
+            onHideRequested: () =>
+            {
+                SetTaskbarMonitorVisible(false);
+                _mainWindow?.SyncNetworkConfigToUi();
+            });
+        _taskbarNetwork.SetDesiredVisible(_profiles.Settings.Network.ShowTaskbarMonitor);
 
-        MainWindow = _mainWindow;
         SetupTrayIcon();
         SetupGlobalHotkey();
 
@@ -191,8 +196,8 @@ public partial class App : System.Windows.Application
             if (_exiting) return;
             Dispatcher.BeginInvoke(() =>
             {
-                if (_exiting || _mainWindow == null) return;
-                _mainWindow.LoadActiveProfileIntoUi();
+                if (_exiting) return;
+                _mainWindow?.LoadActiveProfileIntoUi();
                 UpdatePollInterval(p.Osd.RefreshIntervalMs);
                 RegisterOsdHotkey(p.Osd);
                 if (p.System.ApplyBrightnessOnSwitch)
@@ -248,7 +253,7 @@ public partial class App : System.Windows.Application
         }
         else
         {
-            _mainWindow.Show();
+            ShowMainWindow();
         }
 
         // Background-safe fast polling timer (updates UI & overlay smoothly)
@@ -272,6 +277,16 @@ public partial class App : System.Windows.Application
                 Interlocked.Exchange(ref _lastSelfTrimUtcTicks, DateTime.UtcNow.Ticks);
             }
         });
+    }
+
+    private void SetTaskbarMonitorVisible(bool visible)
+    {
+        if (_taskbarNetwork == null || _profiles == null) return;
+        _profiles.Settings.Network.ShowTaskbarMonitor = visible;
+        _profiles.Save();
+
+        bool allowNow = visible && !(_gamingUltraLeanActive && _profiles.Settings.Network.HideTaskbarMonitorWhileGaming);
+        _taskbarNetwork.SetDesiredVisible(allowNow);
     }
 
     private void SetFloatingPillVisible(bool visible)
@@ -305,6 +320,10 @@ public partial class App : System.Windows.Application
             {
                 _networkPill.Hide();
             }
+            if (_profiles.Settings.Network.HideTaskbarMonitorWhileGaming)
+            {
+                _taskbarNetwork?.SetDesiredVisible(false);
+            }
         }
         else
         {
@@ -317,6 +336,10 @@ public partial class App : System.Windows.Application
             {
                 _networkPill.RestorePosition(_profiles.Settings.Network.FloatingPillX, _profiles.Settings.Network.FloatingPillY);
                 _networkPill.Show();
+            }
+            if (_profiles.Settings.Network.ShowTaskbarMonitor)
+            {
+                _taskbarNetwork?.SetDesiredVisible(true);
             }
             if (_networkTraffic != null)
             {
@@ -354,14 +377,26 @@ public partial class App : System.Windows.Application
         bool gameBoostEnabled = _profiles.Settings.GameBoost.Enabled || _gameBooster?.Status.IsBoosting == true;
         bool autoAttachActive = _profiles.Settings.Profiles.Any(p => !string.IsNullOrWhiteSpace(p.AutoAttachProcessName));
         bool pillVisible = _networkPill?.IsVisible == true;
+        bool taskbarNetVisible = _profiles.Settings.Network.ShowTaskbarMonitor &&
+            !(_gamingUltraLeanActive && _profiles.Settings.Network.HideTaskbarMonitorWhileGaming);
         var osd = _profiles.ActiveProfile.Osd;
 
         bool gamingUltraLean = _gameBooster?.Status.IsBoosting == true && _profiles.Settings.GameBoost.SuspendHeavyNoxFeatures;
         SyncGamingUltraLeanMode(gamingUltraLean);
 
-        // Adaptive low-overhead cadence: slow background wakeups to 2 s when Dashboard, OSD & Speed Pill are hidden
-        bool needsFastRefresh = dashboardVisible || osd.OverlayVisible || benchmarkActive || pillVisible;
-        UpdatePollInterval(needsFastRefresh ? osd.RefreshIntervalMs : 2000);
+        // Adaptive low-overhead cadence: 1000 ms for taskbar/pill speed only, 2000 ms when completely hidden
+        if (dashboardVisible || osd.OverlayVisible || benchmarkActive)
+        {
+            UpdatePollInterval(osd.RefreshIntervalMs);
+        }
+        else if (pillVisible || taskbarNetVisible)
+        {
+            UpdatePollInterval(1000);
+        }
+        else
+        {
+            UpdatePollInterval(2000);
+        }
 
         // Ultra-Lean Gaming Mode: keep Ping & total Net Speed ONLY if placed on the active OSD!
         if (_ping != null)
@@ -376,8 +411,8 @@ public partial class App : System.Windows.Application
             _networkTraffic.Paused = gamingUltraLean && !(osd.OverlayVisible && OsdFormatter.NeedsNetworkSpeed(osd));
         }
 
-        // Zero idle overhead only when UI, OSD, Pill, benchmark, and all background automation features are off
-        if (!dashboardVisible && !osd.OverlayVisible && !pillVisible && !benchmarkActive && !fanCurveEnabled &&
+        // Zero idle overhead only when UI, OSD, Pill, Taskbar Monitor, benchmark, and all background automation features are off
+        if (!dashboardVisible && !osd.OverlayVisible && !pillVisible && !taskbarNetVisible && !benchmarkActive && !fanCurveEnabled &&
             !thermalGuardEnabled && !scheduleEnabled && !autoRamEnabled && !autoAttachActive && !gameBoostEnabled)
         {
             return;
@@ -563,6 +598,11 @@ public partial class App : System.Windows.Application
                     _networkPill.UpdateSpeed(netSnap, _profiles.Settings.Network.UseBitsPerSecond);
                 }
 
+                if (_taskbarNetwork != null && _profiles.Settings.Network.ShowTaskbarMonitor)
+                {
+                    _taskbarNetwork.UpdateSpeed(netSnap, _profiles.Settings.Network.UseBitsPerSecond);
+                }
+
                 // Skip dashboard layout/rendering work when hidden in tray or minimized
                 if (_mainWindow != null && _mainWindow.IsVisible && _mainWindow.WindowState != WindowState.Minimized)
                 {
@@ -600,7 +640,14 @@ public partial class App : System.Windows.Application
         _trayMenu = menu;
         menu.Items.Add("Open NOX Toolkit", null, (_, _) => ShowMainWindow());
         menu.Items.Add("Toggle OSD", null, (_, _) => ToggleOverlay());
-        menu.Items.Add("Toggle Speed Pill", null, (_, _) =>
+        menu.Items.Add("Toggle Taskbar Speed", null, (_, _) =>
+        {
+            if (_profiles == null) return;
+            bool next = !_profiles.Settings.Network.ShowTaskbarMonitor;
+            SetTaskbarMonitorVisible(next);
+            _mainWindow?.SyncNetworkConfigToUi();
+        });
+        menu.Items.Add("Toggle Floating Speed Pill", null, (_, _) =>
         {
             if (_profiles == null) return;
             bool next = !_profiles.Settings.Network.ShowFloatingPill;
@@ -639,25 +686,28 @@ public partial class App : System.Windows.Application
 
     private void SetupGlobalHotkey()
     {
-        if (_mainWindow == null || _profiles == null) return;
-        var helper = new WindowInteropHelper(_mainWindow);
-        IntPtr hwnd = helper.EnsureHandle();
-        _hotkeySource = HwndSource.FromHwnd(hwnd);
-        _hotkeySource?.AddHook(WndProc);
+        if (_profiles == null) return;
+        // Host global hotkeys on a dedicated message-only HWND so MainWindow can be fully destroyed & released in tray!
+        var parameters = new HwndSourceParameters("NOXToolkitHotkeyHost")
+        {
+            ParentWindow = new IntPtr(-3), // HWND_MESSAGE
+            Width = 0,
+            Height = 0
+        };
+        _hotkeySource = new HwndSource(parameters);
+        _hotkeySource.AddHook(WndProc);
 
         var osd = _profiles.ActiveProfile.Osd;
         RegisterOsdHotkey(osd);
         // Ctrl + Shift + M for Quick Floating Mode Switcher
-        Win32Interop.RegisterGlobalHotKey(hwnd, QuickSwitcherHotkeyId, Win32Interop.ModControl | Win32Interop.ModShift, 0x4D);
+        Win32Interop.RegisterGlobalHotKey(_hotkeySource.Handle, QuickSwitcherHotkeyId, Win32Interop.ModControl | Win32Interop.ModShift, 0x4D);
     }
 
     private void RegisterOsdHotkey(OsdConfig osd)
     {
-        if (_mainWindow == null) return;
-        IntPtr hwnd = new WindowInteropHelper(_mainWindow).Handle;
-        if (hwnd == IntPtr.Zero) return;
-        Win32Interop.UnregisterGlobalHotKey(hwnd, HotkeyId);
-        Win32Interop.RegisterGlobalHotKey(hwnd, HotkeyId, osd.HotkeyModifiers, osd.HotkeyKey);
+        if (_hotkeySource == null || _hotkeySource.Handle == IntPtr.Zero) return;
+        Win32Interop.UnregisterGlobalHotKey(_hotkeySource.Handle, HotkeyId);
+        Win32Interop.RegisterGlobalHotKey(_hotkeySource.Handle, HotkeyId, osd.HotkeyModifiers, osd.HotkeyKey);
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -681,12 +731,27 @@ public partial class App : System.Windows.Application
 
     private void ShowQuickSwitcher()
     {
-        if (_profiles == null || _mainWindow == null) return;
+        if (_profiles == null) return;
         if (_quickSwitcher == null)
         {
             _quickSwitcher = new QuickSwitcherWindow(
                 () => _profiles.Settings.ComputerModes,
-                mode => _mainWindow.ApplyModeFromExternal(mode),
+                mode =>
+                {
+                    if (_mainWindow != null)
+                    {
+                        _mainWindow.ApplyModeFromExternal(mode);
+                    }
+                    else
+                    {
+                        int fgPid = _etw?.ForegroundProcessId ?? 0;
+                        _ = Task.Run(() => ComputerModeService.ApplyMode(mode, fgPid));
+                        _profiles.Settings.ActiveModeId = mode.Id;
+                        _profiles.ActiveProfile.Osd.OverlayVisible = mode.ShowOsd;
+                        _profiles.Save();
+                        ApplyOsd(_profiles.ActiveProfile.Osd, unlocked: !_profiles.ActiveProfile.Osd.ClickThrough);
+                    }
+                },
                 () => _profiles.Settings.DisplayProfiles,
                 dp => _ = Task.Run(() => ScreenBrightnessService.ApplyDisplayProfile(dp.TargetDisplayId, dp)),
                 () => _cpuForceLimiter?.IsActive == true,
@@ -713,12 +778,57 @@ public partial class App : System.Windows.Application
         _quickSwitcher.RefreshAndShow();
     }
 
+    private MainWindow EnsureMainWindow()
+    {
+        if (_mainWindow != null) return _mainWindow;
+
+        var win = new MainWindow(
+            _profiles!,
+            _store!,
+            _tuningProvider!,
+            _fanCurve!,
+            _cpuForceLimiter!,
+            _gameBooster!,
+            _benchmark!,
+            _networkTraffic!,
+            _perAppNetwork!,
+            _networkActions!,
+            SetTaskbarMonitorVisible,
+            SetFloatingPillVisible,
+            ApplyOsd,
+            ExitApplication);
+        win.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_mainWindow, win))
+            {
+                _mainWindow = null;
+                if (!_exiting)
+                {
+                    // Release all 10 WPF pages from RAM immediately after window disposal
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(350);
+                        if (!_exiting && _mainWindow == null)
+                        {
+                            MemoryOptimizerService.TrimSelfWorkingSet(aggressiveGc: true);
+                            Interlocked.Exchange(ref _lastSelfTrimUtcTicks, DateTime.UtcNow.Ticks);
+                        }
+                    });
+                }
+            }
+        };
+        _mainWindow = win;
+        MainWindow = win;
+        return win;
+    }
+
     private void ShowMainWindow()
     {
-        if (_mainWindow == null) return;
-        if (!_mainWindow.IsVisible) _mainWindow.Show();
-        if (_mainWindow.WindowState == WindowState.Minimized) _mainWindow.WindowState = WindowState.Normal;
-        _mainWindow.Activate();
+        if (_exiting) return;
+        var win = EnsureMainWindow();
+        if (!win.IsVisible) win.Show();
+        if (win.WindowState == WindowState.Minimized) win.WindowState = WindowState.Normal;
+        win.Activate();
     }
 
     private void ToggleOverlay()
@@ -821,20 +931,28 @@ public partial class App : System.Windows.Application
         }
         catch { }
 
+        if (_hotkeySource != null && _hotkeySource.Handle != IntPtr.Zero)
+        {
+            Win32Interop.UnregisterGlobalHotKey(_hotkeySource.Handle, HotkeyId);
+            Win32Interop.UnregisterGlobalHotKey(_hotkeySource.Handle, QuickSwitcherHotkeyId);
+        }
+
         if (_mainWindow != null)
         {
             _mainWindow.FlushPendingProfileSave();
             _mainWindow.CancelPendingDisplayApply();
             _mainWindow.AllowShutdown();
-            var hwnd = new WindowInteropHelper(_mainWindow).Handle;
-            if (hwnd != IntPtr.Zero)
-            {
-                Win32Interop.UnregisterGlobalHotKey(hwnd, HotkeyId);
-                Win32Interop.UnregisterGlobalHotKey(hwnd, QuickSwitcherHotkeyId);
-            }
+            try { _mainWindow.Close(); } catch { }
+            _mainWindow = null;
         }
 
         try { _quickSwitcher?.Close(); } catch { }
+        try
+        {
+            _taskbarNetwork?.AllowShutdown();
+            _taskbarNetwork?.Close();
+        }
+        catch { }
         try
         {
             _networkPill?.AllowShutdown();
@@ -852,8 +970,12 @@ public partial class App : System.Windows.Application
         try { _networkTraffic?.Dispose(); } catch { }
         try { _networkActions?.Dispose(); } catch { }
 
-        _hotkeySource?.RemoveHook(WndProc);
-        _hotkeySource = null;
+        if (_hotkeySource != null)
+        {
+            _hotkeySource.RemoveHook(WndProc);
+            try { _hotkeySource.Dispose(); } catch { }
+            _hotkeySource = null;
+        }
 
         try
         {
