@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>2.8.1</Version>
-    <InformationalVersion>2.8.1 — Dark Theme Text &amp; Layout Polish</InformationalVersion>
+    <Version>2.8.2</Version>
+    <InformationalVersion>2.8.2 — Updated Manuals, 3-Second Hover Tooltips &amp; Tiny Patch Installer</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

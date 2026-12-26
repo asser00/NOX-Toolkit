@@ -24,22 +24,25 @@ jobs:
         run: |
           dotnet build NOXtuner.sln -c Release
           dotnet test NOXtuner.sln -c Release --no-build
-      - name: Publish Standalone Windows Flagship Binary
+      - name: Publish Standalone Windows Flagship Binaries (Portable + Modular Setup/Patch)
         run: |
           dotnet publish src/NOXtuner.App/NOXtuner.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/NOXToolkit-Windows-Flagship-win-x64
           Compress-Archive -Path dist/NOXToolkit-Windows-Flagship-win-x64/* -DestinationPath dist/NOXToolkit-Windows-Flagship-win-x64.zip
-      - name: Build 1-File Windows Setup Installer (Inno Setup EXE)
+          dotnet publish src/NOXtuner.App/NOXtuner.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o dist/NOXToolkit-Setup-Source-win-x64
+      - name: Build 1-File Windows Setup Installer & Tiny Patch Installer (Inno Setup EXE)
         shell: pwsh
         run: |
-          $ver = if ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)') { $Matches[1] } else { "2.8.1" }
+          $ver = if ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)') { $Matches[1] } else { "2.8.2" }
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc).Source }
-          & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\dist\NOXToolkit-Windows-Flagship-win-x64" "/DOutputDir=$PWD\dist" "installer\NOXToolkit.iss"
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\dist\NOXToolkit-Setup-Source-win-x64" "/DOutputDir=$PWD\dist" "installer\NOXToolkit.iss"
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\dist\NOXToolkit-Setup-Source-win-x64" "/DOutputDir=$PWD\dist" "installer\NOXToolkit-Patch.iss"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-flagship-release
           path: |
             dist/NOXToolkit-Setup-win-x64.exe
+            dist/NOXToolkit-Patch-v*-win-x64.exe
             dist/NOXToolkit-Windows-Flagship-win-x64.zip
 
   crossplatform-desktop:
