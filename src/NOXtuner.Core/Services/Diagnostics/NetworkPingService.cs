@@ -11,6 +11,7 @@ public sealed class NetworkPingService : IDisposable
     private readonly string _host;
     private readonly CancellationTokenSource _cts = new();
     private volatile bool _isOnline;
+    private volatile bool _paused;
     private int _pingMs = -1;
     private int _jitterMs;
     private int _prevPingMs = -1;
@@ -20,6 +21,12 @@ public sealed class NetworkPingService : IDisposable
     private long _prevTxBytes = -1;
     private DateTime _prevSampleUtc = DateTime.MinValue;
     private bool _disposed;
+
+    public bool Paused
+    {
+        get => _paused;
+        set => _paused = value;
+    }
 
     public NetworkPingService(string host = "1.1.1.1")
     {
@@ -82,6 +89,19 @@ public sealed class NetworkPingService : IDisposable
         using var ping = new Ping();
         while (!_cts.IsCancellationRequested)
         {
+            if (_paused)
+            {
+                try
+                {
+                    await Task.Delay(2500, _cts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                continue;
+            }
+
             SampleThroughput();
             try
             {
@@ -123,7 +143,15 @@ public sealed class NetworkPingService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _cts.Cancel();
-        _cts.Dispose();
+        try
+        {
+            _cts.Cancel();
+        }
+        catch { }
+        try
+        {
+            _cts.Dispose();
+        }
+        catch { }
     }
 }

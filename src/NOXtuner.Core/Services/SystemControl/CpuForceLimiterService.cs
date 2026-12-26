@@ -221,43 +221,48 @@ public sealed class CpuForceLimiterService : IDisposable
     {
         lock (_lock)
         {
-            bool hadJob = false;
-            if (_jobHandle != IntPtr.Zero)
-            {
-                _ = CloseHandle(_jobHandle);
-                _jobHandle = IntPtr.Zero;
-                hadJob = true;
-            }
-
-            int totalCores = Math.Clamp(Environment.ProcessorCount, 1, 63);
-            long fullMask = BuildAffinityMask(totalCores, totalCores);
-            int restored = 0;
-
-            foreach (int pid in _modifiedPids)
-            {
-                try
-                {
-                    using var proc = Process.GetProcessById(pid);
-                    try { proc.ProcessorAffinity = (IntPtr)fullMask; } catch { }
-                    if (_originalPriorities.TryGetValue(pid, out var origPrio))
-                    {
-                        try { proc.PriorityClass = origPrio; } catch { }
-                    }
-                    restored++;
-                }
-                catch
-                {
-                    // Process already exited
-                }
-            }
-
-            _modifiedPids.Clear();
-            _originalPriorities.Clear();
-
-            return hadJob || restored > 0
-                ? $"Released forced CPU limits and restored full {totalCores}-core affinity on {restored} running process(es)."
-                : "No forced CPU limits were active.";
+            return ReleaseAllLimitsInternal();
         }
+    }
+
+    private string ReleaseAllLimitsInternal()
+    {
+        bool hadJob = false;
+        if (_jobHandle != IntPtr.Zero)
+        {
+            _ = CloseHandle(_jobHandle);
+            _jobHandle = IntPtr.Zero;
+            hadJob = true;
+        }
+
+        int totalCores = Math.Clamp(Environment.ProcessorCount, 1, 63);
+        long fullMask = BuildAffinityMask(totalCores, totalCores);
+        int restored = 0;
+
+        foreach (int pid in _modifiedPids)
+        {
+            try
+            {
+                using var proc = Process.GetProcessById(pid);
+                try { proc.ProcessorAffinity = (IntPtr)fullMask; } catch { }
+                if (_originalPriorities.TryGetValue(pid, out var origPrio))
+                {
+                    try { proc.PriorityClass = origPrio; } catch { }
+                }
+                restored++;
+            }
+            catch
+            {
+                // Process already exited
+            }
+        }
+
+        _modifiedPids.Clear();
+        _originalPriorities.Clear();
+
+        return hadJob || restored > 0
+            ? $"Released forced CPU limits and restored full {totalCores}-core affinity on {restored} running process(es)."
+            : "No forced CPU limits were active.";
     }
 
     private bool EnsureJobObjectWithHardCap(int cpuCapPercent)
@@ -290,9 +295,12 @@ public sealed class CpuForceLimiterService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        ReleaseAllLimits();
-        _disposed = true;
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _ = ReleaseAllLimitsInternal();
+        }
     }
 
     // Exact 8-byte layout: DWORD ControlFlags (4) + union { DWORD CpuRate; ... } (4)

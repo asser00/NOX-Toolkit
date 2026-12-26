@@ -70,9 +70,18 @@ public static class StartupTaskService
         };
         using var proc = Process.Start(psi);
         if (proc == null) return (-1, "Could not launch schtasks.exe");
-        string stdout = proc.StandardOutput.ReadToEnd();
-        string stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit(5000);
+
+        // Read both streams concurrently to prevent pipe buffer deadlocks
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+        if (!proc.WaitForExit(5000))
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            return (-2, "schtasks.exe timed out.");
+        }
+
+        string stdout = stdoutTask.GetAwaiter().GetResult();
+        string stderr = stderrTask.GetAwaiter().GetResult();
         return (proc.ExitCode, string.IsNullOrWhiteSpace(stderr) ? stdout : stderr);
     }
 }

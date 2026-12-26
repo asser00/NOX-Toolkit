@@ -244,8 +244,22 @@ public static class DebloatAndStartupService
         };
         using var proc = Process.Start(psi);
         if (proc == null) return string.Empty;
-        string output = await proc.StandardOutput.ReadToEndAsync();
-        await proc.WaitForExitAsync();
-        return output.Trim();
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        // Read stdout & stderr concurrently to prevent buffer deadlocks
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
+        var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
+        try
+        {
+            await proc.WaitForExitAsync(cts.Token);
+            string output = await stdoutTask;
+            _ = await stderrTask;
+            return output.Trim();
+        }
+        catch (OperationCanceledException)
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            return string.Empty;
+        }
     }
 }

@@ -1255,4 +1255,34 @@ public class Phase2LiveFeatureTests
             _output.WriteLine($"{d.DeviceName} | {d.FriendlyName} | WMI={d.SupportsWmiBrightness} DDC_B={d.SupportsDdcBrightness} DDC_C={d.SupportsDdcContrast} CurB={d.CurrentBrightnessPercent}%");
         }
     }
+
+    [Fact]
+    public void OsdFormatterNeedsNetworkDetectsNetworkMetrics()
+    {
+        var cfg = new OsdConfig();
+        cfg.ApplyPresetMinimal();
+        Assert.False(OsdFormatter.NeedsNetwork(cfg));
+
+        cfg.CustomLines.Add(new OsdLineConfig("NET", "#FFFFFF", [OsdMetricId.NetworkPing]));
+        Assert.True(OsdFormatter.NeedsNetwork(cfg));
+    }
+
+    [Fact]
+    public void NetworkPingServiceSupportsPauseAndSafeDispose()
+    {
+        using var ping = new NetworkPingService("127.0.0.1");
+        ping.Paused = true;
+        Assert.True(ping.Paused);
+        ping.Dispose();
+        ping.Dispose(); // Double-dispose must be safe
+    }
+
+    [Fact]
+    public void CpuForceLimiterDoubleDisposeIsSafe()
+    {
+        var limiter = new CpuForceLimiterService();
+        limiter.Dispose();
+        limiter.Dispose();
+        Assert.False(limiter.IsActive);
+    }
 }

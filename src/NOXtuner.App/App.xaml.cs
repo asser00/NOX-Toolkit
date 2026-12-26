@@ -40,6 +40,7 @@ public partial class App : System.Windows.Application
     private QuickSwitcherWindow? _quickSwitcher;
     private MainWindow? _mainWindow;
     private WinForms.NotifyIcon? _trayIcon;
+    private Drawing.Icon? _trayAppIcon;
     private DispatcherTimer? _pollTimer;
     private HwndSource? _hotkeySource;
     private double _lastGpuTempC;
@@ -105,13 +106,15 @@ public partial class App : System.Windows.Application
 
         _profiles.ActiveProfileChanged += p =>
         {
-            Dispatcher.Invoke(() =>
+            if (_exiting) return;
+            Dispatcher.BeginInvoke(() =>
             {
+                if (_exiting || _mainWindow == null) return;
                 _mainWindow.LoadActiveProfileIntoUi();
                 UpdatePollInterval(p.Osd.RefreshIntervalMs);
                 if (p.System.ApplyBrightnessOnSwitch)
                 {
-                    _ = ScreenBrightnessService.SetBrightnessAll(p.System.TargetBrightnessPercent);
+                    _ = Task.Run(() => ScreenBrightnessService.SetBrightnessAll(p.System.TargetBrightnessPercent));
                 }
                 if (p.System.ApplyPowerPlanOnSwitch && !string.IsNullOrWhiteSpace(p.System.TargetPowerPlanGuid))
                 {
@@ -123,7 +126,7 @@ public partial class App : System.Windows.Application
                         d => d.Name.Equals(p.System.TargetDisplayProfileName, StringComparison.OrdinalIgnoreCase));
                     if (dp != null)
                     {
-                        _ = ScreenBrightnessService.ApplyDisplayProfile(dp.TargetDisplayId, dp);
+                        _ = Task.Run(() => ScreenBrightnessService.ApplyDisplayProfile(dp.TargetDisplayId, dp));
                     }
                 }
                 if (p.System.ApplyCpuCapOnSwitch)
@@ -201,6 +204,12 @@ public partial class App : System.Windows.Application
         bool dashboardVisible = _mainWindow != null && _mainWindow.IsVisible && _mainWindow.WindowState != WindowState.Minimized;
         bool benchmarkActive = _benchmark?.IsRecording == true;
         var osd = _profiles.ActiveProfile.Osd;
+
+        // Pause background ICMP ping when nothing displays network metrics
+        if (_ping != null)
+        {
+            _ping.Paused = !dashboardVisible && !benchmarkActive && (!osd.OverlayVisible || !OsdFormatter.NeedsNetwork(osd));
+        }
 
         // Zero idle overhead when dashboard is hidden, OSD is off, and no benchmark is recording
         if (!dashboardVisible && !osd.OverlayVisible && !benchmarkActive && _fanCurve?.IsActive != true)
@@ -357,28 +366,27 @@ public partial class App : System.Windows.Application
         menu.Items.Add("Open NOX Toolkit", null, (_, _) => ShowMainWindow());
         menu.Items.Add("Toggle OSD", null, (_, _) => ToggleOverlay());
         var brightnessMenu = new WinForms.ToolStripMenuItem("Brightness");
-        brightnessMenu.DropDownItems.Add("Night (25%)", null, (_, _) => _ = ScreenBrightnessService.SetBrightnessAll(25));
-        brightnessMenu.DropDownItems.Add("Work (55%)", null, (_, _) => _ = ScreenBrightnessService.SetBrightnessAll(55));
-        brightnessMenu.DropDownItems.Add("Game (85%)", null, (_, _) => _ = ScreenBrightnessService.SetBrightnessAll(85));
-        brightnessMenu.DropDownItems.Add("Max (100%)", null, (_, _) => _ = ScreenBrightnessService.SetBrightnessAll(100));
+        brightnessMenu.DropDownItems.Add("Night (25%)", null, (_, _) => _ = Task.Run(() => ScreenBrightnessService.SetBrightnessAll(25)));
+        brightnessMenu.DropDownItems.Add("Work (55%)", null, (_, _) => _ = Task.Run(() => ScreenBrightnessService.SetBrightnessAll(55)));
+        brightnessMenu.DropDownItems.Add("Game (85%)", null, (_, _) => _ = Task.Run(() => ScreenBrightnessService.SetBrightnessAll(85)));
+        brightnessMenu.DropDownItems.Add("Max (100%)", null, (_, _) => _ = Task.Run(() => ScreenBrightnessService.SetBrightnessAll(100)));
         menu.Items.Add(brightnessMenu);
         menu.Items.Add("Trim Background RAM", null, (_, _) => _ = Task.Run(() => MemoryOptimizerService.TrimBackgroundProcesses(_etw?.ForegroundProcessId ?? 0)));
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitApplication());
 
-        Drawing.Icon? appIcon = null;
         try
         {
             if (!string.IsNullOrEmpty(Environment.ProcessPath))
             {
-                appIcon = Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath);
+                _trayAppIcon = Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath);
             }
         }
         catch { }
 
         _trayIcon = new WinForms.NotifyIcon
         {
-            Icon = appIcon ?? Drawing.SystemIcons.Application,
+            Icon = _trayAppIcon ?? Drawing.SystemIcons.Application,
             Text = "NOX Toolkit — Performance, Display & PC Care",
             ContextMenuStrip = menu,
             Visible = true
@@ -490,6 +498,7 @@ public partial class App : System.Windows.Application
         }
 
         try { _quickSwitcher?.Close(); } catch { }
+        try { _overlay?.Close(); } catch { }
         try { _ping?.Dispose(); } catch { }
 
         _hotkeySource?.RemoveHook(WndProc);
@@ -525,6 +534,8 @@ public partial class App : System.Windows.Application
             _trayIcon.Dispose();
             _trayIcon = null;
         }
+        _trayAppIcon?.Dispose();
+        _trayAppIcon = null;
 
         Shutdown();
     }

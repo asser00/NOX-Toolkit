@@ -2595,26 +2595,40 @@ public partial class MainWindow : Window
 
     private async void OnScanBloatwareClick(object sender, RoutedEventArgs e)
     {
-        DebloatStatusText.Text = "Scanning safe removable apps...";
-        var pkgs = await DebloatAndStartupService.GetInstalledOptionalBloatwareAsync();
-        _bloatCache.Clear();
-        BloatwareListBox.Items.Clear();
-        foreach (var p in pkgs)
+        try
         {
-            _bloatCache.Add(p);
-            BloatwareListBox.Items.Add($"{p.Name} — {p.Description}");
+            DebloatStatusText.Text = "Scanning safe removable apps...";
+            var pkgs = await DebloatAndStartupService.GetInstalledOptionalBloatwareAsync();
+            _bloatCache.Clear();
+            BloatwareListBox.Items.Clear();
+            foreach (var p in pkgs)
+            {
+                _bloatCache.Add(p);
+                BloatwareListBox.Items.Add($"{p.Name} — {p.Description}");
+            }
+            DebloatStatusText.Text = pkgs.Count > 0 ? $"Found {pkgs.Count} optional app(s)." : "No optional bloatware apps found.";
         }
-        DebloatStatusText.Text = pkgs.Count > 0 ? $"Found {pkgs.Count} optional app(s)." : "No optional bloatware apps found.";
+        catch (Exception ex)
+        {
+            DebloatStatusText.Text = $"Scan error: {ex.Message}";
+        }
     }
 
     private async void OnRemoveBloatwareClick(object sender, RoutedEventArgs e)
     {
-        int idx = BloatwareListBox.SelectedIndex;
-        if (idx < 0 || idx >= _bloatCache.Count) return;
-        var pkg = _bloatCache[idx];
-        var res = await DebloatAndStartupService.RemoveAppxPackageAsync(pkg.PackageFullName);
-        DebloatStatusText.Text = res.Message;
-        OnScanBloatwareClick(sender, e);
+        try
+        {
+            int idx = BloatwareListBox.SelectedIndex;
+            if (idx < 0 || idx >= _bloatCache.Count) return;
+            var pkg = _bloatCache[idx];
+            var res = await DebloatAndStartupService.RemoveAppxPackageAsync(pkg.PackageFullName);
+            DebloatStatusText.Text = res.Message;
+            OnScanBloatwareClick(sender, e);
+        }
+        catch (Exception ex)
+        {
+            DebloatStatusText.Text = $"Remove error: {ex.Message}";
+        }
     }
 
     private void OnExportBundleClick(object sender, RoutedEventArgs e)
@@ -2694,7 +2708,7 @@ public partial class MainWindow : Window
         {
             e.Cancel = true;
             Hide();
-            MemoryOptimizerService.TrimSelfWorkingSet();
+            _ = Task.Run(() => MemoryOptimizerService.TrimSelfWorkingSet(aggressiveGc: true));
             return;
         }
 

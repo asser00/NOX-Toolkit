@@ -14,6 +14,8 @@ public partial class QuickSwitcherWindow : Window
     private readonly Func<bool> _isCpuForceActive;
     private readonly Func<string> _toggleCpuForce;
     private readonly Action _toggleOsd;
+    private System.Windows.Threading.DispatcherTimer? _brightnessDebounce;
+    private int _pendingBrightness;
     private bool _suppress;
 
     private static readonly string[] FeaturedDisplayProfileNames =
@@ -141,11 +143,11 @@ public partial class QuickSwitcherWindow : Window
         _suppress = true;
         try
         {
-            var displays = ScreenBrightnessService.GetDisplays();
+            var displays = ScreenBrightnessService.DetectAllDisplays();
             if (displays.Count > 0)
             {
-                SliderQuickBrightness.Value = displays[0].CurrentPercent;
-                LblQuickBrightness.Text = $"{displays[0].CurrentPercent}%";
+                SliderQuickBrightness.Value = displays[0].CurrentBrightnessPercent;
+                LblQuickBrightness.Text = $"{displays[0].CurrentBrightnessPercent}%";
                 SliderQuickBrightness.IsEnabled = true;
             }
             else
@@ -163,15 +165,39 @@ public partial class QuickSwitcherWindow : Window
         if (_suppress || LblQuickBrightness == null) return;
         int pct = (int)Math.Round(SliderQuickBrightness.Value);
         LblQuickBrightness.Text = $"{pct}%";
-        _ = ScreenBrightnessService.SetBrightnessAll(pct);
+        _pendingBrightness = pct;
+
+        if (_brightnessDebounce == null)
+        {
+            _brightnessDebounce = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(75)
+            };
+            _brightnessDebounce.Tick += (_, _) =>
+            {
+                _brightnessDebounce.Stop();
+                int target = _pendingBrightness;
+                _ = Task.Run(() => ScreenBrightnessService.SetBrightnessAll(target));
+            };
+        }
+
+        _brightnessDebounce.Stop();
+        _brightnessDebounce.Start();
     }
 
     private void OnToggleOsdClick(object sender, RoutedEventArgs e) => _toggleOsd();
 
     private void OnTrimRamClick(object sender, RoutedEventArgs e)
     {
-        var r = MemoryOptimizerService.TrimBackgroundProcesses();
-        StatusText.Text = $"Freed ~{r.FreedMb:F0} MB";
+        StatusText.Text = "Trimming...";
+        Task.Run(() => MemoryOptimizerService.TrimBackgroundProcesses()).ContinueWith(t =>
+        {
+            if (t.IsFaulted) return;
+            var r = t.Result;
+            StatusText.Text = r.TrimmedProcesses > 0
+                ? $"Trimmed {r.TrimmedProcesses} apps — freed {r.FreedMb:F0} MB"
+                : "RAM already clean";
+        }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private void OnWindowKeyDown(object sender, System.Windows.Input.KeyEventArgs e)

@@ -17,8 +17,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>2.1.1</Version>
-    <InformationalVersion>2.1.1 — Multi-Screen Display Fix</InformationalVersion>
+    <Version>2.1.2</Version>
+    <InformationalVersion>2.1.2 — Aggressive Bug Hunt Hotfix</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

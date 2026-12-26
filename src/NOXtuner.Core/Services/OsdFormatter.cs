@@ -219,6 +219,22 @@ public static class OsdFormatter
         return (cpu, gpu, ram, proc);
     }
 
+    public static bool NeedsNetwork(OsdConfig config)
+    {
+        var lines = config.CustomLines is { Count: > 0 } ? config.CustomLines : OsdConfig.CreateDefaultLines();
+        foreach (var line in lines)
+        {
+            foreach (var m in line.Items)
+            {
+                if (m is OsdMetricId.NetworkPing or OsdMetricId.NetworkJitter or OsdMetricId.NetworkDownload or OsdMetricId.NetworkUpload)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public static OsdDisplayLines Format(TelemetrySnapshot snapshot, OsdConfig config)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
