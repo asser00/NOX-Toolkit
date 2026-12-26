@@ -23,6 +23,7 @@ public partial class HelpWindow : Window
         GpuManualText.Text = GpuManual;
         CpuManualText.Text = CpuManual;
         CareManualText.Text = CareManual;
+        NetworkManualText.Text = NetworkManual;
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
@@ -45,20 +46,23 @@ public partial class HelpWindow : Window
                 "• Automatic Detection: Watches for Steam, Epic, Riot, Xbox, GOG, EA, Ubisoft, Battle.net, Minecraft, Unreal Engine, custom games, or fullscreen 3D games (ETW ≥ 15 FPS) with 0% idle overhead.\n\n" +
                 "• What It Optimizes While You Play:\n" +
                 "  1. High CPU Priority + P-Cores (disables Windows EcoQoS on the game).\n" +
-                "  2. Background Noise Suppression (sets non-essential user apps to BelowNormal + Windows Efficiency Mode while protecting OS, audio, GPU drivers, anti-cheat & your Keep-Unthrottled apps like Discord/OBS).\n" +
-                "  3. Idle RAM Trim on game launch.\n" +
-                "  4. Fastest available Power Plan (Ultimate / AMD Ryzen High Performance / High Performance) + 100% CPU (respects Thermal Guard safety if hot).\n" +
-                "  5. High-Resolution 1 ms Windows Timer for smoother frame pacing and higher 1% lows.\n\n" +
+                "  2. High-Performance dGPU (GpuPreference=2) + native Windows Game Mode (AutoGameModeEnabled = 1).\n" +
+                "  3. Background Noise Suppression (sets non-essential user apps to BelowNormal + Windows Efficiency Mode while protecting OS, audio, GPU drivers, anti-cheat & your Keep-Unthrottled apps like Discord/OBS; drops NOX Toolkit itself to BelowNormal).\n" +
+                "  4. Idle RAM Trim on game launch.\n" +
+                "  5. Fastest available Power Plan (Ultimate / AMD Ryzen High Performance / High Performance) + 100% CPU (respects Thermal Guard safety if hot).\n" +
+                "  6. High-Resolution 1 ms Windows Timer for smoother frame pacing and higher 1% lows.\n\n" +
                 "• Running Apps Picker: Manually boost any running app with one click or add it permanently to your Extra Custom Games list.\n" +
                 "• Level-2 Zero-Overhead Gaming Focus & SwapGuard (100% Auto-Undo + Crash Recovery): Automatically suspends NOX Toolkit's heavy background monitors (Per-App Network ETW, Taskbar/Floating speed widgets, Auto-RAM scans, Display Schedule), safely pauses running Windows Search (WSearch) & Windows Update transfers (BITS / DoSvc), runs Swap-Safe Physical Page Combining + Standby Purge, pulls your active game's memory out of pagefile.sys back into fast physical RAM (PrefetchVirtualMemory with a strict 2.5 GB RAM safety reserve), and optionally freezes OR gracefully closes & auto-relaunches selected heavy apps (freeing real Commit Charge / swap) + shuts down idle WSL2 (vmmem) — then restores 100% of services, apps, priorities, power plan & timer the second the game exits (or on next startup if power was lost)."
             ),
             "Network" => (
-                "Network Tab — Live Speed, Persistent Traffic & Per-App Initiator Monitor",
+                "Network Tab — Live Speed, Forensics, Force Cut & Period Analytics",
                 "Replaces TrafficMonitor + AppNetworkCounter + Process Hacker network tracking in one ultra-light view:\n\n" +
-                "• Live Speed & Persistent Totals: Real-time 64-bit Download/Upload speed (toggle MB/s ↔ Mbps), Peak speeds, Session, Today, Monthly, 30-Day history, and All-Time totals saved safely across reboots — plus an optional Daily Data Cap warning.\n\n" +
-                "• Floating Speed Pill: Enable a compact draggable always-on-top desktop speed bar (auto-hides during gameplay when enabled).\n\n" +
-                "• Per-App Usage & 'What Initiated This App': Uses anti-cheat-safe Windows Kernel ETW (zero custom drivers). Merges multi-process apps (like Chrome/Edge) while splitting svchost.exe by exact Windows Service name (e.g., Delivery Optimization / Windows Update). Select any app to inspect its full Parent → Child launch chain, command line, publisher, and live TCP/UDP remote IPs & domains.\n\n" +
-                "• Quick Actions: Throttle (BelowNormal + EcoQoS), Freeze / Resume process, 1-Click reversible Windows Firewall Block/Unblock, BSOD-safe End Task, Open File Location, and Export CSV. Automatically pauses during Gaming Mode for 0% in-game overhead!"
+                "• Exact Hardware-NIC Accuracy & Decimal SI Units: Uses Win32 GetIfTable2 (zero NDIS filter inflation — matches Windows Task Manager byte-for-byte) with Decimal SI units (1 KB = 1,000 B, 1 MB = 1,000 KB, 1 GB = 1,000 MB) and 1-click MB/s ↔ Mbps toggle.\n\n" +
+                "• Native Taskbar Monitor & Floating Speed Pill: Dock a two-line ↑ Up / ↓ Down + Total Traffic (TODAY or SESSION) widget right beside the Windows system tray, or use the draggable Floating Speed Pill (both auto-hide in games).\n\n" +
+                "• Per-App ETW Usage & 'What Initiated This App': Anti-cheat-safe Kernel ETW merges multi-process apps while splitting svchost.exe by exact Windows Service (e.g., Delivery Optimization DoSvc, Windows Update). Select any row to see Owner Account, Elevation, Start Time, Parent → Child launch chain, service config, and live remote TCP/UDP connections — with Copy Info, Copy IP, Copy All & right-click menus.\n\n" +
+                "• 'I Wanna Know More' Deep Forensic Inspector (Double-Click or Button): Opens a full selectable report showing Stored By, Requested By, live Delivery Optimization / BITS SourceURL + Progress % + P2P vs HTTP mode, grouped reverse-DNS connections (IP:Port (host) × N), WinVerifyTrust Authenticode Signature, Memory (Working Set + Private), CPU/Threads/Handles, and exact Disk Read/Write I/O.\n\n" +
+                "• Force Cut, Firewall Block & Stop Service: 'Cut Net' kills live IPv4 TCP sockets in < 1 ms (SetTcpEntry); 'Block Net' creates reversible app or service-scoped (service=DoSvc) Windows Firewall rules + cuts live sockets; 'Block IP' blocks any remote IP; 'Stop Service / End Task' cleanly stops non-core Windows services or apps.\n\n" +
+                "• 100% Persistence & Period History: Saves Session, Peaks, Per-App totals, and selectable Per Hour / Per Day / Per Week / Per Month usage & real ETW connection counts across restarts."
             ),
             "Set My PC" => (
                 "Set My PC Tab — 9 One-Click Modes",
@@ -84,7 +88,7 @@ public partial class HelpWindow : Window
                 "• Max Lines: Limit total rows shown (Auto or 1–12).\n" +
                 "• Items / Line (Wrap): Automatically wrap any line into multiple aligned rows if it exceeds your chosen count.\n" +
                 "• Separator: Switch between Pipe ( | ), Dot ( • ), Slash ( / ), or Space.\n" +
-                "• Line & Item Editor: Add/remove/reorder rows, set custom Labels (CPU, GPU, RAM), pick per-line colors, and choose from all 27 live metrics (including Network Ping, Jitter, Download & Upload MB/s).\n" +
+                "• Line & Item Editor: Add/remove/reorder rows, set custom Labels (CPU, GPU, RAM), pick per-line colors, switch Vertical Stacked vs Horizontal Bar, enable Dynamic Thermal Colors (< 70°C / 70–81°C / ≥ 82°C), and choose from all 28 live metrics (including Ping, Jitter, Download/Upload speed, Session/Today traffic, and Top App) with Live OSD Preview.\n" +
                 "• Performance Mode:\n" +
                 "  - Light: 1000 ms refresh, no shadow/graph/border (lowest overhead).\n" +
                 "  - Balanced: 500 ms refresh, crisp shadow & graph.\n" +
@@ -115,7 +119,7 @@ public partial class HelpWindow : Window
                 "• Windows Pagefile Policy: View/set System Managed vs Fixed Cap (4–32 GB) and ClearPageFileAtShutdown (requires Admin; reboot to apply).\n\n" +
                 "• PC Cleaner, Safe Debloater & Startup Manager: Dry-run preview before deleting temp/cache files, create a System Restore Point, toggle reversible tweaks, manage HKCU+HKLM startup apps, and remove optional bloatware safely."
             ),
-            "System & Display" => (
+            "System & Display" or "Display & Power" => (
                 "System & Display Tab — Multi-Screen Display Studio, Power Plans & Thermal Guard",
                 "• Multi-Screen Display Studio:\n" +
                 "  - Auto-Detects all connected monitors (internal laptop panels + external displays). Click 'Detect Screens' anytime after plugging in a monitor.\n" +
@@ -139,7 +143,7 @@ public partial class HelpWindow : Window
             ),
             _ => (
                 "NOX Toolkit Overview",
-                "Use the tabs at the top to monitor hardware (Dashboard), switch your PC between 9 task presets (Set My PC), cap CPU power from 30–100% (CPU Performance), customize every line of your overlay (OSD Layout), tune/undervolt your GPU (GPU Tuning), manage brightness/power/RAM (System & Display), and automate profiles (Profiles)."
+                "Use the grouped Left Sidebar to monitor hardware (Dashboard, Network, OSD Layout), boost & tune performance (Game Booster, Set My PC, CPU Performance, GPU Tuning), and manage system health (Display & Power, PC Care, Profiles)."
             )
         };
     }
@@ -183,7 +187,11 @@ public partial class HelpWindow : Window
         "• 100% (Aggressive): Full speed for heavy CPU games, compiling code, or 3D rendering.\n\n" +
         "3. UNDERCLOCK / COOLING VS UNDERVOLT\n" +
         "• On older Intel laptops (like i7-7700HQ), lowering Max % or turning Turbo Boost to Disabled/Efficient Enabled immediately reduces voltage and heat automatically because higher boost multipliers require exponentially higher voltage.\n" +
-        "• Keep vents unobstructed, elevate the rear of laptops by 1–2 cm, and clean dust filters every 6–12 months.";
+        "• Keep vents unobstructed, elevate the rear of laptops by 1–2 cm, and clean dust filters every 6–12 months.\n\n" +
+        "4. BILL2-STYLE AUTO CPU-HOG GUARD & PER-APP AFFINITY RULES\n" +
+        "• Strictly opt-in (0% idle overhead when OFF). Enable Auto CPU-Hog Guard in the CPU Performance tab or click 'Throttle Hogs Now' anytime.\n" +
+        "• When a background app pegs CPU above your threshold (e.g. 25%) for several seconds, NOX automatically drops it to BelowNormal + Eco Mode and restores it once calm — while protecting your active foreground window, active games, OS services, and anti-cheat.\n" +
+        "• Use Per-App Rules to permanently cap heavy background apps (like browsers or updaters) to fewer CPU cores so they can never cause micro-stutters during gaming or work.";
 
     private const string CareManual =
         "RAM, DATA, BROWSER & PC CARE GUIDE\n" +
@@ -203,5 +211,28 @@ public partial class HelpWindow : Window
         "• Back up important projects/saves to a second drive or cloud storage.\n\n" +
         "4. STARTUP & BACKGROUND HYGIENE\n" +
         "• Disable launchers, updaters, and chat apps you don't need at boot.\n" +
-        "• Use the 'Set My PC' tab to switch cleanly between Gaming, Work, Programming, Movie, and Battery modes so your PC only uses maximum power when you actually need it.";
+        "• Use the 'Set My PC' tab to switch cleanly between Gaming, Work, Programming, Movie, and Battery modes so your PC only uses maximum power when you actually need it.\n\n" +
+        "5. SWAPGUARD, WORKING SET VS PRIVATE MEMORY & PER-PROCESS RAM CAPS\n" +
+        "• Working Set = memory currently sitting in fast physical RAM. Private Memory = total private RAM an app has reserved (physical RAM + paged out in pagefile.sys).\n" +
+        "• Estimated Paged-Out (Swap) = Max(0, Private − Working Set). Click 'Sort: Swap' in PC Care to spot apps bloating pagefile.sys.\n" +
+        "• 'Swap-Safe Purge' combines duplicate physical pages + clears non-dirty Standby cache WITHOUT pushing active games into pagefile.sys. 'Deep Clean' adds File Cache & Modified List flushing for manual use.\n" +
+        "• Per-Process RAM Cap (128 MB – 8 GB): Soft Cap (recommended) keeps an app's resident RAM trimmed safely; Hard Job Cap strictly blocks runaway memory leaks. All caps release automatically when NOX Toolkit exits.";
+
+    private const string NetworkManual =
+        "NETWORK MONITORING, FORENSICS & FIREWALL GUIDE\n" +
+        "══════════════════════════════════════════════\n\n" +
+        "1. WHY SPEEDS MATCH TASK MANAGER (GETIFTABLE2 + SI UNITS)\n" +
+        "• NOX Toolkit reads hardware NIC counters directly via Win32 GetIfTable2, filtering out duplicate NDIS LightWeight Filters (WFP/QoS/Killer) so speeds are 100% accurate.\n" +
+        "• Internet units use Decimal SI (1 KB = 1,000 B, 1 MB = 1,000 KB, 1 GB = 1,000 MB). Click 'Units: MB/s' anytime to switch between MB/s and Mbps.\n\n" +
+        "2. FINDING OUT WHAT IS USING YOUR INTERNET\n" +
+        "• Open the Network tab — the Per-App table splits svchost.exe by exact Windows Service (e.g., Delivery Optimization DoSvc or Windows Update) and shows who launched every app.\n" +
+        "• Double-click any row (or click 'I Wanna Know More') to open the Deep Forensic Inspector: see Stored By, Requested By, live download SourceURL & Progress %, Authenticode Signature, grouped reverse-DNS connections, Memory, CPU, and exact Disk Write I/O.\n\n" +
+        "3. STOPPING UNWANTED TRAFFIC SAFELY\n" +
+        "• Cut Net: Immediately terminates live IPv4 TCP connections (SetTcpEntry) so downloads drop to 0 KB/s in < 1 ms.\n" +
+        "• Block Net: Adds a 1-click reversible Windows Firewall rule (including service-scoped rules like service=DoSvc) AND cuts live sockets.\n" +
+        "• Block IP: Select any remote IP in Active Remote Connections and block just that server.\n" +
+        "• Stop Service / End Task: Cleanly stops non-core background services (DoSvc, BITS, wuauserv, WSearch) without touching critical OS/network/security services.\n\n" +
+        "4. PERSISTENCE & PERIOD HISTORY\n" +
+        "• All Session, Today, Peak, Per-App totals, and connection counts are saved automatically across restarts (traffic_stats.json & per_app_network.json).\n" +
+        "• Switch between Per Hour, Per Day, Per Week, and Per Month in Usage & Connections History to track long-term bandwidth and active TCP connection spikes.";
 }

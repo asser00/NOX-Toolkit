@@ -20,7 +20,7 @@
 
         <StackPanel Grid.Row="0" Margin="0,0,0,10">
             <TextBlock Text="NOX Toolkit — Help &amp; Optimization Manuals" FontSize="19" FontWeight="Bold"/>
-            <TextBlock Text="Plain-English explanations for every tab, safe GPU overclocking &amp; undervolting, CPU locking, RAM care, and PC maintenance." FontSize="12" Foreground="{StaticResource TextMuted}" Margin="0,3,0,0"/>
+            <TextBlock Text="Plain-English explanations for every tab, safe GPU overclocking &amp; undervolting, CPU locking &amp; hog guard, SwapGuard RAM care, and Network forensics." FontSize="12" Foreground="{StaticResource TextMuted}" Margin="0,3,0,0"/>
         </StackPanel>
 
         <TabControl x:Name="HelpTabs" Grid.Row="1" Background="Transparent" BorderThickness="0">
@@ -51,10 +51,18 @@
                 </ScrollViewer>
             </TabItem>
 
-            <TabItem Header="RAM, Data &amp; PC Care">
+            <TabItem Header="RAM, Swap &amp; PC Care">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,10,6,0">
                     <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="16">
                         <TextBlock x:Name="CareManualText" TextWrapping="Wrap" FontSize="12.8" LineHeight="20.5" Foreground="{StaticResource TextPrimary}"/>
+                    </Border>
+                </ScrollViewer>
+            </TabItem>
+
+            <TabItem Header="Network &amp; Forensics">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,10,6,0">
+                    <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="16">
+                        <TextBlock x:Name="NetworkManualText" TextWrapping="Wrap" FontSize="12.8" LineHeight="20.5" Foreground="{StaticResource TextPrimary}"/>
                     </Border>
                 </ScrollViewer>
             </TabItem>
