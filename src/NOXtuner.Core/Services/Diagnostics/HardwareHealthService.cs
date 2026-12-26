@@ -33,29 +33,55 @@ public static class HardwareHealthService
     {
         try
         {
-            uint design = 0;
-            uint full = 0;
+            var designedByInstance = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+            var fullByInstance = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
 
-            using (var s1 = new ManagementObjectSearcher(@"root\WMI", "SELECT DesignedCapacity FROM BatteryStaticData"))
+            using (var s1 = new ManagementObjectSearcher(@"root\WMI", "SELECT InstanceName, DesignedCapacity FROM BatteryStaticData"))
             using (var r1 = s1.Get())
             {
                 foreach (ManagementObject obj in r1)
                 {
-                    try { design = Convert.ToUInt32(obj["DesignedCapacity"] ?? 0u); }
+                    try
+                    {
+                        string inst = obj["InstanceName"]?.ToString() ?? string.Empty;
+                        uint val = Convert.ToUInt32(obj["DesignedCapacity"] ?? 0u);
+                        if (val > 0) designedByInstance[inst] = val;
+                    }
                     finally { obj.Dispose(); }
-                    if (design > 0) break;
                 }
             }
 
-            using (var s2 = new ManagementObjectSearcher(@"root\WMI", "SELECT FullChargedCapacity FROM BatteryFullChargedCapacity"))
+            using (var s2 = new ManagementObjectSearcher(@"root\WMI", "SELECT InstanceName, FullChargedCapacity FROM BatteryFullChargedCapacity"))
             using (var r2 = s2.Get())
             {
                 foreach (ManagementObject obj in r2)
                 {
-                    try { full = Convert.ToUInt32(obj["FullChargedCapacity"] ?? 0u); }
+                    try
+                    {
+                        string inst = obj["InstanceName"]?.ToString() ?? string.Empty;
+                        uint val = Convert.ToUInt32(obj["FullChargedCapacity"] ?? 0u);
+                        if (val > 0) fullByInstance[inst] = val;
+                    }
                     finally { obj.Dispose(); }
-                    if (full > 0) break;
                 }
+            }
+
+            uint design = 0;
+            uint full = 0;
+            foreach (var kv in designedByInstance)
+            {
+                if (fullByInstance.TryGetValue(kv.Key, out uint f) && f > 0)
+                {
+                    design += kv.Value;
+                    full += f;
+                }
+            }
+
+            // Fallback if WMI InstanceNames didn't match but single entries exist
+            if ((design == 0 || full == 0) && designedByInstance.Count > 0 && fullByInstance.Count > 0)
+            {
+                design = designedByInstance.Values.First();
+                full = fullByInstance.Values.First();
             }
 
             if (design == 0 || full == 0)

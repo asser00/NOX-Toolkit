@@ -23,6 +23,19 @@ public sealed class RazerBladeHidFanController : IDisposable
     private const byte CommandIdSetFanRpm = 0x01;
     private const byte CommandIdGetFanRpm = 0x81;
 
+    private static readonly HashSet<ushort> KnownRazerBladePids =
+    [
+        0x0116, 0x0117, 0x0118, 0x011A, 0x011C,
+        0x0205, 0x0209, 0x020F, 0x0210, 0x0214, 0x0217, 0x0220, 0x0224, 0x0225, 0x0226, 0x0227,
+        0x0232, 0x0233, 0x0234, 0x0235, 0x0236, 0x0237, 0x0238, 0x0239, 0x023A, 0x023B, 0x023C, 0x023D, 0x023E, 0x023F,
+        0x0240, 0x0241, 0x0243, 0x0245, 0x0246, 0x024A, 0x024C, 0x024D, 0x024E, 0x024F, 0x0250, 0x0253, 0x0255, 0x0256,
+        0x0257, 0x0258, 0x0259, 0x025A, 0x025B, 0x025C, 0x025D, 0x025E, 0x0264, 0x0265, 0x0268, 0x0269, 0x026A, 0x026B,
+        0x026D, 0x026E, 0x026F, 0x0270, 0x0271, 0x0276, 0x0277, 0x0279, 0x027A, 0x027B, 0x0282, 0x0283, 0x0284, 0x0285,
+        0x0286, 0x0287, 0x0288, 0x0289, 0x028A, 0x028B, 0x028C, 0x028D, 0x028F, 0x0290, 0x0292, 0x0293, 0x0294, 0x0295,
+        0x0296, 0x029E, 0x029F, 0x02A0, 0x02A2, 0x02A3, 0x02A4, 0x02A5, 0x02A6, 0x02A7, 0x02AA, 0x02AB, 0x02B4, 0x02B5,
+        0x02B6, 0x02B7, 0x02B8, 0x02BC, 0x02BD
+    ];
+
     private readonly object _ioLock = new();
     private string? _devicePath;
     private ushort _productId;
@@ -82,13 +95,14 @@ public sealed class RazerBladeHidFanController : IDisposable
 
                         var attrs = new HiddAttributes { Size = Marshal.SizeOf<HiddAttributes>() };
                         if (!HidD_GetAttributes(handle, ref attrs)) continue;
-                        if (attrs.VendorID != RazerVendorId) continue;
+                        if (attrs.VendorID != RazerVendorId || !KnownRazerBladePids.Contains(attrs.ProductID)) continue;
 
                         if (!HidD_GetPreparsedData(handle, out IntPtr preparsed)) continue;
                         try
                         {
                             if (HidP_GetCaps(preparsed, out var caps) != HidpStatusSuccess) continue;
-                            if (caps.FeatureReportByteLength >= ReportLength)
+                            if (caps.FeatureReportByteLength >= ReportLength &&
+                                ProbeFanEc(path, caps.FeatureReportByteLength))
                             {
                                 _devicePath = path;
                                 _productId = attrs.ProductID;
@@ -183,10 +197,11 @@ public sealed class RazerBladeHidFanController : IDisposable
 
         lock (_ioLock)
         {
+            if (_disposed) return null;
             try
             {
                 var req = BuildRazerReport(CommandClassFan, CommandIdGetFanRpm, 0x03, [0x01, fanZone, 0x00]);
-                var resp = SendAndReceive(req);
+                var resp = SendAndReceive(_devicePath, FeatureReportLength, req);
                 if (resp == null || resp.Length < ReportLength) return null;
 
                 // Status byte at buf[1] == 0x02 indicates success; RPM sits at args[2] * 100 or big-endian [11..12]
@@ -217,25 +232,32 @@ public sealed class RazerBladeHidFanController : IDisposable
 
         lock (_ioLock)
         {
+            if (_disposed) return TuningResult.Fail("Razer HID fan controller has been disposed.");
             try
             {
                 // 1) Switch EC fan mode to Manual (0x01) for both fan zones
                 var mode1 = BuildRazerReport(CommandClassFan, CommandIdSetFanMode, 0x03, [0x01, 0x01, 0x01]);
                 var mode2 = BuildRazerReport(CommandClassFan, CommandIdSetFanMode, 0x03, [0x01, 0x02, 0x01]);
-                if (!SendOnly(mode1))
+                if (!SendVerified(mode1))
                 {
-                    return TuningResult.Fail("Razer EC rejected manual fan mode command.");
+                    return TuningResult.Fail("Razer EC rejected manual fan mode command (zone 1).");
                 }
-                _ = SendOnly(mode2);
+                if (!SendVerified(mode2))
+                {
+                    return TuningResult.Fail("Razer EC rejected manual fan mode command (zone 2).");
+                }
 
                 // 2) Set target RPM (both fan zones stay balanced for safe laptop cooling)
                 var set1 = BuildRazerReport(CommandClassFan, CommandIdSetFanRpm, 0x03, [0x01, 0x01, rpmArg]);
                 var set2 = BuildRazerReport(CommandClassFan, CommandIdSetFanRpm, 0x03, [0x01, 0x02, rpmArg]);
-                if (!SendOnly(set1))
+                if (!SendVerified(set1))
                 {
-                    return TuningResult.Fail("Razer EC rejected fan RPM command.");
+                    return TuningResult.Fail("Razer EC rejected fan RPM command (zone 1).");
                 }
-                _ = SendOnly(set2);
+                if (!SendVerified(set2))
+                {
+                    return TuningResult.Fail("Razer EC rejected fan RPM command (zone 2).");
+                }
 
                 _manualActive = true;
                 StatusMessage = $"Razer Blade EC: {Math.Clamp(percent, SafeMinPercent, SafeMaxPercent)}% (~{targetRpm} RPM)";
@@ -257,39 +279,81 @@ public sealed class RazerBladeHidFanController : IDisposable
 
         lock (_ioLock)
         {
-            try
-            {
-                var auto1 = BuildRazerReport(CommandClassFan, CommandIdSetFanMode, 0x03, [0x01, 0x01, 0x00]);
-                var auto2 = BuildRazerReport(CommandClassFan, CommandIdSetFanMode, 0x03, [0x01, 0x02, 0x00]);
-                bool ok = SendOnly(auto1);
-                _ = SendOnly(auto2);
-                _manualActive = false;
-                StatusMessage = ok ? "Auto (Razer EC Controlled)" : "Razer EC auto restore failed.";
-                return ok ? TuningResult.Ok(StatusMessage) : TuningResult.Fail(StatusMessage);
-            }
-            catch (Exception ex)
-            {
-                return TuningResult.Fail($"Razer EC auto restore error: {ex.Message}");
-            }
+            if (_disposed) return TuningResult.Ok("EC Auto already restored.");
+            return SetFanAutoUnlocked();
         }
     }
 
-    private bool SendOnly(byte[] report)
+    private TuningResult SetFanAutoUnlocked()
     {
-        using var handle = OpenHidDevice(_devicePath!);
-        if (handle == null || handle.IsInvalid) return false;
-        return HidD_SetFeature(handle, report, report.Length);
+        try
+        {
+            var auto1 = BuildRazerReport(CommandClassFan, CommandIdSetFanMode, 0x03, [0x01, 0x01, 0x00]);
+            var auto2 = BuildRazerReport(CommandClassFan, CommandIdSetFanMode, 0x03, [0x01, 0x02, 0x00]);
+            bool ok1 = SendVerified(auto1);
+            bool ok2 = SendVerified(auto2);
+            bool ok = ok1 && ok2;
+            if (ok) _manualActive = false;
+            StatusMessage = ok ? "Auto (Razer EC Controlled)" : "Razer EC auto restore failed.";
+            return ok ? TuningResult.Ok(StatusMessage) : TuningResult.Fail(StatusMessage);
+        }
+        catch (Exception ex)
+        {
+            return TuningResult.Fail($"Razer EC auto restore error: {ex.Message}");
+        }
     }
 
-    private byte[]? SendAndReceive(byte[] report)
+    private static bool ProbeFanEc(string devicePath, int featureReportLen)
     {
-        using var handle = OpenHidDevice(_devicePath!);
+        try
+        {
+            var req = BuildRazerReport(CommandClassFan, CommandIdGetFanRpm, 0x03, [0x01, 0x01, 0x00]);
+            var resp = SendAndReceive(devicePath, featureReportLen, req);
+            return resp != null && resp.Length >= ReportLength && resp[1] == 0x02;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private bool SendVerified(byte[] report)
+    {
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var resp = SendAndReceive(_devicePath!, FeatureReportLength, report);
+            if (resp != null && resp.Length >= ReportLength)
+            {
+                if (resp[1] == 0x02) return true;
+                if (resp[1] == 0x01)
+                {
+                    Thread.Sleep(25);
+                    continue;
+                }
+            }
+            return false;
+        }
+        return false;
+    }
+
+    private static byte[]? SendAndReceive(string devicePath, int featureReportLen, byte[] report)
+    {
+        int bufLen = Math.Max(ReportLength, featureReportLen);
+        byte[] tx = report.Length == bufLen ? report : ResizeReport(report, bufLen);
+        using var handle = OpenHidDevice(devicePath);
         if (handle == null || handle.IsInvalid) return null;
-        if (!HidD_SetFeature(handle, report, report.Length)) return null;
+        if (!HidD_SetFeature(handle, tx, tx.Length)) return null;
         Thread.Sleep(25);
-        var resp = new byte[ReportLength];
+        var resp = new byte[bufLen];
         resp[0] = 0x00;
         return HidD_GetFeature(handle, resp, resp.Length) ? resp : null;
+    }
+
+    private static byte[] ResizeReport(byte[] source, int targetLen)
+    {
+        var buf = new byte[targetLen];
+        Array.Copy(source, buf, Math.Min(source.Length, targetLen));
+        return buf;
     }
 
     private static SafeFileHandle? OpenHidDevice(string path)
@@ -310,13 +374,18 @@ public sealed class RazerBladeHidFanController : IDisposable
         return handle.IsInvalid ? null : handle;
     }
 
-    public void Dispose()
+    public void Dispose() => Dispose(restoreAuto: true);
+
+    public void Dispose(bool restoreAuto)
     {
-        if (_disposed) return;
-        _disposed = true;
-        if (_manualActive)
+        lock (_ioLock)
         {
-            _ = SetFanAuto();
+            if (_disposed) return;
+            _disposed = true;
+            if (restoreAuto && _manualActive && IsSupported && !string.IsNullOrEmpty(_devicePath))
+            {
+                _ = SetFanAutoUnlocked();
+            }
         }
     }
 

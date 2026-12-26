@@ -837,14 +837,28 @@ public partial class MainWindow : Window
 
     private void OnOpenBenchmarksFolderClick(object sender, RoutedEventArgs e)
     {
-        Directory.CreateDirectory(_store.BenchmarksDirectory);
-        Process.Start(new ProcessStartInfo("explorer.exe", _store.BenchmarksDirectory) { UseShellExecute = true });
+        try
+        {
+            Directory.CreateDirectory(_store.BenchmarksDirectory);
+            Process.Start(new ProcessStartInfo("explorer.exe", _store.BenchmarksDirectory) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            FooterStatusText.Text = $"Could not open benchmarks folder: {ex.Message}";
+        }
     }
 
     private void OnOpenConfigFolderClick(object sender, RoutedEventArgs e)
     {
-        Directory.CreateDirectory(_store.ConfigDirectory);
-        Process.Start(new ProcessStartInfo("explorer.exe", _store.ConfigDirectory) { UseShellExecute = true });
+        try
+        {
+            Directory.CreateDirectory(_store.ConfigDirectory);
+            Process.Start(new ProcessStartInfo("explorer.exe", _store.ConfigDirectory) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            FooterStatusText.Text = $"Could not open config folder: {ex.Message}";
+        }
     }
 
     private void PopulateAddMetricCombo()
@@ -1580,6 +1594,7 @@ public partial class MainWindow : Window
     {
         double plotW = FanCurveCanvas.ActualWidth - FanPlotMarginLeft - FanPlotMarginRight;
         double plotH = FanCurveCanvas.ActualHeight - FanPlotMarginTop - FanPlotMarginBottom;
+        if (plotW <= 1 || plotH <= 1) return;
         var pos = e.GetPosition(FanCurveCanvas);
 
         for (int i = 0; i < _tuning.FanCurvePoints.Count; i++)
@@ -1602,6 +1617,7 @@ public partial class MainWindow : Window
 
         double plotW = FanCurveCanvas.ActualWidth - FanPlotMarginLeft - FanPlotMarginRight;
         double plotH = FanCurveCanvas.ActualHeight - FanPlotMarginTop - FanPlotMarginBottom;
+        if (plotW <= 1 || plotH <= 1) return;
         var pos = e.GetPosition(FanCurveCanvas);
 
         double temp = TempMin + Math.Clamp((pos.X - FanPlotMarginLeft) / plotW, 0, 1) * (TempMax - TempMin);
@@ -2165,6 +2181,7 @@ public partial class MainWindow : Window
 
         _profiles.Save();
         RefreshDisplayProfilesCombo();
+        RefreshProfileDisplayCombo(_systemCfg.TargetDisplayProfileName);
         for (int i = 0; i < ComboDisplayProfiles.Items.Count; i++)
         {
             if (ComboDisplayProfiles.Items[i] is ComboBoxItem ci && string.Equals(ci.Content?.ToString(), profileName, StringComparison.OrdinalIgnoreCase))
@@ -2188,6 +2205,7 @@ public partial class MainWindow : Window
             _profiles.Settings.DisplayProfiles.Remove(dp);
             _profiles.Save();
             RefreshDisplayProfilesCombo();
+            RefreshProfileDisplayCombo(_systemCfg.TargetDisplayProfileName);
             TxtDisplayProfileName.Text = string.Empty;
             BrightnessStatusText.Text = $"Deleted display profile '{dp.Name}'.";
         }
@@ -2377,29 +2395,43 @@ public partial class MainWindow : Window
 
     private void RefreshHealthUi()
     {
-        var bat = HardwareHealthService.ReadBatteryHealth();
-        BatteryHealthText.Text = bat.HasBattery
-            ? $"Battery: {bat.HealthPercent:F0}% health ({bat.WearPercent:F0}% wear)  |  {bat.FullChargeCapacityMwh}/{bat.DesignCapacityMwh} mWh"
-            : "Battery: Desktop / Not detected";
+        BatteryHealthText.Text = "Battery: Reading...";
+        DiskHealthText.Text = "Storage: Reading...";
 
-        var disks = HardwareHealthService.ReadDiskHealth();
-        var smart = HardwareHealthService.ReadStorageSmart();
-        var lines = new List<string>();
-        if (disks.Count > 0)
+        Task.Run(() =>
         {
-            lines.Add(string.Join("   •   ", disks.Select(d =>
-                $"{d.DriveName} {d.FreeGb:F0}/{d.TotalGb:F0} GB free ({d.FreePercent:F0}%)" + (d.IsLowSpace ? " [LOW]" : ""))));
-        }
-        if (smart.Count > 0)
-        {
-            lines.Add("SMART: " + string.Join("   •   ", smart.Select(s =>
+            var bat = HardwareHealthService.ReadBatteryHealth();
+            var disks = HardwareHealthService.ReadDiskHealth();
+            var smart = HardwareHealthService.ReadStorageSmart();
+
+            string batText = bat.HasBattery
+                ? $"Battery: {bat.HealthPercent:F0}% health ({bat.WearPercent:F0}% wear)  |  {bat.FullChargeCapacityMwh}/{bat.DesignCapacityMwh} mWh"
+                : "Battery: Desktop / Not detected";
+
+            var lines = new List<string>();
+            if (disks.Count > 0)
             {
-                string t = s.TempCelsius.HasValue ? $"{s.TempCelsius}°C" : "--°C";
-                string w = s.WearPercent.HasValue ? $"Wear {s.WearPercent}%" : "Health OK";
-                return $"{s.DriveName} ({t}, {w}{(s.PredictFailure ? " [WARN]" : "")})";
-            })));
-        }
-        DiskHealthText.Text = lines.Count > 0 ? string.Join("\n", lines) : "Storage: Unavailable";
+                lines.Add(string.Join("   •   ", disks.Select(d =>
+                    $"{d.DriveName} {d.FreeGb:F0}/{d.TotalGb:F0} GB free ({d.FreePercent:F0}%)" + (d.IsLowSpace ? " [LOW]" : ""))));
+            }
+            if (smart.Count > 0)
+            {
+                lines.Add("SMART: " + string.Join("   •   ", smart.Select(s =>
+                {
+                    string t = s.TempCelsius.HasValue ? $"{s.TempCelsius}°C" : "--°C";
+                    string w = s.WearPercent.HasValue ? $"Wear {s.WearPercent}%" : "Health OK";
+                    return $"{s.DriveName} ({t}, {w}{(s.PredictFailure ? " [WARN]" : "")})";
+                })));
+            }
+            string diskText = lines.Count > 0 ? string.Join("\n", lines) : "Storage: Unavailable";
+            return (batText, diskText);
+        }).ContinueWith(t =>
+        {
+            if (t.IsFaulted) return;
+            var (batText, diskText) = t.Result;
+            BatteryHealthText.Text = batText;
+            DiskHealthText.Text = diskText;
+        }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private void RefreshScheduleUi()
@@ -2486,9 +2518,15 @@ public partial class MainWindow : Window
         RefreshTopRamUi();
     }
 
-    private void OnScanCleanClick(object sender, RoutedEventArgs e)
+    private void OnScanCleanClick(object sender, RoutedEventArgs e) => RunCleanScan(statusAfterScan: null);
+
+    private void RunCleanScan(string? statusAfterScan)
     {
-        CleanStatusText.Text = "Scanning safe cleanup locations...";
+        if (string.IsNullOrEmpty(statusAfterScan))
+        {
+            CleanStatusText.Text = "Scanning safe cleanup locations...";
+        }
+
         Task.Run(PcCleanerService.ScanTargets).ContinueWith(t =>
         {
             if (t.IsFaulted) return;
@@ -2509,7 +2547,10 @@ public partial class MainWindow : Window
                 _cleanCheckboxes[target.Id] = cb;
                 CleanTargetsPanel.Children.Add(cb);
             }
-            CleanStatusText.Text = $"Scan done — ~{totalCheckedMb:F1} MB selected (Prefetch left unchecked by default).";
+
+            CleanStatusText.Text = !string.IsNullOrEmpty(statusAfterScan)
+                ? statusAfterScan
+                : $"Scan done — ~{totalCheckedMb:F1} MB selected (Prefetch left unchecked by default).";
         }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
@@ -2526,8 +2567,9 @@ public partial class MainWindow : Window
         {
             if (t.IsFaulted) return;
             var r = t.Result;
-            CleanStatusText.Text = $"Cleaned {r.DeletedFiles} files (~{r.FreedMb:F1} MB freed, {r.SkippedLockedFiles} in-use skipped).";
-            OnScanCleanClick(sender, e);
+            string summary = $"Cleaned {r.DeletedFiles} files (~{r.FreedMb:F1} MB freed, {r.SkippedLockedFiles} in-use skipped).";
+            CleanStatusText.Text = summary;
+            RunCleanScan(statusAfterScan: summary);
         }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
@@ -2640,8 +2682,15 @@ public partial class MainWindow : Window
         };
         if (dlg.ShowDialog() == true)
         {
-            _store.ExportBundle(_profiles.Settings, dlg.FileName);
-            FooterStatusText.Text = $"Exported config bundle to {System.IO.Path.GetFileName(dlg.FileName)}";
+            try
+            {
+                _store.ExportBundle(_profiles.Settings, dlg.FileName);
+                FooterStatusText.Text = $"Exported config bundle to {System.IO.Path.GetFileName(dlg.FileName)}";
+            }
+            catch (Exception ex)
+            {
+                FooterStatusText.Text = $"Export failed: {ex.Message}";
+            }
         }
     }
 
@@ -2653,20 +2702,44 @@ public partial class MainWindow : Window
         };
         if (dlg.ShowDialog() == true)
         {
-            var imported = _store.ImportBundle(dlg.FileName);
-            if (imported != null)
+            try
             {
-                _profiles.Settings.Profiles = imported.Profiles;
-                _profiles.Settings.ActiveProfileName = imported.ActiveProfileName;
-                _profiles.Settings.ComputerModes = imported.ComputerModes;
-                _profiles.Settings.ActiveModeId = imported.ActiveModeId;
-                _profiles.Settings.ThermalGuard = imported.ThermalGuard;
+                var imported = _store.ImportBundle(dlg.FileName);
+                if (imported == null)
+                {
+                    FooterStatusText.Text = "Import failed: invalid or empty NOX Toolkit bundle file.";
+                    return;
+                }
+
+                var target = _profiles.Settings;
+                target.Profiles = imported.Profiles;
+                target.ActiveProfileName = imported.ActiveProfileName;
+                target.ComputerModes = imported.ComputerModes;
+                target.ActiveModeId = imported.ActiveModeId;
+                target.ThermalGuard = imported.ThermalGuard;
+                target.RamCare = imported.RamCare;
+                target.DisplayProfiles = imported.DisplayProfiles;
+                target.SavedScreenSettings = imported.SavedScreenSettings;
+                target.AutoRestoreScreenSettingsOnStartup = imported.AutoRestoreScreenSettingsOnStartup;
+                target.DisplaySchedule = imported.DisplaySchedule;
+                target.MinimizeToTray = imported.MinimizeToTray;
+                target.RestoreAutoFanOnExit = imported.RestoreAutoFanOnExit;
                 _profiles.Save();
+
                 LoadActiveProfileIntoUi();
                 RefreshModesGrid();
                 RefreshProfilesList();
+                RefreshDisplayProfilesCombo();
+                RefreshProfileDisplayCombo(_systemCfg.TargetDisplayProfileName);
                 RefreshThermalGuardUi();
+                RefreshScheduleUi();
+                RefreshAutoRamUi();
+                ChkAutoRestoreScreens.IsChecked = target.AutoRestoreScreenSettingsOnStartup;
                 FooterStatusText.Text = $"Imported config bundle from {System.IO.Path.GetFileName(dlg.FileName)}";
+            }
+            catch (Exception ex)
+            {
+                FooterStatusText.Text = $"Import failed: {ex.Message}";
             }
         }
     }
@@ -2712,6 +2785,8 @@ public partial class MainWindow : Window
             return;
         }
 
+        _displayApplyDebounce?.Stop();
+        _pendingDisplayApply = null;
         _exitCallback();
     }
 }

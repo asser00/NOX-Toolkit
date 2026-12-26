@@ -88,6 +88,7 @@ public sealed record NvmlSnapshot(
 public sealed class NvmlNative : IDisposable
 {
     private const string NvmlDll = "nvml.dll";
+    private readonly object _nativeLock = new();
     private bool _initialized;
     private IntPtr _deviceHandle;
     private bool _disposed;
@@ -102,10 +103,13 @@ public sealed class NvmlNative : IDisposable
 
     public bool TryInitialize(uint gpuIndex = 0)
     {
-        if (_initialized)
+        lock (_nativeLock)
         {
-            return _deviceHandle != IntPtr.Zero;
-        }
+            if (_disposed) return false;
+            if (_initialized)
+            {
+                return _deviceHandle != IntPtr.Zero;
+            }
 
         try
         {
@@ -122,6 +126,9 @@ public sealed class NvmlNative : IDisposable
             if (devResult != NvmlReturn.Success || _deviceHandle == IntPtr.Zero)
             {
                 LastError = $"nvmlDeviceGetHandleByIndex_v2 failed: {devResult}";
+                try { nvmlShutdown(); } catch { }
+                _initialized = false;
+                _deviceHandle = IntPtr.Zero;
                 return false;
             }
 
@@ -158,135 +165,151 @@ public sealed class NvmlNative : IDisposable
             LastError = ex.Message;
             return false;
         }
+        }
     }
 
     public NvmlSnapshot? ReadSnapshot()
     {
-        if (!IsInitialized)
+        lock (_nativeLock)
         {
-            return null;
-        }
-
-        try
-        {
-            uint gfxClk = 0, memClk = 0, powerMw = 0, powerLimitMw = 0, temp = 0, fan = 0;
-            bool hasPower = false, hasTemp = false, hasFan = false;
-
-            nvmlDeviceGetClockInfo(_deviceHandle, NvmlClockType.Graphics, out gfxClk);
-            nvmlDeviceGetClockInfo(_deviceHandle, NvmlClockType.Mem, out memClk);
-
-            if (nvmlDeviceGetPowerUsage(_deviceHandle, out powerMw) == NvmlReturn.Success)
+            if (_disposed || !IsInitialized)
             {
-                hasPower = true;
+                return null;
             }
 
-            nvmlDeviceGetPowerManagementLimit(_deviceHandle, out powerLimitMw);
-
-            nvmlDeviceGetUtilizationRates(_deviceHandle, out var util);
-
-            if (nvmlDeviceGetTemperature(_deviceHandle, NvmlTemperatureSensor.Gpu, out temp) == NvmlReturn.Success)
+            try
             {
-                hasTemp = true;
-            }
+                uint gfxClk = 0, memClk = 0, powerMw = 0, powerLimitMw = 0, temp = 0, fan = 0;
+                bool hasPower = false, hasTemp = false, hasFan = false;
 
-            if (nvmlDeviceGetFanSpeed(_deviceHandle, out fan) == NvmlReturn.Success)
+                nvmlDeviceGetClockInfo(_deviceHandle, NvmlClockType.Graphics, out gfxClk);
+                nvmlDeviceGetClockInfo(_deviceHandle, NvmlClockType.Mem, out memClk);
+
+                if (nvmlDeviceGetPowerUsage(_deviceHandle, out powerMw) == NvmlReturn.Success)
+                {
+                    hasPower = true;
+                }
+
+                nvmlDeviceGetPowerManagementLimit(_deviceHandle, out powerLimitMw);
+
+                nvmlDeviceGetUtilizationRates(_deviceHandle, out var util);
+
+                if (nvmlDeviceGetTemperature(_deviceHandle, NvmlTemperatureSensor.Gpu, out temp) == NvmlReturn.Success)
+                {
+                    hasTemp = true;
+                }
+
+                if (nvmlDeviceGetFanSpeed(_deviceHandle, out fan) == NvmlReturn.Success)
+                {
+                    hasFan = true;
+                }
+
+                nvmlDeviceGetMemoryInfo(_deviceHandle, out var memInfo);
+
+                return new NvmlSnapshot(
+                    DeviceName,
+                    gfxClk,
+                    memClk,
+                    powerMw,
+                    powerLimitMw,
+                    util.Gpu,
+                    temp,
+                    fan,
+                    memInfo.Used,
+                    memInfo.Total,
+                    hasPower,
+                    hasTemp,
+                    hasFan);
+            }
+            catch (Exception ex)
             {
-                hasFan = true;
+                LastError = ex.Message;
+                return null;
             }
-
-            nvmlDeviceGetMemoryInfo(_deviceHandle, out var memInfo);
-
-            return new NvmlSnapshot(
-                DeviceName,
-                gfxClk,
-                memClk,
-                powerMw,
-                powerLimitMw,
-                util.Gpu,
-                temp,
-                fan,
-                memInfo.Used,
-                memInfo.Total,
-                hasPower,
-                hasTemp,
-                hasFan);
-        }
-        catch (Exception ex)
-        {
-            LastError = ex.Message;
-            return null;
         }
     }
 
     public uint? GetCurrentPowerLimitMw()
     {
-        if (!IsInitialized) return null;
-        try
+        lock (_nativeLock)
         {
-            return nvmlDeviceGetPowerManagementLimit(_deviceHandle, out uint limitMw) == NvmlReturn.Success
-                ? limitMw
-                : null;
-        }
-        catch
-        {
-            return null;
+            if (_disposed || !IsInitialized) return null;
+            try
+            {
+                return nvmlDeviceGetPowerManagementLimit(_deviceHandle, out uint limitMw) == NvmlReturn.Success
+                    ? limitMw
+                    : null;
+            }
+            catch
+            {
+                return null;
+            }
         }
     }
 
     public TuningResult SetPowerLimitMw(uint limitMw)
     {
-        if (!IsInitialized) return TuningResult.Fail("NVML not initialized.");
-        try
+        lock (_nativeLock)
         {
-            if (HasPowerLimitConstraints)
+            if (_disposed || !IsInitialized) return TuningResult.Fail("NVML not initialized.");
+            try
             {
-                limitMw = Math.Clamp(limitMw, MinPowerLimitMw, MaxPowerLimitMw);
-            }
+                if (HasPowerLimitConstraints)
+                {
+                    limitMw = Math.Clamp(limitMw, MinPowerLimitMw, MaxPowerLimitMw);
+                }
 
-            var res = nvmlDeviceSetPowerManagementLimit(_deviceHandle, limitMw);
-            return res switch
+                var res = nvmlDeviceSetPowerManagementLimit(_deviceHandle, limitMw);
+                return res switch
+                {
+                    NvmlReturn.Success => TuningResult.Ok($"Power limit set to {limitMw / 1000.0:F1} W."),
+                    NvmlReturn.NotSupported => TuningResult.Fail("Power limit is locked by this GPU's VBIOS (NotSupported)."),
+                    NvmlReturn.NoPermission => TuningResult.Fail("Power limit requires Administrator privileges."),
+                    _ => TuningResult.Fail($"NVML power limit failed: {res}.")
+                };
+            }
+            catch (Exception ex)
             {
-                NvmlReturn.Success => TuningResult.Ok($"Power limit set to {limitMw / 1000.0:F1} W."),
-                NvmlReturn.NotSupported => TuningResult.Fail("Power limit is locked by this GPU's VBIOS (NotSupported)."),
-                NvmlReturn.NoPermission => TuningResult.Fail("Power limit requires Administrator privileges."),
-                _ => TuningResult.Fail($"NVML power limit failed: {res}.")
-            };
-        }
-        catch (Exception ex)
-        {
-            return TuningResult.Fail($"NVML power limit error: {ex.Message}");
+                return TuningResult.Fail($"NVML power limit error: {ex.Message}");
+            }
         }
     }
 
     public uint? GetGpuMaxTempThreshold()
     {
-        if (!IsInitialized) return null;
-        try
+        lock (_nativeLock)
         {
-            return nvmlDeviceGetTemperatureThreshold(_deviceHandle, NvmlTemperatureThreshold.GpuMax, out uint threshold) == NvmlReturn.Success
-                ? threshold
-                : null;
-        }
-        catch
-        {
-            return null;
+            if (_disposed || !IsInitialized) return null;
+            try
+            {
+                return nvmlDeviceGetTemperatureThreshold(_deviceHandle, NvmlTemperatureThreshold.GpuMax, out uint threshold) == NvmlReturn.Success
+                    ? threshold
+                    : null;
+            }
+            catch
+            {
+                return null;
+            }
         }
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-
-        if (_initialized)
+        lock (_nativeLock)
         {
-            try
+            if (_disposed) return;
+            _disposed = true;
+
+            if (_initialized)
             {
-                nvmlShutdown();
+                try
+                {
+                    nvmlShutdown();
+                }
+                catch { }
+                _initialized = false;
+                _deviceHandle = IntPtr.Zero;
             }
-            catch { }
-            _initialized = false;
-            _deviceHandle = IntPtr.Zero;
         }
     }
 

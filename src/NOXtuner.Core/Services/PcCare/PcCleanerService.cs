@@ -133,11 +133,14 @@ public static class PcCleanerService
                 try
                 {
                     var before = ScanRecycleBin();
-                    uint flags = SherbNoConfirmation | SherbNoProgressUi | SherbNoSound;
-                    if (SHEmptyRecycleBin(IntPtr.Zero, null, flags) == 0)
+                    if (before.FileCount > 0 || before.SizeMb > 0)
                     {
-                        deleted += Math.Max(1, before.FileCount);
-                        freedBytes += (long)(before.SizeMb * BytesPerMb);
+                        uint flags = SherbNoConfirmation | SherbNoProgressUi | SherbNoSound;
+                        if (SHEmptyRecycleBin(IntPtr.Zero, null, flags) == 0)
+                        {
+                            deleted += before.FileCount;
+                            freedBytes += (long)(before.SizeMb * BytesPerMb);
+                        }
                     }
                 }
                 catch { }
@@ -241,20 +244,54 @@ public static class PcCleanerService
         return [.. dirs];
     }
 
-    private static void CleanDirectory(string dir, ref int deleted, ref int skipped, ref long freedBytes)
+    private static bool IsExcludedPath(string path)
     {
-        if (!Directory.Exists(dir)) return;
+        try
+        {
+            string full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string baseDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string selfExtractRoot = Path.GetFullPath(Path.Combine(Path.GetTempPath(), ".net", "NOXToolkit"))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+            return IsSameOrChildPath(full, baseDir) || IsSameOrChildPath(full, selfExtractRoot);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsSameOrChildPath(string candidate, string root)
+    {
+        if (string.IsNullOrEmpty(root)) return false;
+        if (candidate.Equals(root, StringComparison.OrdinalIgnoreCase)) return true;
+        return candidate.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static void CleanDirectory(string dir, ref int deleted, ref int skipped, ref long freedBytes)
+    {
+        if (!Directory.Exists(dir) || IsReparsePoint(dir) || IsExcludedPath(dir)) return;
 
         var files = new List<string>();
-        EnumerateFilesSafe(dir, fi => files.Add(fi.FullName));
+        var subDirs = new List<string>();
+        EnumerateFilesSafe(dir, fi => files.Add(fi.FullName), subDirs);
 
         foreach (var path in files)
         {
             try
             {
+                if (IsExcludedPath(path)) continue;
                 var fi = new FileInfo(path);
+                if ((fi.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    skipped++;
+                    continue;
+                }
                 long len = fi.Length;
-                fi.IsReadOnly = false;
+                if (fi.IsReadOnly)
+                {
+                    fi.IsReadOnly = false;
+                }
                 fi.Delete();
                 deleted++;
                 freedBytes += len;
@@ -265,25 +302,42 @@ public static class PcCleanerService
             }
         }
 
-        try
+        foreach (var sub in subDirs.OrderByDescending(s => s.Length))
         {
-            foreach (var sub in Directory.GetDirectories(dir, "*", SearchOption.AllDirectories).OrderByDescending(s => s.Length))
+            try
             {
-                try
+                if (!IsExcludedPath(sub) && !IsReparsePoint(sub) && !Directory.EnumerateFileSystemEntries(sub).Any())
                 {
-                    if (!Directory.EnumerateFileSystemEntries(sub).Any())
-                    {
-                        Directory.Delete(sub);
-                    }
+                    Directory.Delete(sub);
                 }
-                catch { }
             }
+            catch { }
         }
-        catch { }
     }
 
-    private static void EnumerateFilesSafe(string root, Action<FileInfo> onFile)
+    private static bool IsReparsePoint(string path)
     {
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private static void EnumerateFilesSafe(string root, Action<FileInfo> onFile, List<string>? collectedSubDirs = null)
+    {
+        if (IsReparsePoint(root) || IsExcludedPath(root)) return;
+
+        var enumOpts = new EnumerationOptions
+        {
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = true,
+            RecurseSubdirectories = false
+        };
+
         var stack = new Stack<string>();
         stack.Push(root);
         int safetyCap = 50000;
@@ -292,20 +346,27 @@ public static class PcCleanerService
         while (stack.Count > 0 && seen < safetyCap)
         {
             string current = stack.Pop();
+            if (IsReparsePoint(current) || IsExcludedPath(current)) continue;
             try
             {
-                foreach (var file in Directory.EnumerateFiles(current))
+                foreach (var file in Directory.EnumerateFiles(current, "*", enumOpts))
                 {
                     if (++seen > safetyCap) break;
                     try
                     {
-                        onFile(new FileInfo(file));
+                        if (IsExcludedPath(file)) continue;
+                        var fi = new FileInfo(file);
+                        if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                        onFile(fi);
                     }
                     catch { }
                 }
 
-                foreach (var sub in Directory.EnumerateDirectories(current))
+                foreach (var sub in Directory.EnumerateDirectories(current, "*", enumOpts))
                 {
+                    // Never traverse NTFS junctions, symbolic links, or self-extracted runtime folders
+                    if (IsReparsePoint(sub) || IsExcludedPath(sub)) continue;
+                    collectedSubDirs?.Add(sub);
                     stack.Push(sub);
                 }
             }

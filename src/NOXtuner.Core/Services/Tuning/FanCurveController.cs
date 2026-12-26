@@ -12,8 +12,18 @@ public sealed class FanCurveController : IDisposable
     private int _lastAppliedFanPercent = -1;
     private double _lastAppliedTempC = double.NaN;
     private bool _manualActive;
+    private bool _disposed;
 
-    public bool IsActive => _manualActive;
+    public bool IsActive
+    {
+        get { lock (_lock) return _manualActive; }
+    }
+
+    public bool IsEnabled
+    {
+        get { lock (_lock) return _timer != null && _config.FanCurveEnabled && !_disposed; }
+    }
+
     public int LastAppliedFanPercent => _lastAppliedFanPercent;
     public string LastStatus { get; private set; } = "Auto (Driver Controlled)";
 
@@ -28,12 +38,23 @@ public sealed class FanCurveController : IDisposable
     /// </summary>
     public static int EvaluateCurvePercent(double tempCelsius, IReadOnlyList<FanCurvePoint>? points)
     {
-        if (points == null || points.Count == 0)
+        if (points == null || points.Count == 0 || !double.IsFinite(tempCelsius))
         {
             return 50;
         }
 
-        var sorted = points.OrderBy(p => p.TempCelsius).ToList();
+        var sorted = points
+            .Where(p => p != null && double.IsFinite(p.TempCelsius))
+            .GroupBy(p => p.TempCelsius)
+            .Select(g => new FanCurvePoint(g.Key, g.Max(p => Math.Clamp(p.FanPercent, 0, 100))))
+            .OrderBy(p => p.TempCelsius)
+            .ToList();
+
+        if (sorted.Count == 0)
+        {
+            return 50;
+        }
+
         if (tempCelsius <= sorted[0].TempCelsius)
         {
             return Math.Clamp(sorted[0].FanPercent, 0, 100);
@@ -110,7 +131,10 @@ public sealed class FanCurveController : IDisposable
     {
         lock (_lock)
         {
+            if (_disposed) return;
             _config = config.Clone();
+            _lastAppliedFanPercent = -1;
+            _lastAppliedTempC = double.NaN;
             if (_config.FanCurveEnabled && _provider.Capabilities.SupportsFanControl)
             {
                 StartInternal();
@@ -126,13 +150,13 @@ public sealed class FanCurveController : IDisposable
     {
         lock (_lock)
         {
-            if (!_config.FanCurveEnabled || !_provider.Capabilities.SupportsFanControl)
+            if (_disposed || !_config.FanCurveEnabled || !_provider.Capabilities.SupportsFanControl)
             {
                 return;
             }
 
             double temp = _readGpuTempC();
-            if (temp <= 0)
+            if (!double.IsFinite(temp) || temp <= 0)
             {
                 return;
             }
@@ -178,15 +202,23 @@ public sealed class FanCurveController : IDisposable
         }
     }
 
-    private void StopAndRestoreAutoInternal()
+    private void StopAndRestoreAutoInternal(bool restoreAuto = true)
     {
+        _config.FanCurveEnabled = false;
         _timer?.Dispose();
         _timer = null;
 
         if (_manualActive)
         {
-            var res = _provider.SetFanAuto();
-            LastStatus = res.Success ? "Auto (Driver Controlled)" : res.Message;
+            if (restoreAuto)
+            {
+                var res = _provider.SetFanAuto();
+                LastStatus = res.Success ? "Auto (Driver Controlled)" : res.Message;
+            }
+            else
+            {
+                LastStatus = "Stopped (Manual Speed Preserved)";
+            }
             _manualActive = false;
         }
         else
@@ -198,11 +230,15 @@ public sealed class FanCurveController : IDisposable
         _lastAppliedTempC = double.NaN;
     }
 
-    public void Dispose()
+    public void Dispose() => Dispose(restoreAuto: true);
+
+    public void Dispose(bool restoreAuto)
     {
         lock (_lock)
         {
-            StopAndRestoreAutoInternal();
+            if (_disposed) return;
+            _disposed = true;
+            StopAndRestoreAutoInternal(restoreAuto);
         }
     }
 }

@@ -49,13 +49,7 @@ public static class ProcessMemoryReader
                 return 0;
             }
 
-            var counters = new ProcessMemoryCounters { Cb = (uint)Marshal.SizeOf<ProcessMemoryCounters>() };
-            if (!K32GetProcessMemoryInfo(handle, out counters, counters.Cb))
-            {
-                return 0;
-            }
-
-            return counters.WorkingSetSize.ToUInt64() / BytesPerMb;
+            return TryReadProcessWorkingSetMb(handle, out double mb) ? mb : 0;
         }
         catch
         {
@@ -68,6 +62,20 @@ public static class ProcessMemoryReader
                 _ = CloseHandle(handle);
             }
         }
+    }
+
+    internal static bool TryReadProcessWorkingSetMb(IntPtr handle, out double workingSetMb)
+    {
+        workingSetMb = 0;
+        if (handle == IntPtr.Zero) return false;
+        var counters = new ProcessMemoryCounters { Cb = (uint)Marshal.SizeOf<ProcessMemoryCounters>() };
+        if (!K32GetProcessMemoryInfo(handle, out counters, counters.Cb))
+        {
+            return false;
+        }
+
+        workingSetMb = counters.WorkingSetSize.ToUInt64() / BytesPerMb;
+        return true;
     }
 
     [StructLayout(LayoutKind.Sequential)]

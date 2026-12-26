@@ -26,23 +26,26 @@ public sealed class ProfileManager
 
     public AppProfile? MatchProcess(string processName)
     {
-        if (string.IsNullOrWhiteSpace(processName))
+        string normalized = NormalizeProcessName(processName);
+        if (string.IsNullOrEmpty(normalized))
         {
             return null;
         }
 
-        string normalized = processName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-            ? processName[..^4]
-            : processName;
-
         return Settings.Profiles.FirstOrDefault(p =>
         {
-            if (string.IsNullOrWhiteSpace(p.AutoAttachProcessName)) return false;
-            string target = p.AutoAttachProcessName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-                ? p.AutoAttachProcessName[..^4]
-                : p.AutoAttachProcessName;
-            return target.Equals(normalized, StringComparison.OrdinalIgnoreCase);
+            string target = NormalizeProcessName(p.AutoAttachProcessName);
+            return !string.IsNullOrEmpty(target) && target.Equals(normalized, StringComparison.OrdinalIgnoreCase);
         });
+    }
+
+    private static string NormalizeProcessName(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        string trimmed = Path.GetFileName(value.Trim());
+        return trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            ? trimmed[..^4]
+            : trimmed;
     }
 
     public AppProfile CreateOrUpdate(AppProfile profile)
@@ -95,14 +98,26 @@ public sealed class ProfileManager
         }
 
         Settings.Profiles.RemoveAt(idx);
-        if (Settings.ActiveProfileName.Equals(profileName, StringComparison.OrdinalIgnoreCase))
+        bool activeDeleted = string.Equals(Settings.ActiveProfileName, profileName, StringComparison.OrdinalIgnoreCase);
+        if (activeDeleted)
         {
             Settings.ActiveProfileName = Settings.Profiles[0].Name;
-            ActiveProfileChanged?.Invoke(ActiveProfile);
         }
 
         Save();
+        if (activeDeleted)
+        {
+            ActiveProfileChanged?.Invoke(ActiveProfile);
+        }
         return true;
+    }
+
+    public void ReplaceSettings(NOXtunerSettings newSettings)
+    {
+        ArgumentNullException.ThrowIfNull(newSettings);
+        Settings = newSettings;
+        Save();
+        ActiveProfileChanged?.Invoke(ActiveProfile);
     }
 
     public void Save() => _store.Save(Settings);

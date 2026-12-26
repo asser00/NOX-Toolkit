@@ -13,7 +13,7 @@ public sealed class EtwFrameRateMonitor : IDisposable
     private static readonly Guid D3D9ProviderGuid = new("783ACA0A-790E-4D7F-8451-AA850511C6B9");
     private static readonly Guid DwmCoreProviderGuid = new("9E9BBA3C-2E38-40CB-99F4-9E8280E8F2F1");
 
-    private readonly FrameTimeAnalyzer _analyzer = new(240);
+    private readonly FrameTimeAnalyzer _analyzer = new(1024);
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly int _ownProcessId = Environment.ProcessId;
     private readonly object _stateLock = new();
@@ -22,6 +22,7 @@ public sealed class EtwFrameRateMonitor : IDisposable
     private Task? _processingTask;
     private CancellationTokenSource? _cts;
     private volatile bool _etwActive;
+    private bool _disposed;
     private volatile int _foregroundPid;
     private string _foregroundProcessName = string.Empty;
     private string _statusMessage = "Initializing...";
@@ -50,7 +51,7 @@ public sealed class EtwFrameRateMonitor : IDisposable
     {
         lock (_stateLock)
         {
-            if (_session != null)
+            if (_disposed || _session != null)
             {
                 return;
             }
@@ -67,7 +68,11 @@ public sealed class EtwFrameRateMonitor : IDisposable
                 // Clean up any orphaned session from a crashed run
                 try
                 {
-                    TraceEventSession.GetActiveSession(SessionName)?.Dispose();
+                    if (TraceEventSession.GetActiveSession(SessionName) is { } existing)
+                    {
+                        existing.Stop(noThrow: true);
+                        existing.Dispose();
+                    }
                 }
                 catch
                 {
@@ -78,18 +83,18 @@ public sealed class EtwFrameRateMonitor : IDisposable
                 {
                     StopOnDispose = true
                 };
+                _session = session;
 
                 session.EnableProvider(DxgiProviderGuid, TraceEventLevel.Informational, 0x1);
                 session.EnableProvider(D3D9ProviderGuid, TraceEventLevel.Informational, 0x1);
                 session.EnableProvider(DwmCoreProviderGuid, TraceEventLevel.Informational, 0x2);
 
-                _session = session;
                 _cts = new CancellationTokenSource();
                 _etwActive = true;
                 _statusMessage = "ETW Active (Anti-Cheat Safe)";
 
                 _processingTask = Task.Factory.StartNew(
-                    () => ProcessEvents(session),
+                    () => ProcessEvents(session, _cts.Token),
                     _cts.Token,
                     TaskCreationOptions.LongRunning,
                     TaskScheduler.Default);
@@ -115,18 +120,33 @@ public sealed class EtwFrameRateMonitor : IDisposable
         return _analyzer.ComputeMetrics(_clock.Elapsed.TotalMilliseconds, _etwActive, _statusMessage, graphSamples: 60);
     }
 
-    private void ProcessEvents(TraceEventSession session)
+    private void ProcessEvents(TraceEventSession session, CancellationToken ct)
     {
         try
         {
+            using var reg = ct.Register(() =>
+            {
+                try { session.Stop(noThrow: true); } catch { }
+            });
             using var source = session.Source;
             source.Dynamic.All += OnDynamicEvent;
             source.Process();
         }
         catch (Exception ex)
         {
-            _etwActive = false;
             _statusMessage = $"ETW stopped: {ex.Message}";
+        }
+        finally
+        {
+            _etwActive = false;
+            lock (_stateLock)
+            {
+                if (ReferenceEquals(_session, session))
+                {
+                    try { session.Dispose(); } catch { }
+                    _session = null;
+                }
+            }
         }
     }
 
@@ -149,7 +169,7 @@ public sealed class EtwFrameRateMonitor : IDisposable
         int fgPid = _foregroundPid;
         if (fgPid > 0 && pid == fgPid)
         {
-            _analyzer.RecordTimestampMs(data.TimeStampRelativeMSec);
+            _analyzer.RecordTimestampMs(data.TimeStampRelativeMSec, _clock.Elapsed.TotalMilliseconds);
         }
     }
 
@@ -201,29 +221,33 @@ public sealed class EtwFrameRateMonitor : IDisposable
 
     private void DisposeSessionInternal()
     {
-        try
-        {
-            _cts?.Cancel();
-        }
-        catch { }
-
-        try
-        {
-            _session?.Stop(noThrow: true);
-            _session?.Dispose();
-        }
-        catch { }
+        var session = _session;
+        var task = _processingTask;
+        var cts = _cts;
 
         _session = null;
-        _cts?.Dispose();
+        _processingTask = null;
         _cts = null;
         _etwActive = false;
+
+        try { cts?.Cancel(); } catch { }
+        try { session?.Stop(noThrow: true); } catch { }
+
+        if (task != null)
+        {
+            try { task.Wait(1000); } catch { }
+        }
+
+        try { session?.Dispose(); } catch { }
+        try { cts?.Dispose(); } catch { }
     }
 
     public void Dispose()
     {
         lock (_stateLock)
         {
+            if (_disposed) return;
+            _disposed = true;
             DisposeSessionInternal();
         }
     }

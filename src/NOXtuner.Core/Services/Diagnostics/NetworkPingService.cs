@@ -10,6 +10,7 @@ public sealed class NetworkPingService : IDisposable
 {
     private readonly string _host;
     private readonly CancellationTokenSource _cts = new();
+    private readonly Task _loopTask;
     private volatile bool _isOnline;
     private volatile bool _paused;
     private int _pingMs = -1;
@@ -32,7 +33,7 @@ public sealed class NetworkPingService : IDisposable
     {
         _host = host;
         SampleThroughput();
-        _ = Task.Run(LoopAsync);
+        _loopTask = Task.Run(LoopAsync);
     }
 
     public NetworkMetrics GetLatest() => new(
@@ -57,7 +58,7 @@ public sealed class NetworkPingService : IDisposable
                 }
                 try
                 {
-                    var stats = ni.GetIPv4Statistics();
+                    var stats = ni.GetIPStatistics();
                     rx += stats.BytesReceived;
                     tx += stats.BytesSent;
                 }
@@ -86,56 +87,68 @@ public sealed class NetworkPingService : IDisposable
 
     private async Task LoopAsync()
     {
+        var ct = _cts.Token;
         using var ping = new Ping();
-        while (!_cts.IsCancellationRequested)
+        try
         {
-            if (_paused)
+            while (!ct.IsCancellationRequested)
             {
+                if (_paused)
+                {
+                    try
+                    {
+                        await Task.Delay(2500, ct);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    continue;
+                }
+
+                SampleThroughput();
                 try
                 {
-                    await Task.Delay(2500, _cts.Token);
+                    var reply = await ping.SendPingAsync(_host, TimeSpan.FromMilliseconds(1500), buffer: null, options: null, cancellationToken: ct);
+                    if (reply.Status == IPStatus.Success)
+                    {
+                        int ms = (int)reply.RoundtripTime;
+                        int prev = _prevPingMs;
+                        int jitter = prev >= 0 ? Math.Abs(ms - prev) : 0;
+                        _prevPingMs = ms;
+                        Volatile.Write(ref _pingMs, ms);
+                        Volatile.Write(ref _jitterMs, jitter);
+                        _isOnline = true;
+                    }
+                    else
+                    {
+                        _isOnline = false;
+                        Volatile.Write(ref _pingMs, -1);
+                    }
                 }
                 catch (OperationCanceledException)
                 {
                     break;
                 }
-                continue;
-            }
-
-            SampleThroughput();
-            try
-            {
-                var reply = await ping.SendPingAsync(_host, 1500);
-                if (reply.Status == IPStatus.Success)
-                {
-                    int ms = (int)reply.RoundtripTime;
-                    int prev = _prevPingMs;
-                    int jitter = prev >= 0 ? Math.Abs(ms - prev) : 0;
-                    _prevPingMs = ms;
-                    Volatile.Write(ref _pingMs, ms);
-                    Volatile.Write(ref _jitterMs, jitter);
-                    _isOnline = true;
-                }
-                else
+                catch
                 {
                     _isOnline = false;
                     Volatile.Write(ref _pingMs, -1);
                 }
-            }
-            catch
-            {
-                _isOnline = false;
-                Volatile.Write(ref _pingMs, -1);
-            }
 
-            try
-            {
-                await Task.Delay(2500, _cts.Token);
+                try
+                {
+                    await Task.Delay(2500, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
             }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
+        }
+        finally
+        {
+            try { _cts.Dispose(); } catch { }
         }
     }
 
@@ -146,11 +159,6 @@ public sealed class NetworkPingService : IDisposable
         try
         {
             _cts.Cancel();
-        }
-        catch { }
-        try
-        {
-            _cts.Dispose();
         }
         catch { }
     }

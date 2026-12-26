@@ -208,8 +208,13 @@ public partial class OverlayWindow : Window
                 Top = workArea.Bottom - h - margin;
                 break;
             case OsdAnchor.Custom:
-                Left = Math.Clamp(_config.CustomX, workArea.Left, Math.Max(workArea.Left, workArea.Right - 60));
-                Top = Math.Clamp(_config.CustomY, workArea.Top, Math.Max(workArea.Top, workArea.Bottom - 40));
+                // Clamp against full Virtual Screen so multi-monitor custom positions persist
+                double vLeft = SystemParameters.VirtualScreenLeft;
+                double vTop = SystemParameters.VirtualScreenTop;
+                double vRight = vLeft + SystemParameters.VirtualScreenWidth;
+                double vBottom = vTop + SystemParameters.VirtualScreenHeight;
+                Left = Math.Clamp(_config.CustomX, vLeft, Math.Max(vLeft, vRight - 60));
+                Top = Math.Clamp(_config.CustomY, vTop, Math.Max(vTop, vBottom - 40));
                 break;
         }
     }

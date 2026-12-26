@@ -10,6 +10,7 @@ public sealed class FrameTimeAnalyzer
     private int _writeIndex;
     private int _count;
     private double _lastTimestampMs = -1;
+    private double _lastArrivalTimestampMs = -1;
     private int _trackedProcessId;
     private string _trackedProcessName = string.Empty;
 
@@ -41,32 +42,45 @@ public sealed class FrameTimeAnalyzer
         }
     }
 
-    public void RecordTimestampMs(double timestampMs)
+    public void RecordTimestampMs(double timestampMs, double? arrivalClockMs = null)
     {
+        double arrivalMs = arrivalClockMs ?? timestampMs;
+        if (!double.IsFinite(timestampMs) || !double.IsFinite(arrivalMs))
+        {
+            return;
+        }
+
         lock (_lock)
         {
             if (_lastTimestampMs >= 0)
             {
                 double delta = timestampMs - _lastTimestampMs;
+                if (delta < 0)
+                {
+                    // Ignore out-of-order ETW events without moving baseline backwards
+                    return;
+                }
                 if (delta is > 0.2 and < 2000.0)
                 {
-                    AddSampleInternal(delta, timestampMs);
+                    AddSampleInternal(delta, arrivalMs);
                 }
                 else if (delta >= 2000.0)
                 {
                     // Stale gap (loading/alt-tab) — reset baseline without polluting 1% lows
                     _lastTimestampMs = timestampMs;
+                    _lastArrivalTimestampMs = arrivalMs;
                     return;
                 }
             }
 
             _lastTimestampMs = timestampMs;
+            _lastArrivalTimestampMs = arrivalMs;
         }
     }
 
     public void RecordFrameTimeMs(double frameTimeMs, double timestampMs)
     {
-        if (frameTimeMs is <= 0.05 or > 5000.0)
+        if (!double.IsFinite(frameTimeMs) || !double.IsFinite(timestampMs) || frameTimeMs is <= 0.05 or > 5000.0)
         {
             return;
         }
@@ -75,6 +89,7 @@ public sealed class FrameTimeAnalyzer
         {
             AddSampleInternal(frameTimeMs, timestampMs);
             _lastTimestampMs = timestampMs;
+            _lastArrivalTimestampMs = timestampMs;
         }
     }
 
@@ -90,7 +105,7 @@ public sealed class FrameTimeAnalyzer
     {
         lock (_lock)
         {
-            if (_count == 0 || (maxStalenessMs > 0 && _lastTimestampMs >= 0 && nowTimestampMs - _lastTimestampMs > maxStalenessMs))
+            if (_count == 0 || (maxStalenessMs > 0 && _lastArrivalTimestampMs >= 0 && nowTimestampMs - _lastArrivalTimestampMs > maxStalenessMs))
             {
                 return new FrameMetrics(0, 0, 0, 0, _trackedProcessName, _trackedProcessId, etwActive, statusMessage, Array.Empty<double>());
             }
@@ -113,15 +128,22 @@ public sealed class FrameTimeAnalyzer
             var sortedDesc = (double[])ordered.Clone();
             Array.Sort(sortedDesc, static (a, b) => b.CompareTo(a));
 
-            int onePercentIdx = Math.Clamp((int)Math.Floor(sortedDesc.Length * 0.01), 0, sortedDesc.Length - 1);
-            int pointOnePercentIdx = Math.Clamp((int)Math.Floor(sortedDesc.Length * 0.001), 0, sortedDesc.Length - 1);
+            int onePctCount = Math.Clamp((int)Math.Ceiling(sortedDesc.Length * 0.01), 1, sortedDesc.Length);
+            int pointOnePctCount = Math.Clamp((int)Math.Ceiling(sortedDesc.Length * 0.001), 1, sortedDesc.Length);
 
-            double onePercentLowFps = sortedDesc[onePercentIdx] > 0 ? 1000.0 / sortedDesc[onePercentIdx] : 0;
-            double pointOnePercentLowFps = sortedDesc[pointOnePercentIdx] > 0 ? 1000.0 / sortedDesc[pointOnePercentIdx] : 0;
+            double onePctAvgMs = sortedDesc.Take(onePctCount).Average();
+            double pointOnePctAvgMs = sortedDesc.Take(pointOnePctCount).Average();
 
-            int take = Math.Min(graphSamples, ordered.Length);
+            double onePercentLowFps = onePctAvgMs > 0 ? 1000.0 / onePctAvgMs : 0;
+            double pointOnePercentLowFps = pointOnePctAvgMs > 0 ? 1000.0 / pointOnePctAvgMs : 0;
+
+            int clampedGraphSamples = Math.Max(0, graphSamples);
+            int take = Math.Min(clampedGraphSamples, ordered.Length);
             var recent = new double[take];
-            Array.Copy(ordered, ordered.Length - take, recent, 0, take);
+            if (take > 0)
+            {
+                Array.Copy(ordered, ordered.Length - take, recent, 0, take);
+            }
 
             return new FrameMetrics(
                 fps,
@@ -154,5 +176,6 @@ public sealed class FrameTimeAnalyzer
         _writeIndex = 0;
         _count = 0;
         _lastTimestampMs = -1;
+        _lastArrivalTimestampMs = -1;
     }
 }

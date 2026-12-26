@@ -85,7 +85,7 @@ public sealed record TelemetrySnapshot(
     NetworkMetrics? Network = null)
 {
     public static TelemetrySnapshot Empty { get; } = new(
-        DateTime.UtcNow,
+        DateTime.MinValue,
         FrameMetrics.Empty(),
         CpuMetrics.Empty,
         GpuMetrics.Empty,

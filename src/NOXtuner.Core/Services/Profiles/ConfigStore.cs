@@ -12,6 +12,8 @@ public sealed class ConfigStore
         Converters = { new JsonStringEnumConverter() }
     };
 
+    private readonly object _ioLock = new();
+
     public string ConfigDirectory { get; }
     public string SettingsFilePath { get; }
     public string BenchmarksDirectory { get; }
@@ -27,94 +29,176 @@ public sealed class ConfigStore
 
     public NOXtunerSettings Load()
     {
-        try
+        lock (_ioLock)
         {
-            if (!File.Exists(SettingsFilePath))
+            try
+            {
+                if (!File.Exists(SettingsFilePath))
+                {
+                    return CreateDefaultSettings();
+                }
+
+                string json = File.ReadAllText(SettingsFilePath);
+                var settings = JsonSerializer.Deserialize<NOXtunerSettings>(json, JsonOptions);
+                if (settings == null || settings.Profiles == null || settings.Profiles.Count == 0)
+                {
+                    return CreateDefaultSettings();
+                }
+
+                return Normalize(settings);
+            }
+            catch
             {
                 return CreateDefaultSettings();
             }
-
-            string json = File.ReadAllText(SettingsFilePath);
-            var settings = JsonSerializer.Deserialize<NOXtunerSettings>(json, JsonOptions);
-            if (settings == null || settings.Profiles.Count == 0)
-            {
-                return CreateDefaultSettings();
-            }
-
-            return Normalize(settings);
-        }
-        catch
-        {
-            return CreateDefaultSettings();
         }
     }
 
     public void Save(NOXtunerSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        Directory.CreateDirectory(ConfigDirectory);
-        string json = JsonSerializer.Serialize(settings, JsonOptions);
-        string tempPath = SettingsFilePath + ".tmp";
-        File.WriteAllText(tempPath, json);
-        File.Move(tempPath, SettingsFilePath, overwrite: true);
+        lock (_ioLock)
+        {
+            WriteAtomicJson(SettingsFilePath, settings);
+        }
     }
 
     public void ExportBundle(NOXtunerSettings settings, string filePath)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        string? parent = Path.GetDirectoryName(filePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        lock (_ioLock)
+        {
+            WriteAtomicJson(filePath, settings);
+        }
+    }
+
+    private static void WriteAtomicJson(string targetPath, NOXtunerSettings settings)
+    {
+        string? parent = Path.GetDirectoryName(targetPath);
         if (!string.IsNullOrEmpty(parent))
         {
             Directory.CreateDirectory(parent);
         }
+
         string json = JsonSerializer.Serialize(settings, JsonOptions);
-        File.WriteAllText(filePath, json);
+        string tempPath = $"{targetPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var sw = new StreamWriter(fs, System.Text.Encoding.UTF8))
+            {
+                sw.Write(json);
+                sw.Flush();
+                fs.Flush(flushToDisk: true);
+            }
+            File.Move(tempPath, targetPath, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+        }
     }
 
     public NOXtunerSettings? ImportBundle(string filePath)
     {
-        if (!File.Exists(filePath)) return null;
-        string json = File.ReadAllText(filePath);
-        var imported = JsonSerializer.Deserialize<NOXtunerSettings>(json, JsonOptions);
-        if (imported == null || imported.Profiles.Count == 0) return null;
-        Normalize(imported);
-        Save(imported);
-        return imported;
+        try
+        {
+            if (!File.Exists(filePath)) return null;
+            string json = File.ReadAllText(filePath);
+            var imported = JsonSerializer.Deserialize<NOXtunerSettings>(json, JsonOptions);
+            if (imported == null || imported.Profiles == null || imported.Profiles.Count == 0) return null;
+            Normalize(imported);
+            Save(imported);
+            return imported;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static NOXtunerSettings Normalize(NOXtunerSettings settings)
     {
         settings.ThermalGuard ??= new ThermalGuardConfig();
+        settings.ThermalGuard.ThresholdCelsius = Math.Clamp(settings.ThermalGuard.ThresholdCelsius, 65, 105);
+        settings.ThermalGuard.DurationSeconds = Math.Clamp(settings.ThermalGuard.DurationSeconds, 1, 300);
+        settings.ThermalGuard.ThrottleCpuPercent = Math.Clamp(settings.ThermalGuard.ThrottleCpuPercent, 30, 100);
+
         settings.RamCare ??= new RamCareConfig();
         settings.RamCare.AutoTrimThresholdPercent = Math.Clamp(settings.RamCare.AutoTrimThresholdPercent, 50, 95);
-        settings.RamCare.ExcludedProcesses ??= [];
+        settings.RamCare.ExcludedProcesses = (settings.RamCare.ExcludedProcesses ?? [])
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .ToList();
+
         settings.DisplaySchedule ??= new DisplayScheduleConfig();
         settings.DisplaySchedule.NightStartHour = Math.Clamp(settings.DisplaySchedule.NightStartHour, 0, 23);
         settings.DisplaySchedule.DayStartHour = Math.Clamp(settings.DisplaySchedule.DayStartHour, 0, 23);
+        settings.DisplaySchedule.NightProfileName ??= "Night / Eye Care";
+        settings.DisplaySchedule.DayProfileName ??= "Standard / Stock";
+        settings.DisplaySchedule.TargetDisplayId = string.IsNullOrWhiteSpace(settings.DisplaySchedule.TargetDisplayId)
+            ? "ALL"
+            : settings.DisplaySchedule.TargetDisplayId;
+
         if (settings.ComputerModes == null || settings.ComputerModes.Count == 0)
         {
             settings.ComputerModes = ComputerModePreset.CreateDefaultModes();
         }
+        else
+        {
+            settings.ComputerModes.RemoveAll(m => m == null);
+            if (settings.ComputerModes.Count == 0) settings.ComputerModes = ComputerModePreset.CreateDefaultModes();
+        }
+
         if (settings.DisplayProfiles == null || settings.DisplayProfiles.Count == 0)
         {
             settings.DisplayProfiles = DisplayProfile.CreateDefaultProfiles();
         }
         else
         {
-            foreach (var dp in settings.DisplayProfiles) NormalizeDisplayProfile(dp);
+            settings.DisplayProfiles.RemoveAll(dp => dp == null);
+            if (settings.DisplayProfiles.Count == 0)
+            {
+                settings.DisplayProfiles = DisplayProfile.CreateDefaultProfiles();
+            }
+            else
+            {
+                foreach (var dp in settings.DisplayProfiles) NormalizeDisplayProfile(dp);
+            }
         }
 
-        settings.SavedScreenSettings ??= new(StringComparer.OrdinalIgnoreCase);
-        foreach (var dp in settings.SavedScreenSettings.Values)
+        // Rebuild SavedScreenSettings with OrdinalIgnoreCase (System.Text.Json creates case-sensitive dictionaries)
+        var normalizedScreens = new Dictionary<string, DisplayProfile>(StringComparer.OrdinalIgnoreCase);
+        if (settings.SavedScreenSettings != null)
         {
-            if (dp != null) NormalizeDisplayProfile(dp);
+            foreach (var kv in settings.SavedScreenSettings)
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value != null)
+                {
+                    NormalizeDisplayProfile(kv.Value);
+                    normalizedScreens[kv.Key] = kv.Value;
+                }
+            }
+        }
+        settings.SavedScreenSettings = normalizedScreens;
+
+        settings.Profiles ??= [];
+        settings.Profiles.RemoveAll(p => p == null);
+        if (settings.Profiles.Count == 0)
+        {
+            settings.Profiles.Add(new AppProfile { Name = "Default" });
         }
 
         foreach (var profile in settings.Profiles)
         {
+            if (string.IsNullOrWhiteSpace(profile.Name)) profile.Name = "Profile";
+            profile.AutoAttachProcessName ??= string.Empty;
             profile.Osd ??= new OsdConfig();
             profile.Tuning ??= new GpuTuningConfig();
+            NormalizeGpuTuning(profile.Tuning);
             profile.System ??= new SystemControlConfig();
+            profile.System.TargetBrightnessPercent = Math.Clamp(profile.System.TargetBrightnessPercent, 0, 100);
+            profile.System.TargetCpuCapPercent = Math.Clamp(profile.System.TargetCpuCapPercent, 30, 100);
             if (profile.Osd.CustomLines == null || profile.Osd.CustomLines.Count == 0)
             {
                 profile.Osd.CustomLines = OsdConfig.CreateDefaultLines(
@@ -124,18 +208,53 @@ public sealed class ConfigStore
                     profile.Osd.RamColorHex,
                     profile.Osd.OtherColorHex);
             }
+            else
+            {
+                profile.Osd.CustomLines.RemoveAll(l => l == null);
+                foreach (var l in profile.Osd.CustomLines)
+                {
+                    l.Items ??= [];
+                    l.Label ??= string.Empty;
+                }
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(settings.ActiveProfileName) ||
+            !settings.Profiles.Any(p => p.Name.Equals(settings.ActiveProfileName, StringComparison.OrdinalIgnoreCase)))
+        {
+            settings.ActiveProfileName = settings.Profiles[0].Name;
         }
 
         return settings;
     }
 
+    private static void NormalizeGpuTuning(GpuTuningConfig tuning)
+    {
+        tuning.PowerLimitPercent = Math.Clamp(tuning.PowerLimitPercent, 50, 150);
+        tuning.TempLimitCelsius = Math.Clamp(tuning.TempLimitCelsius, 60, 92);
+        tuning.CoreClockOffsetMhz = Math.Clamp(tuning.CoreClockOffsetMhz, -200, 200);
+        tuning.MemoryClockOffsetMhz = Math.Clamp(tuning.MemoryClockOffsetMhz, -500, 600);
+        tuning.MaxVoltageCapMv = Math.Clamp(tuning.MaxVoltageCapMv, 650, 975);
+        tuning.FanHysteresisCelsius = Math.Clamp(tuning.FanHysteresisCelsius, 0, 15);
+
+        var cleaned = (tuning.FanCurvePoints ?? [])
+            .Where(p => p != null && double.IsFinite(p.TempCelsius))
+            .Select(p => new FanCurvePoint(Math.Clamp(p.TempCelsius, 20, 105), Math.Clamp(p.FanPercent, 30, 100)))
+            .ToList();
+        tuning.FanCurvePoints = cleaned.Count > 0 ? cleaned : GpuTuningConfig.CreateDefaultFanCurve();
+    }
+
     private static void NormalizeDisplayProfile(DisplayProfile dp)
     {
-        if (dp.ContrastPercent <= 0) dp.ContrastPercent = 100;
-        if (dp.Gamma <= 0) dp.Gamma = 1.00;
-        if (dp.RedGainPercent <= 0) dp.RedGainPercent = 100;
-        if (dp.GreenGainPercent <= 0) dp.GreenGainPercent = 100;
-        if (dp.BlueGainPercent <= 0) dp.BlueGainPercent = 100;
+        dp.Name = string.IsNullOrWhiteSpace(dp.Name) ? "Standard" : dp.Name;
+        dp.TargetDisplayId = string.IsNullOrWhiteSpace(dp.TargetDisplayId) ? "ALL" : dp.TargetDisplayId;
+        dp.BrightnessPercent = Math.Clamp(dp.BrightnessPercent, 0, 100);
+        dp.ContrastPercent = dp.ContrastPercent <= 0 ? 100 : Math.Clamp(dp.ContrastPercent, 50, 150);
+        dp.WarmthPercent = Math.Clamp(dp.WarmthPercent, 0, 100);
+        dp.Gamma = (!double.IsFinite(dp.Gamma) || dp.Gamma <= 0) ? 1.00 : Math.Clamp(dp.Gamma, 0.70, 1.50);
+        dp.RedGainPercent = dp.RedGainPercent <= 0 ? 100 : Math.Clamp(dp.RedGainPercent, 50, 150);
+        dp.GreenGainPercent = dp.GreenGainPercent <= 0 ? 100 : Math.Clamp(dp.GreenGainPercent, 50, 150);
+        dp.BlueGainPercent = dp.BlueGainPercent <= 0 ? 100 : Math.Clamp(dp.BlueGainPercent, 50, 150);
         dp.BlackFloorPercent = Math.Clamp(dp.BlackFloorPercent, 0, 20);
         dp.ColorEnhancePercent = Math.Clamp(dp.ColorEnhancePercent, 0, 100);
         if (dp.PanelType != DisplayPanelType.Ips)

@@ -22,8 +22,6 @@ public sealed class NvidiaGpuTuningProvider : IGpuTuningProvider
     private readonly bool _useRazerFan;
     private readonly uint _defaultPowerLimitMw;
     private readonly int _defaultTempLimitC = 83;
-    private readonly int _defaultCoreOffsetMhz;
-    private readonly int _defaultMemoryOffsetMhz;
 
     public GpuCapabilities Capabilities { get; }
 
@@ -65,14 +63,11 @@ public sealed class NvidiaGpuTuningProvider : IGpuTuningProvider
         {
             minTempC = Math.Clamp(therm.Value.MinTempC, SafeMinTempCelsius, 85);
             maxTempC = Math.Clamp(therm.Value.MaxTempC, 75, SafeMaxTempCelsius);
+            if (minTempC > maxTempC)
+            {
+                (minTempC, maxTempC) = (maxTempC, minTempC);
+            }
             _defaultTempLimitC = Math.Clamp(therm.Value.DefaultTempC, minTempC, maxTempC);
-        }
-
-        var offsets = _nvapi.ReadClockOffsetsMhz();
-        if (offsets.HasValue)
-        {
-            _defaultCoreOffsetMhz = offsets.Value.CoreOffsetMhz;
-            _defaultMemoryOffsetMhz = offsets.Value.MemoryOffsetMhz;
         }
 
         string fanSource = _nvapi.SupportsCoolerControl
@@ -245,7 +240,7 @@ public sealed class NvidiaGpuTuningProvider : IGpuTuningProvider
 
         if (Capabilities.SupportsClockOffsets)
         {
-            var r = _nvapi.SetClockOffsetsMhz(_defaultCoreOffsetMhz, _defaultMemoryOffsetMhz);
+            var r = _nvapi.SetClockOffsetsMhz(0, 0);
             if (!r.Success) anyFailure = true;
             messages.Add(r.Message);
         }
@@ -269,9 +264,11 @@ public sealed class NvidiaGpuTuningProvider : IGpuTuningProvider
             : TuningResult.Ok("GPU reset to safe stock defaults (Auto fan + stock voltage).");
     }
 
-    public void Dispose()
+    public void Dispose() => Dispose(restoreAuto: true);
+
+    public void Dispose(bool restoreAuto)
     {
-        _razerFan.Dispose();
+        _razerFan.Dispose(restoreAuto);
         _nvapi.Dispose();
         if (_ownsNvml)
         {

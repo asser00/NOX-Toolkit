@@ -15,6 +15,7 @@ public static class RamCareService
     private const double BytesPerMb = 1024.0 * 1024.0;
     private const uint ProcessSetQuota = 0x0100;
     private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const int ProcessBreakOnTermination = 29;
 
     private static readonly HashSet<string> CriticalProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -56,13 +57,22 @@ public static class RamCareService
         IntPtr handle = IntPtr.Zero;
         try
         {
-            double beforeMb = ProcessMemoryReader.ReadProcessWorkingSetMb(pid);
             handle = OpenProcess(ProcessSetQuota | ProcessQueryLimitedInformation, false, (uint)pid);
             if (handle == IntPtr.Zero) return (false, 0);
-            bool ok = EmptyWorkingSet(handle);
-            double afterMb = ProcessMemoryReader.ReadProcessWorkingSetMb(pid);
+            if (!ProcessMemoryReader.TryReadProcessWorkingSetMb(handle, out double beforeMb))
+            {
+                return (false, 0);
+            }
+            if (!EmptyWorkingSet(handle))
+            {
+                return (false, 0);
+            }
+            if (!ProcessMemoryReader.TryReadProcessWorkingSetMb(handle, out double afterMb))
+            {
+                return (true, 0);
+            }
             double freedMb = Math.Max(0.0, beforeMb - afterMb);
-            return (ok, freedMb);
+            return (true, freedMb);
         }
         catch
         {
@@ -90,6 +100,16 @@ public static class RamCareService
                 return (false, $"Blocked: '{name}' is a critical Windows process.");
             }
 
+            if (proc.SessionId == 0)
+            {
+                return (false, $"Blocked: '{name}' is a Session 0 system service.");
+            }
+
+            if (IsCriticalBreakOnTermination(pid))
+            {
+                return (false, $"Blocked: '{name}' is marked critical by Windows (BSOD protection).");
+            }
+
             if (!string.IsNullOrEmpty(expectedName) && !name.Equals(expectedName, StringComparison.OrdinalIgnoreCase))
             {
                 return (false, $"Process PID {pid} changed identity — refresh the list first.");
@@ -103,6 +123,34 @@ public static class RamCareService
             return (false, $"Could not end process: {ex.Message}");
         }
     }
+
+    private static bool IsCriticalBreakOnTermination(int pid)
+    {
+        IntPtr handle = IntPtr.Zero;
+        try
+        {
+            handle = OpenProcess(ProcessQueryLimitedInformation, false, (uint)pid);
+            if (handle == IntPtr.Zero) return false;
+            int status = NtQueryInformationProcess(handle, ProcessBreakOnTermination, out int breakOnTermination, sizeof(int), out _);
+            return status == 0 && breakOnTermination != 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (handle != IntPtr.Zero) _ = CloseHandle(handle);
+        }
+    }
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(
+        IntPtr processHandle,
+        int processInformationClass,
+        out int processInformation,
+        int processInformationLength,
+        out int returnLength);
 
     [DllImport("psapi.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

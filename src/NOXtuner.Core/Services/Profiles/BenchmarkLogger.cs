@@ -31,6 +31,7 @@ public sealed class BenchmarkLogger : IDisposable
     private readonly string _benchmarksDir;
     private readonly object _lock = new();
     private StreamWriter? _writer;
+    private volatile bool _isRecording;
     private string? _currentPath;
     private DateTime _startUtc;
     private int _sampleCount;
@@ -46,8 +47,15 @@ public sealed class BenchmarkLogger : IDisposable
     private double _gpuPowerSum;
     private int _gpuPowerSamples;
 
-    public bool IsRecording { get; private set; }
-    public string? CurrentFilePath => _currentPath;
+    public bool IsRecording
+    {
+        get { lock (_lock) return _isRecording; }
+    }
+
+    public string? CurrentFilePath
+    {
+        get { lock (_lock) return _currentPath; }
+    }
 
     public BenchmarkLogger(string benchmarksDirectory)
     {
@@ -58,7 +66,7 @@ public sealed class BenchmarkLogger : IDisposable
     {
         lock (_lock)
         {
-            if (IsRecording && _currentPath != null)
+            if (_isRecording && _currentPath != null)
             {
                 return _currentPath;
             }
@@ -67,10 +75,28 @@ public sealed class BenchmarkLogger : IDisposable
             string safeLabel = string.Concat(label.Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'));
             if (string.IsNullOrWhiteSpace(safeLabel)) safeLabel = "session";
 
-            string fileName = $"NOXToolkit_{safeLabel}_{DateTime.Now:yyyyMMdd_HHmmss}.csv";
-            _currentPath = Path.Combine(_benchmarksDir, fileName);
-            _writer = new StreamWriter(_currentPath, append: false, Encoding.UTF8) { AutoFlush = false };
-            _writer.WriteLine("TimestampUtc,Process,FPS,OnePercentLowFps,FrameTimeMs,CpuClockMhz,CpuPowerW,CpuUsagePct,CpuTempC,GpuClockMhz,GpuPowerW,GpuUsagePct,GpuTempC,GpuFanPct,GpuFanRpm,VramUsedMb,RamUsedGb,ProcessRamMb");
+            string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff", CultureInfo.InvariantCulture);
+            string fileName = $"NOXToolkit_{safeLabel}_{stamp}.csv";
+            string candidatePath = Path.Combine(_benchmarksDir, fileName);
+            int suffix = 1;
+            while (File.Exists(candidatePath))
+            {
+                candidatePath = Path.Combine(_benchmarksDir, $"NOXToolkit_{safeLabel}_{stamp}_{suffix++}.csv");
+            }
+
+            StreamWriter? writer = null;
+            try
+            {
+                writer = new StreamWriter(candidatePath, append: false, Encoding.UTF8) { AutoFlush = false };
+                writer.WriteLine("TimestampUtc,Process,FPS,OnePercentLowFps,FrameTimeMs,CpuClockMhz,CpuPowerW,CpuUsagePct,CpuTempC,GpuClockMhz,GpuPowerW,GpuUsagePct,GpuTempC,GpuFanPct,GpuFanRpm,VramUsedMb,RamUsedGb,ProcessRamMb");
+                _writer = writer;
+                _currentPath = candidatePath;
+                writer = null;
+            }
+            finally
+            {
+                writer?.Dispose();
+            }
 
             _startUtc = DateTime.UtcNow;
             _sampleCount = 0;
@@ -86,7 +112,7 @@ public sealed class BenchmarkLogger : IDisposable
             _gpuPowerSum = 0;
             _gpuPowerSamples = 0;
 
-            IsRecording = true;
+            _isRecording = true;
             return _currentPath;
         }
     }
@@ -95,7 +121,7 @@ public sealed class BenchmarkLogger : IDisposable
     {
         lock (_lock)
         {
-            if (!IsRecording || _writer == null)
+            if (!_isRecording || _writer == null)
             {
                 return;
             }
@@ -125,8 +151,19 @@ public sealed class BenchmarkLogger : IDisposable
                 r.UsedGb.ToString("F2", CultureInfo.InvariantCulture),
                 r.ProcessRamMb.ToString("F1", CultureInfo.InvariantCulture));
 
-            _writer.WriteLine(line);
-            _sampleCount++;
+            try
+            {
+                _writer.WriteLine(line);
+                _sampleCount++;
+                if ((_sampleCount % 10) == 0)
+                {
+                    _writer.Flush();
+                }
+            }
+            catch
+            {
+                return;
+            }
 
             if (f.Fps > 0)
             {
@@ -161,16 +198,23 @@ public sealed class BenchmarkLogger : IDisposable
     {
         lock (_lock)
         {
-            if (!IsRecording || _writer == null || _currentPath == null)
+            if (!_isRecording || _writer == null || _currentPath == null)
             {
                 return null;
             }
 
             string path = _currentPath;
-            _writer.Flush();
-            _writer.Dispose();
-            _writer = null;
-            IsRecording = false;
+            try
+            {
+                _writer.Flush();
+            }
+            catch { }
+            finally
+            {
+                try { _writer.Dispose(); } catch { }
+                _writer = null;
+                _isRecording = false;
+            }
 
             double duration = Math.Max(0.0, (DateTime.UtcNow - _startUtc).TotalSeconds);
             return new BenchmarkSummary(
@@ -190,11 +234,64 @@ public sealed class BenchmarkLogger : IDisposable
     private static string EscapeCsv(string? value)
     {
         if (string.IsNullOrEmpty(value)) return string.Empty;
-        if (value.Contains(',') || value.Contains('"') || value.Contains('\n'))
+        string sanitized = value;
+        char first = sanitized[0];
+        if (first is '=' or '+' or '-' or '@' or '\t' or '\r')
         {
-            return $"\"{value.Replace("\"", "\"\"")}\"";
+            sanitized = "'" + sanitized;
         }
-        return value;
+        if (sanitized.Contains(',') || sanitized.Contains('"') || sanitized.Contains('\n') || sanitized.Contains('\r'))
+        {
+            return $"\"{sanitized.Replace("\"", "\"\"")}\"";
+        }
+        return sanitized;
+    }
+
+    internal static string[] SplitCsvLine(string line)
+    {
+        var fields = new List<string>(18);
+        var sb = new StringBuilder();
+        bool inQuotes = false;
+
+        for (int i = 0; i < line.Length; i++)
+        {
+            char ch = line[i];
+            if (inQuotes)
+            {
+                if (ch == '"')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        sb.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inQuotes = false;
+                    }
+                }
+                else
+                {
+                    sb.Append(ch);
+                }
+            }
+            else if (ch == '"')
+            {
+                inQuotes = true;
+            }
+            else if (ch == ',')
+            {
+                fields.Add(sb.ToString());
+                sb.Clear();
+            }
+            else
+            {
+                sb.Append(ch);
+            }
+        }
+
+        fields.Add(sb.ToString());
+        return [.. fields];
     }
 
     public static IReadOnlyList<string> ListBenchmarkFiles(string benchmarksDir)
@@ -212,13 +309,86 @@ public sealed class BenchmarkLogger : IDisposable
         }
     }
 
+    private static List<string[]> ReadCsvRows(string filePath)
+    {
+        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var sr = new StreamReader(fs, Encoding.UTF8);
+        string content = sr.ReadToEnd();
+        var rows = new List<string[]>();
+        var fields = new List<string>(18);
+        var sb = new StringBuilder();
+        bool inQuotes = false;
+
+        for (int i = 0; i < content.Length; i++)
+        {
+            char ch = content[i];
+            if (inQuotes)
+            {
+                if (ch == '"')
+                {
+                    if (i + 1 < content.Length && content[i + 1] == '"')
+                    {
+                        sb.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inQuotes = false;
+                    }
+                }
+                else
+                {
+                    sb.Append(ch);
+                }
+            }
+            else if (ch == '"')
+            {
+                inQuotes = true;
+            }
+            else if (ch == ',')
+            {
+                fields.Add(sb.ToString());
+                sb.Clear();
+            }
+            else if (ch == '\r' || ch == '\n')
+            {
+                if (ch == '\r' && i + 1 < content.Length && content[i + 1] == '\n')
+                {
+                    i++;
+                }
+                fields.Add(sb.ToString());
+                sb.Clear();
+                if (fields.Count > 1 || !string.IsNullOrWhiteSpace(fields[0]))
+                {
+                    rows.Add([.. fields]);
+                }
+                fields.Clear();
+            }
+            else
+            {
+                sb.Append(ch);
+            }
+        }
+
+        if (sb.Length > 0 || fields.Count > 0)
+        {
+            fields.Add(sb.ToString());
+            if (fields.Count > 1 || !string.IsNullOrWhiteSpace(fields[0]))
+            {
+                rows.Add([.. fields]);
+            }
+        }
+
+        return rows;
+    }
+
     public static BenchmarkSummary? ParseCsv(string filePath)
     {
         try
         {
             if (!File.Exists(filePath)) return null;
-            var lines = File.ReadAllLines(filePath);
-            if (lines.Length < 2) return null;
+            var rows = ReadCsvRows(filePath);
+            if (rows.Count < 2) return null;
 
             int samples = 0;
             double fpsSum = 0; int fpsCount = 0;
@@ -228,10 +398,9 @@ public sealed class BenchmarkLogger : IDisposable
             double gpuPowSum = 0; int gpuPowCount = 0;
             DateTime firstTs = DateTime.MinValue, lastTs = DateTime.MinValue;
 
-            for (int i = 1; i < lines.Length; i++)
+            for (int i = 1; i < rows.Count; i++)
             {
-                if (string.IsNullOrWhiteSpace(lines[i])) continue;
-                var cols = lines[i].Split(',');
+                var cols = rows[i];
                 if (cols.Length < 13) continue;
 
                 if (DateTime.TryParse(cols[0], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var ts))

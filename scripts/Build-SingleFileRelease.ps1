@@ -4,7 +4,10 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 
-Write-Host "==> Building NOX Toolkit (Release x64)..." -ForegroundColor Cyan
+Write-Host "==> Restoring & Building NOX Toolkit (Release x64)..." -ForegroundColor Cyan
+dotnet restore NOXtuner.sln -r win-x64
+if ($LASTEXITCODE -ne 0) { throw "Restore failed ($LASTEXITCODE)" }
+
 dotnet build NOXtuner.sln -c Release --no-restore
 if ($LASTEXITCODE -ne 0) { throw "Build failed ($LASTEXITCODE)" }
 
@@ -13,12 +16,14 @@ dotnet test NOXtuner.sln -c Release --no-build
 if ($LASTEXITCODE -ne 0) { throw "Tests failed ($LASTEXITCODE)" }
 
 $outDir = Join-Path $repoRoot "publish\NOXToolkit-SingleFile"
+if (Test-Path $outDir) {
+    Remove-Item -Path $outDir -Recurse -Force
+}
 Write-Host "==> Publishing Single-File Portable EXE to $outDir..." -ForegroundColor Cyan
 dotnet publish src\NOXtuner.App\NOXtuner.App.csproj `
     -c Release `
     -r win-x64 `
     --self-contained true `
-    --no-restore `
     -p:PublishSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `
     -p:EnableCompressionInSingleFile=true `

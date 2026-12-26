@@ -508,8 +508,13 @@ public class SafetyClampingAndHardwareSmokeTests
     [Fact]
     public void AppManifestRequiresAdministrator()
     {
-        string manifestPath = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..", "src", "NOXtuner.App", "app.manifest"));
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "NOXtuner.sln")))
+        {
+            dir = dir.Parent;
+        }
+        Assert.NotNull(dir);
+        string manifestPath = Path.Combine(dir!.FullName, "src", "NOXtuner.App", "app.manifest");
         Assert.True(File.Exists(manifestPath), $"Manifest not found at {manifestPath}");
         string content = File.ReadAllText(manifestPath);
         Assert.Contains("level=\"requireAdministrator\"", content);
@@ -1284,5 +1289,176 @@ public class Phase2LiveFeatureTests
         limiter.Dispose();
         limiter.Dispose();
         Assert.False(limiter.IsActive);
+    }
+
+    [Fact]
+    public void FrameTimeAnalyzerArrivalClockDecouplesStalenessFromEtwClock()
+    {
+        var analyzer = new FrameTimeAnalyzer(60);
+        // Simulate ETW timestamps starting near 100 ms while Stopwatch arrival clock is already at 50,000 ms
+        analyzer.RecordTimestampMs(100.0, arrivalClockMs: 50000.0);
+        analyzer.RecordTimestampMs(116.67, arrivalClockMs: 50016.67);
+        analyzer.RecordTimestampMs(133.34, arrivalClockMs: 50033.34);
+
+        var fresh = analyzer.ComputeMetrics(nowTimestampMs: 50200.0, etwActive: true, statusMessage: "OK");
+        Assert.InRange(fresh.Fps, 58.0, 62.0);
+
+        // Must properly expire once arrival clock passes staleness window
+        var stale = analyzer.ComputeMetrics(nowTimestampMs: 52000.0, etwActive: true, statusMessage: "OK");
+        Assert.Equal(0, stale.Fps);
+    }
+
+    [Fact]
+    public void FanCurveControllerDisposePreventsPostDisposeManualFanWrite()
+    {
+        var mock = new MockFanTuningProvider();
+        using var ctrl = new FanCurveController(mock, () => 75.0);
+        var cfg = new GpuTuningConfig { FanCurveEnabled = true };
+        ctrl.UpdateConfig(cfg);
+        ctrl.StepOnce();
+
+        Assert.True(mock.ManualSetCalls >= 1);
+        int callsBeforeDispose = mock.ManualSetCalls;
+
+        ctrl.Dispose();
+        Assert.Equal(1, mock.AutoRestoreCalls);
+
+        // Late queued timer ticks or config updates after Dispose MUST NOT re-enable manual fan
+        ctrl.StepOnce();
+        ctrl.UpdateConfig(cfg);
+        Assert.Equal(callsBeforeDispose, mock.ManualSetCalls);
+    }
+
+    [Fact]
+    public void BenchmarkLoggerParsesQuotedProcessNamesWithCommasAndQuotes()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_CsvQuote_{Guid.NewGuid():N}");
+        try
+        {
+            using var logger = new BenchmarkLogger(tempDir);
+            string path = logger.Start("quote_test");
+
+            var snap = new TelemetrySnapshot(
+                DateTime.UtcNow,
+                new FrameMetrics(120.0, 95.0, 80.0, 8.33, "My, \"Quoted\" Game", 1234, true, "OK", []),
+                new CpuMetrics("CPU", 3600, 35.0, 45.0, 71.0, true, true),
+                new GpuMetrics("GPU", GpuVendor.Nvidia, 1850, 4000, 68.0, 96.0, 74.0, 60, 2500, 3000, 6144, true, true, true),
+                new RamMetrics(9.5, 16.0, 1800, "My, \"Quoted\" Game"));
+
+            logger.Record(snap);
+            logger.Stop();
+
+            var parsed = BenchmarkLogger.ParseCsv(path);
+            Assert.NotNull(parsed);
+            Assert.Equal(1, parsed!.SampleCount);
+            Assert.Equal(120.0, parsed.AverageFps, 1);
+            Assert.Equal(95.0, parsed.MinOnePercentLowFps, 1);
+            Assert.Equal(71.0, parsed.AverageCpuTempC, 1);
+            Assert.Equal(74.0, parsed.AverageGpuTempC, 1);
+            Assert.Equal(68.0, parsed.AverageGpuPowerW, 1);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task ConfigStoreHandlesMalformedImportConcurrentSavesAndCaseInsensitiveScreens()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_StoreSafe_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new ConfigStore(tempDir);
+            string badFile = Path.Combine(tempDir, "corrupt.json");
+            File.WriteAllText(badFile, "{ not valid json !!!");
+            Assert.Null(store.ImportBundle(badFile));
+
+            var settings = store.Load();
+            settings.SavedScreenSettings[@"\\.\DISPLAY1"] = new DisplayProfile { Name = "D1", BrightnessPercent = 55 };
+
+            // Concurrent saves must never throw IOException on temp file collision
+            var tasks = Enumerable.Range(0, 8).Select(_ => Task.Run(() => store.Save(settings))).ToArray();
+            await Task.WhenAll(tasks);
+
+            var reloaded = store.Load();
+            Assert.True(reloaded.SavedScreenSettings.TryGetValue(@"\\.\display1", out var found));
+            Assert.Equal(55, found!.BrightnessPercent);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void PcCleanerSkipsReparsePointJunctionsWithoutDeletingOutsideFiles()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"NOXToolkit_CleanRoot_{Guid.NewGuid():N}");
+        string outside = Path.Combine(Path.GetTempPath(), $"NOXToolkit_Outside_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(outside);
+        try
+        {
+            string localFile = Path.Combine(root, "temp.txt");
+            string emptySub = Path.Combine(root, "empty_sub");
+            string outsideFile = Path.Combine(outside, "precious.txt");
+            string junctionPath = Path.Combine(root, "linked_outside");
+
+            File.WriteAllText(localFile, "junk");
+            Directory.CreateDirectory(emptySub);
+            File.WriteAllText(outsideFile, "keep-me");
+
+            // Create a Windows NTFS junction inside the cleaned folder pointing outside
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c mklink /J \"{junctionPath}\" \"{outside}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            proc?.WaitForExit(3000);
+
+            int deleted = 0, skipped = 0;
+            long freed = 0;
+            PcCleanerService.CleanDirectory(root, ref deleted, ref skipped, ref freed);
+
+            Assert.False(File.Exists(localFile));
+            Assert.False(Directory.Exists(emptySub));
+            Assert.True(File.Exists(outsideFile), "Cleaner must NEVER traverse junctions and delete files outside target.");
+        }
+        finally
+        {
+            try
+            {
+                string junctionPath = Path.Combine(root, "linked_outside");
+                if (Directory.Exists(junctionPath)) Directory.Delete(junctionPath, false);
+            }
+            catch { }
+            try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
+            try { if (Directory.Exists(outside)) Directory.Delete(outside, true); } catch { }
+        }
+    }
+
+    private sealed class MockFanTuningProvider : IGpuTuningProvider
+    {
+        public int ManualSetCalls { get; private set; }
+        public int AutoRestoreCalls { get; private set; }
+
+        public GpuCapabilities Capabilities { get; } = new(
+            "Mock GPU", GpuVendor.Nvidia, true, false, false, false, true, false, false,
+            50, 100, 60, 90, -100, 100, -100, 100, "Mock", "Mock Fan");
+
+        public GpuTuningState? ReadCurrentState() => null;
+        public TuningResult ApplyPowerLimit(int powerLimitPercent) => TuningResult.Fail("N/A");
+        public TuningResult ApplyTempLimit(int tempLimitCelsius) => TuningResult.Fail("N/A");
+        public TuningResult ApplyClockOffsets(int coreOffsetMhz, int memoryOffsetMhz) => TuningResult.Fail("N/A");
+        public TuningResult ApplyUndervoltCapMv(int maxVoltageMv) => TuningResult.Fail("N/A");
+        public TuningResult ClearUndervoltCap() => TuningResult.Ok("OK");
+        public TuningResult SetFanSpeed(int fanPercent) { ManualSetCalls++; return TuningResult.Ok("OK"); }
+        public TuningResult SetFanAuto() { AutoRestoreCalls++; return TuningResult.Ok("OK"); }
+        public TuningResult ResetToDefaults() => TuningResult.Ok("OK");
+        public void Dispose() { }
     }
 }

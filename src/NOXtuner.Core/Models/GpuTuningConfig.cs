@@ -50,6 +50,9 @@ public sealed class GpuTuningConfig
         MaxVoltageCapMv = MaxVoltageCapMv,
         FanCurveEnabled = FanCurveEnabled,
         FanHysteresisCelsius = FanHysteresisCelsius,
-        FanCurvePoints = FanCurvePoints.Select(p => p.Clone()).ToList()
+        FanCurvePoints = (FanCurvePoints ?? CreateDefaultFanCurve())
+            .Where(p => p != null)
+            .Select(p => p.Clone())
+            .ToList()
     };
 }

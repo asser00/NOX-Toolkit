@@ -108,6 +108,7 @@ public sealed class HardwareTelemetryService : IDisposable
             }
             catch
             {
+                _cpuUsageCounter?.Dispose();
                 _cpuUsageCounter = null;
             }
 
@@ -143,13 +144,14 @@ public sealed class HardwareTelemetryService : IDisposable
             }
 
             double cpuClock = 0, cpuPower = 0, cpuUsage = 0, cpuTemp = 0;
-            bool cpuHasPower = false, cpuHasTemp = false;
+            bool cpuHasPower = false, cpuHasTemp = false, cpuHasPreferredTemp = false;
             int cpuClockSamples = 0;
 
             double gpuClock = 0, gpuMemClock = 0, gpuPower = 0, gpuUsage = 0, gpuTemp = 0;
             int gpuFanPct = 0, gpuFanRpm = 0, gpuVoltageMv = 0;
             double vramUsedMb = 0, vramTotalMb = 0;
             bool gpuHasPower = false, gpuHasTemp = false, gpuHasFan = false, gpuHasVoltage = false;
+            bool sampledDiscreteGpu = false;
             GpuVendor gpuVendor = _nvml.IsInitialized ? GpuVendor.Nvidia : GpuVendor.Unknown;
 
             double ramUsedGb = 0, ramTotalGb = 0;
@@ -160,9 +162,19 @@ public sealed class HardwareTelemetryService : IDisposable
                 {
                     foreach (var hw in _computer.Hardware)
                     {
+                        bool pollThisCpu = hw.HardwareType == HardwareType.Cpu && opts.PollCpu;
+                        bool pollThisGpu = hw.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel
+                            && opts.PollGpu
+                            && !_nvml.IsInitialized;
+
+                        if (!pollThisCpu && !pollThisGpu)
+                        {
+                            continue;
+                        }
+
                         hw.Update();
 
-                        if (hw.HardwareType == HardwareType.Cpu && opts.PollCpu)
+                        if (pollThisCpu)
                         {
                             CpuName = hw.Name;
                             double maxCoreClock = 0;
@@ -179,12 +191,24 @@ public sealed class HardwareTelemetryService : IDisposable
                                         cpuUsage = val;
                                         break;
                                     case SensorType.Temperature:
-                                        if (sensor.Name.Contains("Package", StringComparison.OrdinalIgnoreCase) ||
-                                            sensor.Name.Contains("Tctl", StringComparison.OrdinalIgnoreCase) ||
-                                            sensor.Name.Contains("Tdie", StringComparison.OrdinalIgnoreCase) ||
-                                            !cpuHasTemp)
+                                        if (sensor.Name.Contains("Distance", StringComparison.OrdinalIgnoreCase) ||
+                                            sensor.Name.Contains("TjMax", StringComparison.OrdinalIgnoreCase))
                                         {
-                                            if (val is > 0 and < 130)
+                                            break;
+                                        }
+                                        bool isPreferredTemp =
+                                            sensor.Name.Contains("Package", StringComparison.OrdinalIgnoreCase) ||
+                                            sensor.Name.Contains("Tctl", StringComparison.OrdinalIgnoreCase) ||
+                                            sensor.Name.Contains("Tdie", StringComparison.OrdinalIgnoreCase);
+                                        if (val is > 0 and < 130)
+                                        {
+                                            if (isPreferredTemp)
+                                            {
+                                                cpuTemp = cpuHasPreferredTemp ? Math.Max(cpuTemp, val) : val;
+                                                cpuHasPreferredTemp = true;
+                                                cpuHasTemp = true;
+                                            }
+                                            else if (!cpuHasPreferredTemp)
                                             {
                                                 cpuTemp = Math.Max(cpuTemp, val);
                                                 cpuHasTemp = true;
@@ -223,10 +247,14 @@ public sealed class HardwareTelemetryService : IDisposable
                         }
                         else if (hw.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel && opts.PollGpu)
                         {
-                            // Prefer discrete GPU over Intel iGPU if NVML isn't handling it
-                            if (_nvml.IsInitialized && hw.HardwareType == HardwareType.GpuIntel)
+                            // Prefer discrete GPU over Intel iGPU
+                            if (hw.HardwareType == HardwareType.GpuIntel && (_nvml.IsInitialized || sampledDiscreteGpu))
                             {
                                 continue;
+                            }
+                            if (hw.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd)
+                            {
+                                sampledDiscreteGpu = true;
                             }
 
                             gpuVendor = hw.HardwareType switch
