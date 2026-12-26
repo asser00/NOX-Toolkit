@@ -274,12 +274,10 @@
                                 <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14">
                                     <StackPanel>
                                         <TextBlock Text="SAFE &amp; UNIVERSAL BY DESIGN" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource GoodBrush}" Margin="0,0,0,6"/>
-                                        <TextBlock TextWrapping="Wrap" FontSize="11.5" LineHeight="18" Foreground="{StaticResource TextMuted}">
-• Works on Intel, AMD Ryzen, NVIDIA, AMD Radeon, laptops &amp; custom desktops.
-• Auto-detects Steam, Epic, Riot, Xbox, GOG, EA, Ubisoft, Battle.net, Minecraft &amp; Unreal games automatically.
-• Never touches Windows OS, audio, GPU drivers, anti-cheat (EAC/BattlEye/Vanguard), or Thermal Guard safety throttles.
-• Restores 100% of priorities, Eco Mode, power plan &amp; timer automatically when the game closes.
-                                        </TextBlock>
+                                        <TextBlock Text="• Works on Intel, AMD Ryzen, NVIDIA, AMD Radeon, laptops &amp; custom desktops." FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                                        <TextBlock Text="• Auto-detects Steam, Epic, Riot, Xbox, GOG, EA, Ubisoft, Battle.net, Minecraft &amp; Unreal games." FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                                        <TextBlock Text="• Protects Windows OS, audio, GPU drivers, anti-cheat (EAC/BattlEye/Vanguard) &amp; Thermal Guard." FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                                        <TextBlock Text="• Restores 100% of priorities, Eco Mode, power plan &amp; timer automatically when the game closes." FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
@@ -289,8 +287,12 @@
                                 <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,12">
                                     <StackPanel>
                                         <Grid Margin="0,0,0,8">
-                                            <TextBlock Text="RUNNING APPS — BOOST OR ADD TO GAME LIST" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
-                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="RUNNING APPS" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal">
                                                 <Button Content="Refresh" Padding="9,3" Margin="0,0,6,0" Click="OnRefreshGameBoostAppsClick"/>
                                                 <Button Content="+ Add Game" Padding="9,3" Margin="0,0,6,0" Click="OnAddSelectedRunningGameClick"/>
                                                 <Button Content="Boost Selected" Padding="10,3" Style="{StaticResource AccentButton}" Click="OnBoostSelectedRunningAppClick"/>
@@ -420,7 +422,11 @@
                         <Border Grid.Column="0" Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="18">
                             <StackPanel>
                                 <TextBlock Text="CPU MAXIMUM PERFORMANCE LOCK (ANY PC)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextMuted}" Margin="0,0,0,4"/>
-                                <TextBlock x:Name="CpuPerfCurrentText" Text="Current Windows Cap: —" FontSize="12" Foreground="{StaticResource GoodBrush}" Margin="0,0,0,14"/>
+                                <TextBlock x:Name="CpuPerfCurrentText" Text="Current Windows Cap: —" FontSize="12" Foreground="{StaticResource GoodBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                                <Border x:Name="CpuConflictWarningBanner" Background="#332612" BorderBrush="{StaticResource WarnBrush}" BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,0,0,12" Visibility="Collapsed">
+                                    <TextBlock x:Name="CpuConflictWarningText" Text="" FontSize="11.5" Foreground="{StaticResource WarnBrush}" TextWrapping="Wrap"/>
+                                </Border>
 
                                 <Grid>
                                     <TextBlock Text="Maximum Processor State" FontSize="13"/>
@@ -464,11 +470,9 @@
                                     <Separator Background="{StaticResource BorderSubtle}" Margin="0,0,0,10"/>
 
                                     <TextBlock Text="QUICK GUIDE" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="0,0,0,4"/>
-                                    <TextBlock TextWrapping="Wrap" FontSize="11.5" LineHeight="18" Foreground="{StaticResource TextMuted}">
-• If your laptop BIOS ignores Windows power %, use the FORCED CPU LIMITER below (Windows kernel Job Object Hard Cap + Core Affinity).
-• 99%: Disables Turbo Boost on most Intel/AMD laptops.
-• Always click 'Release Force Cap' when done (also auto-released on exit).
-                                    </TextBlock>
+                                    <TextBlock Text="• If ThrottleStop or BIOS overrides Windows power %, use the FORCED CPU LIMITER below (Windows kernel Job Object Hard Cap + Core Affinity)." FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                                    <TextBlock Text="• 99%: Disables Turbo Boost on most Intel/AMD laptops." FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                                    <TextBlock Text="• Always click 'Release Force Cap' when done (also auto-released on exit)." FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
                             </Border>
 

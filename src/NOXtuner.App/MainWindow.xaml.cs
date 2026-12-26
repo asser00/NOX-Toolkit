@@ -701,11 +701,29 @@ public partial class MainWindow : Window
                 ? $"Active Cap: {state.MaxPercentAc}% AC / {state.MaxPercentDc}% DC  •  {capTxt}  •  Boost: {CpuPerformanceService.FormatBoostMode(state.BoostModeAc)}"
                 : "Windows power policy active (values ready to apply).";
             _suppressEvents = false;
+            UpdateCpuConflictWarningUi();
         }
         catch (Exception ex)
         {
             CpuPerfCurrentText.Text = $"CPU policy read error: {ex.Message}";
         }
+    }
+
+    private IReadOnlyList<string> UpdateCpuConflictWarningUi()
+    {
+        var conflicts = CpuPerformanceService.DetectConflictingCpuTuners();
+        if (conflicts.Count > 0)
+        {
+            string names = string.Join(", ", conflicts);
+            CpuConflictWarningText.Text =
+                $"⚠ Conflicting CPU tuner running: {names}. It writes directly to CPU hardware MSRs and can override Windows power-plan frequency locks. Close/pause {names} for Power Plan caps to take effect, OR use 'Force Hard Cap' on the right (kernel Job Object + Core Affinity works even alongside {names}).";
+            CpuConflictWarningBanner.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            CpuConflictWarningBanner.Visibility = Visibility.Collapsed;
+        }
+        return conflicts;
     }
 
     private void OnCpuPerfSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -741,13 +759,23 @@ public partial class MainWindow : Window
         // Only apply chosen boost mode at 100%; below 100% SetMaxProcessorPercent disables Turbo so HWP can't bypass the cap
         bool okBoost = pct < 100 || CpuPerformanceService.SetBoostMode(boost);
         int freqCap = CpuPerformanceService.CalculateMaxFreqMhz(CpuPerformanceService.ReadBaseClockMhz(), pct);
+        var conflicts = UpdateCpuConflictWarningUi();
 
-        CpuPerfStatusText.Foreground = (System.Windows.Media.Brush)FindResource(okPct && okBoost ? "GoodBrush" : "WarnBrush");
-        CpuPerfStatusText.Text = okPct && okBoost
-            ? (pct < 100
-                ? $"Applied hard CPU lock: {pct}% (max ~{freqCap} MHz, Turbo disabled so Speed Shift cannot bypass it)."
-                : $"Applied full CPU power: 100% (Uncapped)  •  Turbo Boost: {CpuPerformanceService.FormatBoostMode(boost)}.")
-            : $"CPU cap applied={okPct}, boost mode applied={okBoost}. (Try running as Administrator.)";
+        if (okPct && okBoost && pct < 100 && conflicts.Count > 0)
+        {
+            string names = string.Join(", ", conflicts);
+            CpuPerfStatusText.Foreground = (System.Windows.Media.Brush)FindResource("WarnBrush");
+            CpuPerfStatusText.Text = $"Windows cap set to {pct}% (~{freqCap} MHz, OS P-states + Turbo Off), BUT {names} is running and may hold hardware clocks higher via MSRs. Pause/close {names} or click 'Force Hard Cap' on the right!";
+        }
+        else
+        {
+            CpuPerfStatusText.Foreground = (System.Windows.Media.Brush)FindResource(okPct && okBoost ? "GoodBrush" : "WarnBrush");
+            CpuPerfStatusText.Text = okPct && okBoost
+                ? (pct < 100
+                    ? $"Applied hard CPU lock: {pct}% (max ~{freqCap} MHz, OS P-states + Boost Policy 0% + Throttle States On)."
+                    : $"Applied full CPU power: 100% (Uncapped)  •  Turbo Boost: {CpuPerformanceService.FormatBoostMode(boost)}.")
+                : $"CPU cap applied={okPct}, boost mode applied={okBoost}. (Try running as Administrator.)";
+        }
         RefreshCpuPerfUi();
     }
 
@@ -3143,6 +3171,10 @@ public partial class MainWindow : Window
             if (header.Equals("Game Booster", StringComparison.OrdinalIgnoreCase))
             {
                 RefreshGameBoostRunningAppsUi();
+            }
+            else if (header.Equals("CPU Performance", StringComparison.OrdinalIgnoreCase))
+            {
+                RefreshCpuPerfUi();
             }
             else if (header.Equals("PC Care", StringComparison.OrdinalIgnoreCase))
             {

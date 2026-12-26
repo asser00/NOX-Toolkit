@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>2.2.2</Version>
-    <InformationalVersion>2.2.2 — Deep Bug Hunt Part 2</InformationalVersion>
+    <Version>2.2.3</Version>
+    <InformationalVersion>2.2.3 — Game Booster Dark UI Fix &amp; Real CPU Cap Enforcement</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

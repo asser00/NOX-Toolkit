@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
@@ -35,16 +36,50 @@ public static class CpuPerformanceService
     private static readonly Guid SubgroupProcessor = new("54533251-82be-4824-96c1-47b60b740d00");
     private static readonly Guid SettingMaxProcessorState = new("bc5038f7-23e0-4960-96da-33abaf5935ec");
     private static readonly Guid SettingMaxProcessorState1 = new("bc5038f7-23e0-4960-96da-33abaf5935ed");
+    private static readonly Guid SettingMaxProcessorState2 = new("bc5038f7-23e0-4960-96da-33abaf5935ee");
     private static readonly Guid SettingMinProcessorState = new("893dee8e-2bef-41e0-89c6-b55d0929964c");
     private static readonly Guid SettingPerfBoostMode = new("be337238-0d82-4146-a960-4f3749d470c7");
+    private static readonly Guid SettingPerfBoostPolicy = new("45bcc044-d885-43e2-8605-ee0ec6e96b59");
+    private static readonly Guid SettingPerfAutonomousMode = new("8baa4a8a-14c6-4451-8e8b-14bdbd197537");
+    private static readonly Guid SettingAllowThrottleStates = new("3b04d4fd-1cc7-4f23-ab1c-d1337819c4bb");
     private static readonly Guid SettingMaxFrequencyMhz = new("75b0ae3f-bce0-45a7-8c89-c9611c25e100");
     private static readonly Guid SettingMaxFrequencyMhz1 = new("75b0ae3f-bce0-45a7-8c89-c9611c25e101");
+    private static readonly Guid SettingMaxFrequencyMhz2 = new("75b0ae3f-bce0-45a7-8c89-c9611c25e102");
     private static readonly Guid SettingEnergyPerfPreference = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6863");
+    private static readonly Guid SettingEnergyPerfPreference1 = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6864");
+    private static readonly Guid SettingEnergyPerfPreference2 = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6865");
     private static readonly Guid SettingCoreParkingMaxCores = new("ea062031-0e34-4ff1-9b6d-eb1059334028");
     private static readonly Guid SettingCoreParkingMinCores = new("0cc5b647-c1df-4637-891a-dec35c318583");
 
+    private static readonly HashSet<string> KnownMsrTunerProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ThrottleStop", "XtuUi", "XtuService", "AMD Ryzen Master", "QuickCPU", "ParkControl"
+    };
+
     private static CpuBoostMode? _preCapBoostAc;
     private static CpuBoostMode? _preCapBoostDc;
+
+    public static IReadOnlyList<string> DetectConflictingCpuTuners()
+    {
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var proc in Process.GetProcesses())
+            {
+                try
+                {
+                    if (KnownMsrTunerProcesses.Contains(proc.ProcessName))
+                    {
+                        found.Add(proc.ProcessName);
+                    }
+                }
+                catch { }
+                finally { proc.Dispose(); }
+            }
+        }
+        catch { }
+        return found.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+    }
 
     public static int ClampMaxPercent(int percent) => Math.Clamp(percent, SafeMinMaxPercent, SafeMaxPercent);
 
@@ -144,20 +179,32 @@ public static class CpuPerformanceService
             Guid sub = SubgroupProcessor;
             Guid maxGuid = SettingMaxProcessorState;
             Guid max1Guid = SettingMaxProcessorState1;
+            Guid max2Guid = SettingMaxProcessorState2;
             Guid minGuid = SettingMinProcessorState;
             Guid freqGuid = SettingMaxFrequencyMhz;
             Guid freq1Guid = SettingMaxFrequencyMhz1;
+            Guid freq2Guid = SettingMaxFrequencyMhz2;
             Guid eppGuid = SettingEnergyPerfPreference;
+            Guid epp1Guid = SettingEnergyPerfPreference1;
+            Guid epp2Guid = SettingEnergyPerfPreference2;
             Guid cpMaxGuid = SettingCoreParkingMaxCores;
             Guid cpMinGuid = SettingCoreParkingMinCores;
             Guid boostGuid = SettingPerfBoostMode;
+            Guid boostPolGuid = SettingPerfBoostPolicy;
+            Guid autoGuid = SettingPerfAutonomousMode;
+            Guid throttleGuid = SettingAllowThrottleStates;
 
             // Intel Speed Shift (HWP) EPP: 0 = max performance, 100 = max power saving
-            // When uncapping to 100%, keep DC at Balanced defaults (EPP=50, CoreParking=5%) so battery life isn't destroyed.
+            // When capped < 100%: disable HWP Autonomous Mode (switch to OS P-state control), set Boost Policy = 0,
+            // and enable Allow Throttle States so custom/Atlas power plans cannot bypass PROCTHROTTLEMAX / PROCFREQMAX.
             uint eppAc = (uint)Math.Clamp(100 - clamped, 0, 100);
             uint cpMinAc = clamped >= 100 ? 100u : (uint)Math.Min(clamped, 10);
             uint eppDc = clamped >= 100 ? 50u : (uint)Math.Clamp(100 - clamped, 0, 100);
             uint cpMinDc = clamped >= 100 ? 5u : (uint)Math.Min(clamped, 10);
+            uint boostPolAc = clamped >= 100 ? 100u : 0u;
+            uint boostPolDc = clamped >= 100 ? 40u : 0u;
+            uint autonomousVal = clamped >= 100 ? 1u : 0u;
+            uint throttleStatesVal = clamped >= 100 ? 2u : 1u; // 1 = Enabled (allow throttling), 2 = Automatic
 
             bool ok = true;
             if (applyToAc)
@@ -168,10 +215,16 @@ public static class CpuPerformanceService
                 }
                 ok &= PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref maxGuid, pctVal) == 0;
                 _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref max1Guid, pctVal);
-                // Hard MHz cap + HWP EPP + Core Parking prevent Speed Shift / CPPC from bypassing PROCTHROTTLEMAX
+                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref max2Guid, pctVal);
                 _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freqGuid, freqCapMhz);
                 _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1Guid, freqCapMhz);
+                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq2Guid, freqCapMhz);
                 _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref eppGuid, eppAc);
+                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref epp1Guid, eppAc);
+                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref epp2Guid, eppAc);
+                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostPolGuid, boostPolAc);
+                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref autoGuid, autonomousVal);
+                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref throttleGuid, throttleStatesVal);
                 _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref cpMaxGuid, pctVal);
                 _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref cpMinGuid, cpMinAc);
                 if (clamped < 100)
@@ -201,9 +254,16 @@ public static class CpuPerformanceService
                 }
                 ok &= PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref maxGuid, pctVal) == 0;
                 _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref max1Guid, pctVal);
+                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref max2Guid, pctVal);
                 _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freqGuid, freqCapMhz);
                 _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1Guid, freqCapMhz);
+                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq2Guid, freqCapMhz);
                 _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref eppGuid, eppDc);
+                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref epp1Guid, eppDc);
+                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref epp2Guid, eppDc);
+                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boostPolGuid, boostPolDc);
+                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref autoGuid, autonomousVal);
+                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref throttleGuid, throttleStatesVal);
                 _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref cpMaxGuid, pctVal);
                 _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref cpMinGuid, cpMinDc);
                 if (clamped < 100)

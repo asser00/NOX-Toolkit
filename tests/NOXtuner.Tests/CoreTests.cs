@@ -1820,6 +1820,15 @@ public class Phase2LiveFeatureTests
         Assert.Equal(0.0, m.UploadMbPerSec);
     }
 
+    [Fact]
+    public void CpuPerformance_DetectsConflictingMsrTunersSafely()
+    {
+        var tuners = CpuPerformanceService.DetectConflictingCpuTuners();
+        Assert.NotNull(tuners);
+        Assert.Equal(840, CpuPerformanceService.CalculateMaxFreqMhz(2800, 30));
+        Assert.Equal(0, CpuPerformanceService.CalculateMaxFreqMhz(2800, 100));
+    }
+
     private sealed class MockFanTuningProvider : IGpuTuningProvider
     {
         public int ManualSetCalls { get; private set; }
