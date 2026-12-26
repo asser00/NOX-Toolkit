@@ -1,0 +1,18 @@
+# Winget Package Manifest — NOX Toolkit v4.0.0
+PackageIdentifier: NOXROV.NOXToolkit
+PackageVersion: 4.0.0
+PackageLocale: en-US
+Publisher: NOXROV (asser00)
+PublisherUrl: https://github.com/asser00/NOX-Toolkit
+PackageName: NOX Toolkit
+PackageUrl: https://github.com/asser00/NOX-Toolkit
+License: GPL-3.0-or-later
+LicenseUrl: https://github.com/asser00/NOX-Toolkit/blob/main/LICENSE
+ShortDescription: Anti-cheat-safe OSD, Universal Game Booster, Network Forensics, SwapGuard, Native Rust NOXAgent & Modular PC Toolbox.
+InstallerType: inno
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/asser00/NOX-Toolkit/releases/download/v4.0.0/NOXToolkit-Setup-win-x64.exe
+    InstallerSha256: REPLACE_WITH_RELEASE_SHA256SUMS
+ManifestType: singleton
+ManifestVersion: 1.6.0

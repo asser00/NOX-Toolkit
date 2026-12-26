@@ -50,6 +50,7 @@ Source: "{#SourceDir}\NOXToolkit.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\NOXtuner.Core.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\NOXToolkit.deps.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\NOXToolkit.runtimeconfig.json"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\NOXAgent.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Run]
 Filename: "{app}\NOXToolkit.exe"; Description: "Launch NOX Toolkit v{#AppVersion}"; Flags: nowait postinstall skipifsilent runascurrentuser

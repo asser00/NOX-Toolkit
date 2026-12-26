@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>3.4.0</Version>
-    <InformationalVersion>3.4.0 — Modular NOX Toolbox UI &amp; PowerToys-Style Daily Utilities</InformationalVersion>
+    <Version>4.0.0</Version>
+    <InformationalVersion>4.0.0 — NOX Toolbox Suite (Rust NOXAgent + Auto-Updater + Modular Toolbox + Cross-Platform Parity)</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

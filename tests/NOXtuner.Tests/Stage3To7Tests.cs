@@ -1,4 +1,5 @@
 using System.IO;
+using NOXtuner.Core.Services.Profiles;
 using NOXtuner.Core.Services.Toolbox;
 using NOXtuner.Core.Services.Updates;
 using Xunit;
@@ -142,5 +143,25 @@ public sealed class Stage3To7Tests
         buf.ClearUnpinned();
         Assert.Single(buf.Items);
         Assert.Equal("first", buf.Items[0].Text);
+    }
+
+    [Fact]
+    public void PostGameSessionReport_ComputesAveragesPeaksAndDataDelta()
+    {
+        var svc = new PostGameSessionReportService();
+        svc.BeginSession("Cyberpunk2077", ramReclaimedMb: 1240, currentTotalNetworkBytes: 50_000_000);
+        svc.RecordSample(120, 68, 65);
+        svc.RecordSample(95, 74, 71);
+        svc.RecordSample(145, 72, 69);
+
+        var report = svc.FinishSession(currentTotalNetworkBytes: 62_500_000);
+        Assert.NotNull(report);
+        Assert.Equal("Cyberpunk2077", report!.GameName);
+        Assert.Equal(120.0, report.AverageFps);
+        Assert.Equal(95.0, report.OnePercentLowFps);
+        Assert.Equal(74.0, report.PeakCpuTempC);
+        Assert.Equal(71.0, report.PeakGpuTempC);
+        Assert.Equal(12_500_000, report.NetworkBytesUsed);
+        Assert.Contains("Cyberpunk2077", report.ToSummaryString());
     }
 }

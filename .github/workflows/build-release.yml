@@ -24,15 +24,23 @@ jobs:
         run: |
           dotnet build NOXtuner.sln -c Release
           dotnet test NOXtuner.sln -c Release --no-build
+      - name: Build & Test Native Rust NOXAgent (x64)
+        shell: pwsh
+        run: |
+          cd src/NOXAgent
+          cargo test
+          cargo build --release
       - name: Publish Standalone Windows Flagship Binaries (Portable + Modular Setup/Patch)
         run: |
           dotnet publish src/NOXtuner.App/NOXtuner.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/NOXToolkit-Windows-Flagship-win-x64
+          Copy-Item src/NOXAgent/target/release/NOXAgent.exe dist/NOXToolkit-Windows-Flagship-win-x64/NOXAgent.exe
           Compress-Archive -Path dist/NOXToolkit-Windows-Flagship-win-x64/* -DestinationPath dist/NOXToolkit-Windows-Flagship-win-x64.zip
           dotnet publish src/NOXtuner.App/NOXtuner.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o dist/NOXToolkit-Setup-Source-win-x64
+          Copy-Item src/NOXAgent/target/release/NOXAgent.exe dist/NOXToolkit-Setup-Source-win-x64/NOXAgent.exe
       - name: Build 1-File Windows Setup Installer & Tiny Patch Installer (Inno Setup EXE)
         shell: pwsh
         run: |
-          $ver = if ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)') { $Matches[1] } else { "2.8.2" }
+          $ver = if ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)') { $Matches[1] } else { "4.0.0" }
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc).Source }
           & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\dist\NOXToolkit-Setup-Source-win-x64" "/DOutputDir=$PWD\dist" "installer\NOXToolkit.iss"
