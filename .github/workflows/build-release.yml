@@ -31,7 +31,7 @@ jobs:
       - name: Build 1-File Windows Setup Installer (Inno Setup EXE)
         shell: pwsh
         run: |
-          $ver = if ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)') { $Matches[1] } else { "2.7.2" }
+          $ver = if ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)') { $Matches[1] } else { "2.8.1" }
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc).Source }
           & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\dist\NOXToolkit-Windows-Flagship-win-x64" "/DOutputDir=$PWD\dist" "installer\NOXToolkit.iss"
@@ -53,13 +53,9 @@ jobs:
             os: windows-latest
             rid: win-x64
             kind: win
-          - label: macOS Apple Silicon (arm64 DMG)
+          - label: macOS Apple Silicon & Intel (arm64 + x64 DMG)
             os: macos-latest
-            rid: osx-arm64
-            kind: mac
-          - label: macOS Intel (x64 DMG)
-            os: macos-latest
-            rid: osx-x64
+            rid: osx-all
             kind: mac
           - label: Linux x64 (DEB + TAR.GZ)
             os: ubuntu-latest
@@ -75,27 +71,31 @@ jobs:
           dotnet build NOXtuner.CrossPlatform.sln -c Release
           dotnet test NOXtuner.CrossPlatform.sln -c Release --no-build
       - name: Publish Standalone Desktop Binary (${{ matrix.rid }})
+        if: matrix.kind != 'mac'
         run: |
           dotnet publish src/NOXtuner.Desktop/NOXtuner.Desktop.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -o dist/NOXToolkit-Desktop-${{ matrix.rid }}
       - name: Package Windows Portable ZIP
         if: matrix.kind == 'win'
         shell: pwsh
         run: Compress-Archive -Path dist/NOXToolkit-Desktop-${{ matrix.rid }}/* -DestinationPath dist/NOXToolkit-Desktop-${{ matrix.rid }}.zip
-      - name: Package macOS 1-File DMG + TAR.GZ
+      - name: Publish & Package macOS 1-File DMGs + TAR.GZ (arm64 + x64)
         if: matrix.kind == 'mac'
         shell: bash
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || VER="2.7.2"
+          [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || VER="2.8.1"
           chmod +x installer/package-macos-dmg.sh
-          ./installer/package-macos-dmg.sh "dist/NOXToolkit-Desktop-${{ matrix.rid }}" "${{ matrix.rid }}" "$VER" "dist/NOXToolkit-${{ matrix.rid }}.dmg"
-          tar -czf "dist/NOXToolkit-Desktop-${{ matrix.rid }}.tar.gz" -C "dist/NOXToolkit-Desktop-${{ matrix.rid }}" .
+          for MAC_RID in osx-arm64 osx-x64; do
+            dotnet publish src/NOXtuner.Desktop/NOXtuner.Desktop.csproj -c Release -r "${MAC_RID}" --self-contained true -p:PublishSingleFile=true -o "dist/NOXToolkit-Desktop-${MAC_RID}"
+            ./installer/package-macos-dmg.sh "dist/NOXToolkit-Desktop-${MAC_RID}" "${MAC_RID}" "$VER" "dist/NOXToolkit-${MAC_RID}.dmg"
+            tar -czf "dist/NOXToolkit-Desktop-${MAC_RID}.tar.gz" -C "dist/NOXToolkit-Desktop-${MAC_RID}" .
+          done
       - name: Package Linux 1-File DEB + TAR.GZ
         if: matrix.kind == 'linux'
         shell: bash
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || VER="2.7.2"
+          [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || VER="2.8.1"
           chmod +x installer/package-linux-deb.sh
           ./installer/package-linux-deb.sh "dist/NOXToolkit-Desktop-${{ matrix.rid }}" "$VER" "dist/nox-toolkit_${VER}_amd64.deb"
           tar -czf "dist/NOXToolkit-Desktop-${{ matrix.rid }}.tar.gz" -C "dist/NOXToolkit-Desktop-${{ matrix.rid }}" .
