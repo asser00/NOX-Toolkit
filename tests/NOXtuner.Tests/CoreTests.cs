@@ -1222,4 +1222,37 @@ public class Phase2LiveFeatureTests
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
         }
     }
+
+    [Fact]
+    public void AssignWmiInternalPanelTargetsNonDdcInternalScreenEvenWhenExternalIsPrimary()
+    {
+        var initial = new List<DetectedDisplay>
+        {
+            new(@"\\.\DISPLAY4", "Screen 1", 1920, 1080, IsPrimary: true, SupportsWmiBrightness: false, SupportsDdcBrightness: true, SupportsDdcContrast: true, CurrentBrightnessPercent: 90, CurrentContrastPercent: 82),
+            new(@"\\.\DISPLAY1", "Screen 2", 1920, 1080, IsPrimary: false, SupportsWmiBrightness: false, SupportsDdcBrightness: false, SupportsDdcContrast: false, CurrentBrightnessPercent: 80, CurrentContrastPercent: 100)
+        };
+
+        var mapped = ScreenBrightnessService.AssignWmiInternalPanel(initial, wmiBrightness: 65, wmiPanelName: "Internal Panel (LGD0569)");
+
+        // External primary MUST keep DDC/CI and NOT steal WMI
+        Assert.False(mapped[0].SupportsWmiBrightness);
+        Assert.True(mapped[0].SupportsDdcBrightness);
+        Assert.Equal(90, mapped[0].CurrentBrightnessPercent);
+
+        // Laptop secondary internal panel MUST receive WMI brightness
+        Assert.True(mapped[1].SupportsWmiBrightness);
+        Assert.Equal(65, mapped[1].CurrentBrightnessPercent);
+        Assert.Contains("Internal Panel (LGD0569)", mapped[1].FriendlyName);
+    }
+
+    [Fact]
+    public void LiveDetectAllDisplaysMatchesHostMonitorsCleanly()
+    {
+        var displays = ScreenBrightnessService.DetectAllDisplays(forceRefresh: true);
+        Assert.NotEmpty(displays);
+        foreach (var d in displays)
+        {
+            _output.WriteLine($"{d.DeviceName} | {d.FriendlyName} | WMI={d.SupportsWmiBrightness} DDC_B={d.SupportsDdcBrightness} DDC_C={d.SupportsDdcContrast} CurB={d.CurrentBrightnessPercent}%");
+        }
+    }
 }

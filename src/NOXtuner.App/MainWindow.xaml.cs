@@ -50,6 +50,8 @@ public partial class MainWindow : Window
     private readonly DisplayUndoHistory _displayUndo = new();
     private readonly Dictionary<string, DisplayProfile> _lastAppliedDisplayState = new(StringComparer.OrdinalIgnoreCase);
     private DateTime _lastSliderUndoPushUtc = DateTime.MinValue;
+    private System.Windows.Threading.DispatcherTimer? _displayApplyDebounce;
+    private DisplayProfile? _pendingDisplayApply;
     private readonly List<CpuTargetProcess> _forceTargetCache = [];
     private readonly List<DetectedDisplay> _detectedDisplays = [];
     private readonly Dictionary<string, System.Windows.Controls.CheckBox> _cleanCheckboxes = new(StringComparer.OrdinalIgnoreCase);
@@ -1727,12 +1729,12 @@ public partial class MainWindow : Window
         RefreshProfilesList();
     }
 
-    private void RefreshDisplaysUi()
+    private void RefreshDisplaysUi(bool forceRefresh = false)
     {
         try
         {
             _detectedDisplays.Clear();
-            _detectedDisplays.AddRange(ScreenBrightnessService.DetectAllDisplays());
+            _detectedDisplays.AddRange(ScreenBrightnessService.DetectAllDisplays(forceRefresh));
 
             _suppressEvents = true;
             ComboTargetDisplay.Items.Clear();
@@ -2089,11 +2091,30 @@ public partial class MainWindow : Window
         LblBlackFloor.Text = $"{current.BlackFloorPercent}%";
         LblColorEnhance.Text = $"{current.ColorEnhancePercent}%";
         _systemCfg.TargetBrightnessPercent = current.BrightnessPercent;
+        _pendingDisplayApply = current;
 
-        var (bCount, cCount) = ScreenBrightnessService.ApplyDisplayProfile(current.TargetDisplayId, current);
-        string targetLabel = current.TargetDisplayId == ScreenBrightnessService.AllDisplaysId ? "All Screens" : current.TargetDisplayId;
-        BrightnessStatusText.Text = $"Applied to {targetLabel} (Brightness: {bCount}, Contrast/Color LUT: {cCount} screen(s)).";
-        SaveActiveProfile();
+        if (_displayApplyDebounce == null)
+        {
+            _displayApplyDebounce = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(75)
+            };
+            _displayApplyDebounce.Tick += (_, _) =>
+            {
+                _displayApplyDebounce.Stop();
+                var pending = _pendingDisplayApply;
+                if (pending == null) return;
+                _pendingDisplayApply = null;
+
+                var (bCount, cCount) = ScreenBrightnessService.ApplyDisplayProfile(pending.TargetDisplayId, pending);
+                string targetLabel = pending.TargetDisplayId == ScreenBrightnessService.AllDisplaysId ? "All Screens" : pending.TargetDisplayId;
+                BrightnessStatusText.Text = $"Applied to {targetLabel} (Brightness: {bCount}, Contrast/Color LUT: {cCount} screen(s)).";
+                SaveActiveProfile();
+            };
+        }
+
+        _displayApplyDebounce.Stop();
+        _displayApplyDebounce.Start();
     }
 
     private void OnApplyDisplayProfileClick(object sender, RoutedEventArgs e)
@@ -2226,7 +2247,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnRefreshDisplaysClick(object sender, RoutedEventArgs e) => RefreshDisplaysUi();
+    private void OnRefreshDisplaysClick(object sender, RoutedEventArgs e) => RefreshDisplaysUi(forceRefresh: true);
 
     private void OnBrightnessPresetClick(object sender, RoutedEventArgs e)
     {

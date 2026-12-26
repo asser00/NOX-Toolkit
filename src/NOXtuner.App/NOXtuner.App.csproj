@@ -17,8 +17,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>2.1.0</Version>
-    <InformationalVersion>2.1.0 — RAM Care &amp; Precision Trim</InformationalVersion>
+    <Version>2.1.1</Version>
+    <InformationalVersion>2.1.1 — Multi-Screen Display Fix</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

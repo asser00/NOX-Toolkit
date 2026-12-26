@@ -48,9 +48,21 @@ public static class ScreenBrightnessService
     public const int SafeMaxBlackFloor = 20;
     public const int SafeMaxColorEnhance = 100;
 
-    public static IReadOnlyList<DetectedDisplay> DetectAllDisplays()
+    private static readonly object CacheLock = new();
+    private static IReadOnlyList<DetectedDisplay>? _cachedDisplays;
+    private static DateTime _cacheExpiresUtc = DateTime.MinValue;
+
+    public static IReadOnlyList<DetectedDisplay> DetectAllDisplays(bool forceRefresh = false)
     {
-        var list = new List<DetectedDisplay>();
+        lock (CacheLock)
+        {
+            if (!forceRefresh && _cachedDisplays != null && DateTime.UtcNow < _cacheExpiresUtc)
+            {
+                return _cachedDisplays;
+            }
+        }
+
+        var rawList = new List<(string DevName, int Width, int Height, bool IsPrimary, bool DdcBright, bool DdcContrast, int CurBright, int CurContrast, string DdcName)>();
 
         // Read WMI internal panel brightness (present on laptops)
         int? wmiBrightness = null;
@@ -82,9 +94,7 @@ public static class ScreenBrightnessService
                 return true;
             }, IntPtr.Zero);
 
-            bool assignedWmi = false;
             int idx = 1;
-
             foreach (var hMon in hMonitors)
             {
                 var info = new MonitorInfoEx { CbSize = Marshal.SizeOf<MonitorInfoEx>() };
@@ -129,42 +139,81 @@ public static class ScreenBrightnessService
                     }
                 }
 
-                // Associate WMI internal panel with the primary screen (or first screen lacking DDC/CI)
-                bool useWmi = false;
-                if (wmiBrightness.HasValue && !assignedWmi && (isPrimary || !ddcBright))
-                {
-                    useWmi = true;
-                    assignedWmi = true;
-                    curBright = wmiBrightness.Value;
-                }
-
-                string label = useWmi && !string.IsNullOrWhiteSpace(wmiPanelName)
-                    ? wmiPanelName
-                    : !string.IsNullOrWhiteSpace(ddcName)
-                        ? ddcName
-                        : $"Display {idx}";
-
-                string primTag = isPrimary ? " [Primary]" : "";
-                string friendly = $"Screen {idx} — {label} ({width}×{height}){primTag}";
-
-                list.Add(new DetectedDisplay(
-                    devName,
-                    friendly,
-                    width,
-                    height,
-                    isPrimary,
-                    useWmi,
-                    ddcBright,
-                    ddcContrast,
-                    curBright,
-                    curContrast));
-
+                rawList.Add((devName, width, height, isPrimary, ddcBright, ddcContrast, curBright, curContrast, ddcName));
                 idx++;
             }
         }
         catch { }
 
+        // Pass 1: build DetectedDisplay entries with real DDC/CI flags (no WMI stealing external primary!)
+        var initial = new List<DetectedDisplay>(rawList.Count);
+        for (int i = 0; i < rawList.Count; i++)
+        {
+            var m = rawList[i];
+            string label = !string.IsNullOrWhiteSpace(m.DdcName) ? m.DdcName : $"Display {i + 1}";
+            string primTag = m.IsPrimary ? " [Primary]" : "";
+            string typeTag = m.DdcBright ? " [DDC/CI]" : "";
+            initial.Add(new DetectedDisplay(
+                m.DevName,
+                $"Screen {i + 1} — {label} ({m.Width}×{m.Height}){typeTag}{primTag}",
+                m.Width,
+                m.Height,
+                m.IsPrimary,
+                SupportsWmiBrightness: false,
+                SupportsDdcBrightness: m.DdcBright,
+                SupportsDdcContrast: m.DdcContrast,
+                CurrentBrightnessPercent: m.CurBright,
+                CurrentContrastPercent: m.CurContrast));
+        }
+
+        // Pass 2: assign WMI internal laptop panel cleanly to the non-DDC/CI display
+        var list = AssignWmiInternalPanel(initial, wmiBrightness, wmiPanelName);
+
+        lock (CacheLock)
+        {
+            _cachedDisplays = list;
+            _cacheExpiresUtc = DateTime.UtcNow.AddSeconds(10);
+        }
+
         return list;
+    }
+
+    /// <summary>
+    /// Assigns WMI internal laptop brightness ONLY to the monitor lacking DDC/CI support
+    /// (so an external DDC/CI monitor set as Primary never steals WMI from the laptop panel).
+    /// </summary>
+    public static List<DetectedDisplay> AssignWmiInternalPanel(
+        IReadOnlyList<DetectedDisplay> monitors,
+        int? wmiBrightness,
+        string wmiPanelName)
+    {
+        var result = new List<DetectedDisplay>(monitors);
+        if (!wmiBrightness.HasValue || result.Count == 0)
+        {
+            return result;
+        }
+
+        int targetIndex = result.FindIndex(d => !d.SupportsDdcBrightness);
+        if (targetIndex < 0 && result.Count == 1)
+        {
+            // Single internal panel where Windows exposes both WMI and a stub DDC/CI wrapper
+            targetIndex = 0;
+        }
+
+        if (targetIndex >= 0)
+        {
+            var old = result[targetIndex];
+            string label = !string.IsNullOrWhiteSpace(wmiPanelName) ? wmiPanelName : "Internal Panel";
+            string primTag = old.IsPrimary ? " [Primary]" : "";
+            result[targetIndex] = old with
+            {
+                SupportsWmiBrightness = true,
+                CurrentBrightnessPercent = wmiBrightness.Value,
+                FriendlyName = $"Screen {targetIndex + 1} — {label} ({old.Width}×{old.Height}) [Internal WMI]{primTag}"
+            };
+        }
+
+        return result;
     }
 
     public static IReadOnlyList<DisplayBrightnessInfo> GetDisplays()
@@ -308,8 +357,8 @@ public static class ScreenBrightnessService
         foreach (var disp in displays)
         {
             if (!targetAll && !disp.DeviceName.Equals(targetDisplayId, StringComparison.OrdinalIgnoreCase)) continue;
-            if (disp.SupportsWmiBrightness && SetWmiBrightness(clamped)) updated++;
-            else if (disp.SupportsDdcBrightness && SetDdcProperty(disp.DeviceName, clamped, isContrast: false)) updated++;
+            if (disp.SupportsDdcBrightness && SetDdcProperty(disp.DeviceName, clamped, isContrast: false)) updated++;
+            else if (disp.SupportsWmiBrightness && SetWmiBrightness(clamped)) updated++;
         }
 
         // Fallback if DetectAllDisplays found 0 monitors
@@ -370,8 +419,8 @@ public static class ScreenBrightnessService
         {
             if (!targetAll && !disp.DeviceName.Equals(targetDisplayId, StringComparison.OrdinalIgnoreCase)) continue;
 
-            if (disp.SupportsWmiBrightness && SetWmiBrightness(bPct)) brightUpdated++;
-            else if (disp.SupportsDdcBrightness && SetDdcProperty(disp.DeviceName, bPct, isContrast: false)) brightUpdated++;
+            if (disp.SupportsDdcBrightness && SetDdcProperty(disp.DeviceName, bPct, isContrast: false)) brightUpdated++;
+            else if (disp.SupportsWmiBrightness && SetWmiBrightness(bPct)) brightUpdated++;
 
             if (disp.SupportsDdcContrast)
             {
@@ -466,7 +515,11 @@ public static class ScreenBrightnessService
         IntPtr hdc = IntPtr.Zero;
         try
         {
-            hdc = CreateDC(null, deviceName, null, IntPtr.Zero);
+            hdc = CreateDC("DISPLAY", deviceName, null, IntPtr.Zero);
+            if (hdc == IntPtr.Zero)
+            {
+                hdc = CreateDC(null, deviceName, null, IntPtr.Zero);
+            }
             if (hdc == IntPtr.Zero) return false;
             return SetDeviceGammaRamp(hdc, ramp768);
         }
