@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private readonly IGpuTuningProvider _tuningProvider;
     private readonly FanCurveController _fanCurve;
     private readonly CpuForceLimiterService _cpuForceLimiter;
+    private readonly CpuHogGuardService _cpuHogGuard;
     private readonly ProcessRamCapService _ramCapService;
     private readonly GameBoosterService _gameBooster;
     private readonly BenchmarkLogger _benchmark;
@@ -165,6 +166,7 @@ public partial class MainWindow : Window
         IGpuTuningProvider tuningProvider,
         FanCurveController fanCurve,
         CpuForceLimiterService cpuForceLimiter,
+        CpuHogGuardService cpuHogGuard,
         ProcessRamCapService ramCapService,
         GameBoosterService gameBooster,
         BenchmarkLogger benchmark,
@@ -183,6 +185,7 @@ public partial class MainWindow : Window
         _tuningProvider = tuningProvider;
         _fanCurve = fanCurve;
         _cpuForceLimiter = cpuForceLimiter;
+        _cpuHogGuard = cpuHogGuard;
         _ramCapService = ramCapService;
         _gameBooster = gameBooster;
         _benchmark = benchmark;
@@ -205,6 +208,7 @@ public partial class MainWindow : Window
         RefreshPowerPlansUi();
         RefreshCpuPerfUi();
         InitForceCpuLimiterUi();
+        RefreshCpuHogUi();
         RefreshModesGrid();
         RefreshHealthUi();
         RefreshThermalGuardUi();
@@ -3388,6 +3392,7 @@ public partial class MainWindow : Window
                 RefreshThermalGuardUi();
                 RefreshScheduleUi();
                 RefreshAutoRamUi();
+                RefreshCpuHogUi();
                 RefreshGameBoostUi();
                 _networkTraffic.ApplyConfig(target.Network);
                 _perAppNetwork.ExcludeLocalhost = target.Network.ExcludeLocalhost;
@@ -4602,6 +4607,160 @@ public partial class MainWindow : Window
         _profiles.Save();
     }
 
+    // ==================== BILL2-STYLE AUTO CPU-HOG GUARD & AFFINITY RULES ====================
+
+    private void RefreshCpuHogUi()
+    {
+        if (ChkCpuHogEnabled == null) return;
+        var cfg = _profiles.Settings.CpuHogGuard ??= new CpuHogGuardConfig();
+        using (SuppressEvents())
+        {
+            ChkCpuHogEnabled.IsChecked = cfg.Enabled;
+            SliderCpuHogThreshold.Value = Math.Clamp(cfg.CpuThresholdPercent, 10, 80);
+            LblCpuHogThreshold.Text = $"{Math.Clamp(cfg.CpuThresholdPercent, 10, 80)}%";
+            SliderCpuHogDuration.Value = Math.Clamp(cfg.DurationSeconds, 2, 30);
+            LblCpuHogDuration.Text = $"{Math.Clamp(cfg.DurationSeconds, 2, 30)} s";
+            ChkCpuHogEco.IsChecked = cfg.UseEcoMode;
+            ChkCpuHogSkipFg.IsChecked = cfg.SkipForegroundApp;
+            ChkCpuHogAutoRestore.IsChecked = cfg.AutoRestoreWhenCalm;
+        }
+
+        RefreshCpuHogRulesAndActiveList();
+    }
+
+    private void RefreshCpuHogRulesAndActiveList()
+    {
+        var cfg = _profiles.Settings.CpuHogGuard ??= new CpuHogGuardConfig();
+        CpuHogRulesListBox.Items.Clear();
+        foreach (var r in cfg.PerAppRules)
+        {
+            string cores = r.MaxCores > 0 ? $"{r.MaxCores} cores" : "All cores";
+            string eco = r.EnableEcoMode ? " + Eco" : "";
+            CpuHogRulesListBox.Items.Add($"{r.ProcessName,-18} → {r.Priority,-11} | {cores}{eco}");
+        }
+
+        var snap = _cpuHogGuard.GetSnapshot(cfg.Enabled);
+        CpuHogStatusText.Text = snap.Summary;
+        CpuHogActiveListBox.Items.Clear();
+        if (snap.ActiveHogs.Count == 0)
+        {
+            CpuHogActiveListBox.Items.Add("(No throttled hogs or active rules right now)");
+        }
+        else
+        {
+            foreach (var h in snap.ActiveHogs)
+            {
+                string cpuPart = h.PeakCpuPercent > 0 ? $" (peak {h.PeakCpuPercent:F0}%)" : "";
+                CpuHogActiveListBox.Items.Add($"{h.Name} (PID {h.Pid}){cpuPart} — {h.AppliedAction}");
+            }
+        }
+    }
+
+    private void OnCpuHogSettingChanged(object sender, RoutedEventArgs e)
+    {
+        if (IsSuppressed || _profiles == null) return;
+        var cfg = _profiles.Settings.CpuHogGuard ??= new CpuHogGuardConfig();
+        cfg.Enabled = ChkCpuHogEnabled.IsChecked == true;
+        cfg.UseEcoMode = ChkCpuHogEco.IsChecked == true;
+        cfg.SkipForegroundApp = ChkCpuHogSkipFg.IsChecked == true;
+        cfg.AutoRestoreWhenCalm = ChkCpuHogAutoRestore.IsChecked == true;
+        _profiles.Save();
+
+        if (!cfg.Enabled)
+        {
+            _ = Task.Run(() => _cpuHogGuard.RestoreAll()).ContinueWith(_ =>
+            {
+                if (!_allowClose) RefreshCpuHogRulesAndActiveList();
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+        else
+        {
+            RefreshCpuHogRulesAndActiveList();
+        }
+    }
+
+    private void OnCpuHogSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (IsSuppressed || LblCpuHogThreshold == null || LblCpuHogDuration == null) return;
+        var cfg = _profiles.Settings.CpuHogGuard ??= new CpuHogGuardConfig();
+        cfg.CpuThresholdPercent = (int)Math.Round(SliderCpuHogThreshold.Value);
+        cfg.DurationSeconds = (int)Math.Round(SliderCpuHogDuration.Value);
+        LblCpuHogThreshold.Text = $"{cfg.CpuThresholdPercent}%";
+        LblCpuHogDuration.Text = $"{cfg.DurationSeconds} s";
+        ScheduleSaveSettings();
+    }
+
+    private void OnCpuHogTriggerNowClick(object sender, RoutedEventArgs e)
+    {
+        var cfg = (_profiles.Settings.CpuHogGuard ?? new CpuHogGuardConfig()).Clone();
+        int fgPid = _lastForegroundPid;
+        int gamePid = _gameBooster.Status.IsBoosting ? _gameBooster.Status.ActiveGamePid : 0;
+        CpuHogStatusText.Text = "Scanning running background apps for CPU hogs & applying rules...";
+
+        Task.Run(() =>
+        {
+            // Two quick passes separated by 650 ms so GetProcessTimes has a live CPU % delta even if 24/7 Guard was OFF
+            _ = _cpuHogGuard.EvaluateTick(fgPid, gamePid, cfg, DateTime.UtcNow, manualTriggerNow: true);
+            Thread.Sleep(650);
+            return _cpuHogGuard.EvaluateTick(fgPid, gamePid, cfg, DateTime.UtcNow, manualTriggerNow: true);
+        }).ContinueWith(t =>
+        {
+            if (t.IsFaulted || _allowClose) return;
+            RefreshCpuHogRulesAndActiveList();
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private void OnCpuHogRestoreAllClick(object sender, RoutedEventArgs e)
+    {
+        Task.Run(() => _cpuHogGuard.RestoreAll()).ContinueWith(t =>
+        {
+            if (t.IsFaulted || _allowClose) return;
+            RefreshCpuHogRulesAndActiveList();
+            CpuHogStatusText.Text = t.Result > 0
+                ? $"Restored {t.Result} process(es) back to original priority, Eco Mode & core affinity."
+                : "No throttled processes were active.";
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private void OnAddCpuRuleClick(object sender, RoutedEventArgs e)
+    {
+        string name = GameBoosterService.NormalizeProcessName(TxtCpuRuleProcess.Text);
+        if (string.IsNullOrEmpty(name)) return;
+        if (!CpuHogGuardService.IsSafeRuleTarget(name))
+        {
+            CpuHogStatusText.Text = $"Refused: '{name}' is a protected OS/system/anti-cheat process.";
+            return;
+        }
+
+        string prio = (ComboCpuRulePriority.SelectedItem as ComboBoxItem)?.Tag as string ?? "BelowNormal";
+        int maxCores = 0;
+        if (ComboCpuRuleCores.SelectedItem is ComboBoxItem ci && ci.Tag is string ct && int.TryParse(ct, out int c))
+        {
+            maxCores = c;
+        }
+        bool eco = ChkCpuRuleEco.IsChecked == true;
+
+        var rules = (_profiles.Settings.CpuHogGuard ??= new CpuHogGuardConfig()).PerAppRules;
+        rules.RemoveAll(r => GameBoosterService.NormalizeProcessName(r.ProcessName).Equals(name, StringComparison.OrdinalIgnoreCase));
+        rules.Add(new ProcessCpuRule { ProcessName = name, Priority = prio, MaxCores = maxCores, EnableEcoMode = eco });
+        _profiles.Save();
+        TxtCpuRuleProcess.Text = string.Empty;
+        RefreshCpuHogRulesAndActiveList();
+        CpuHogStatusText.Text = $"Saved persistent rule for '{name}' ({prio}, {(maxCores > 0 ? $"{maxCores} cores" : "All cores")}{(eco ? ", Eco" : "")}).";
+    }
+
+    private void OnRemoveCpuRuleClick(object sender, RoutedEventArgs e)
+    {
+        int idx = CpuHogRulesListBox.SelectedIndex;
+        var rules = (_profiles.Settings.CpuHogGuard ??= new CpuHogGuardConfig()).PerAppRules;
+        if (idx < 0 || idx >= rules.Count) return;
+        string removed = rules[idx].ProcessName;
+        rules.RemoveAt(idx);
+        _profiles.Save();
+        RefreshCpuHogRulesAndActiveList();
+        CpuHogStatusText.Text = $"Removed rule for '{removed}'. Click 'Restore All' to reset already-running instances.";
+    }
+
     private void OnMainTabSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (IsSuppressed || !ReferenceEquals(e.Source, MainTabs)) return;
@@ -4626,6 +4785,7 @@ public partial class MainWindow : Window
             else if (header.Equals("CPU Performance", StringComparison.OrdinalIgnoreCase))
             {
                 RefreshCpuPerfUi();
+                RefreshCpuHogUi();
             }
             else if (header.Equals("PC Care", StringComparison.OrdinalIgnoreCase))
             {

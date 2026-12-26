@@ -61,6 +61,46 @@ public sealed class ThermalGuardConfig
     public int ThrottleCpuPercent { get; set; } = 85;
 }
 
+public sealed class ProcessCpuRule
+{
+    public string ProcessName { get; set; } = string.Empty;
+    public string Priority { get; set; } = "BelowNormal"; // Idle, BelowNormal, Normal, AboveNormal, High
+    public bool EnableEcoMode { get; set; } = true;
+    public int MaxCores { get; set; } = 0; // 0 = All logical cores
+
+    public ProcessCpuRule Clone() => new()
+    {
+        ProcessName = ProcessName ?? string.Empty,
+        Priority = Priority ?? "BelowNormal",
+        EnableEcoMode = EnableEcoMode,
+        MaxCores = MaxCores
+    };
+}
+
+public sealed class CpuHogGuardConfig
+{
+    public bool Enabled { get; set; } = false; // Triggerable on/off — 0% overhead when off
+    public int CpuThresholdPercent { get; set; } = 25;
+    public int DurationSeconds { get; set; } = 5;
+    public bool UseEcoMode { get; set; } = true;
+    public bool SkipForegroundApp { get; set; } = true;
+    public bool AutoRestoreWhenCalm { get; set; } = true;
+    public List<string> ExcludedApps { get; set; } = ["discord", "obs64", "obs", "streamlabs obs", "voicemeeter"];
+    public List<ProcessCpuRule> PerAppRules { get; set; } = [];
+
+    public CpuHogGuardConfig Clone() => new()
+    {
+        Enabled = Enabled,
+        CpuThresholdPercent = CpuThresholdPercent,
+        DurationSeconds = DurationSeconds,
+        UseEcoMode = UseEcoMode,
+        SkipForegroundApp = SkipForegroundApp,
+        AutoRestoreWhenCalm = AutoRestoreWhenCalm,
+        ExcludedApps = [.. (ExcludedApps ?? [])],
+        PerAppRules = (PerAppRules ?? []).Where(r => r != null).Select(r => r.Clone()).ToList()
+    };
+}
+
 public sealed class RamCareConfig
 {
     public bool AutoTrimEnabled { get; set; } = false;
@@ -135,6 +175,7 @@ public sealed class NOXtunerSettings
     public bool AutoRestoreScreenSettingsOnStartup { get; set; } = true;
     public ThermalGuardConfig ThermalGuard { get; set; } = new();
     public RamCareConfig RamCare { get; set; } = new();
+    public CpuHogGuardConfig CpuHogGuard { get; set; } = new();
     public GameBoostConfig GameBoost { get; set; } = new();
     public NetworkMonitorConfig Network { get; set; } = new();
     public DisplayScheduleConfig DisplaySchedule { get; set; } = new();

@@ -2688,6 +2688,42 @@ public class Phase2LiveFeatureTests
         }
     }
 
+    [Fact]
+    public void CpuHogGuardService_ComputesCpuPercentProtectsCoreProcessesAndClonesConfig()
+    {
+        // 2 seconds of CPU time over 2 wall-clock seconds on an 8-thread CPU => 12.5%
+        Assert.Equal(12.5, CpuHogGuardService.ComputeCpuPercent(20_000_000L, 2.0, 8), 2);
+        Assert.Equal(0.0, CpuHogGuardService.ComputeCpuPercent(0L, 2.0, 8), 2);
+        Assert.Equal(0.0, CpuHogGuardService.ComputeCpuPercent(10_000_000L, 0.0, 8), 2);
+
+        Assert.Equal(System.Diagnostics.ProcessPriorityClass.BelowNormal, CpuHogGuardService.ParsePriorityClass("BelowNormal"));
+        Assert.Equal(System.Diagnostics.ProcessPriorityClass.Idle, CpuHogGuardService.ParsePriorityClass("idle"));
+        Assert.Equal(System.Diagnostics.ProcessPriorityClass.High, CpuHogGuardService.ParsePriorityClass("High"));
+
+        Assert.False(CpuHogGuardService.IsSafeRuleTarget("csrss"));
+        Assert.False(CpuHogGuardService.IsSafeRuleTarget("EasyAntiCheat"));
+        Assert.False(CpuHogGuardService.IsSafeRuleTarget("NOXToolkit.exe"));
+        Assert.True(CpuHogGuardService.IsSafeRuleTarget("chrome.exe"));
+
+        var cfg = new CpuHogGuardConfig
+        {
+            Enabled = false,
+            CpuThresholdPercent = 30,
+            DurationSeconds = 6,
+            PerAppRules = [new ProcessCpuRule { ProcessName = "chrome", Priority = "BelowNormal", MaxCores = 4, EnableEcoMode = true }]
+        };
+        var clone = cfg.Clone();
+        clone.PerAppRules.Add(new ProcessCpuRule { ProcessName = "msedge", Priority = "Idle", MaxCores = 2 });
+        Assert.Single(cfg.PerAppRules);
+        Assert.Equal(2, clone.PerAppRules.Count);
+
+        // Disabled guard must have 0% work and return Disabled snapshot cleanly
+        using var svc = new CpuHogGuardService();
+        var snap = svc.EvaluateTick(0, 0, cfg, DateTime.UtcNow, manualTriggerNow: false);
+        Assert.False(snap.IsEnabled);
+        Assert.Equal(0, snap.ActiveThrottledCount);
+    }
+
     private sealed class MockFanTuningProvider : IGpuTuningProvider
     {
         public int ManualSetCalls { get; private set; }

@@ -35,10 +35,12 @@ public partial class App : System.Windows.Application
     private DateTime _lastScheduleCheckUtc = DateTime.MinValue;
     private DateTime _lastAutoRamCheckUtc = DateTime.MinValue;
     private DateTime _lastAutoRamTrimUtc = DateTime.MinValue;
+    private DateTime _lastCpuHogCheckUtc = DateTime.MinValue;
     private long _lastSelfTrimUtcTicks;
     private IGpuTuningProvider? _tuningProvider;
     private FanCurveController? _fanCurve;
     private CpuForceLimiterService? _cpuForceLimiter;
+    private CpuHogGuardService? _cpuHogGuard;
     private ProcessRamCapService? _ramCapService;
     private GameBoosterService? _gameBooster;
     private bool _wasGameBoosting;
@@ -131,6 +133,7 @@ public partial class App : System.Windows.Application
         _tuningProvider = CreateTuningProvider(_hardware.SharedNvml);
         _fanCurve = new FanCurveController(_tuningProvider, () => Volatile.Read(ref _lastGpuTempC));
         _cpuForceLimiter = new CpuForceLimiterService();
+        _cpuHogGuard = new CpuHogGuardService();
         _ramCapService = new ProcessRamCapService();
         _gameBooster = new GameBoosterService(() => _thermalGuard.IsThrottled, _store.ConfigDirectory);
         _ = Task.Run(() => _gameBooster.FocusCoordinator.RecoverFromPreviousCrash());
@@ -400,6 +403,7 @@ public partial class App : System.Windows.Application
         bool thermalGuardEnabled = _profiles.Settings.ThermalGuard.Enabled || _thermalGuard.IsThrottled;
         bool scheduleEnabled = _profiles.Settings.DisplaySchedule.Enabled;
         bool autoRamEnabled = _profiles.Settings.RamCare.AutoTrimEnabled;
+        bool cpuHogEnabled = _profiles.Settings.CpuHogGuard.Enabled;
         bool gameBoostEnabled = _profiles.Settings.GameBoost.Enabled || _gameBooster?.Status.IsBoosting == true;
         bool autoAttachActive = _profiles.Settings.Profiles.Any(p => !string.IsNullOrWhiteSpace(p.AutoAttachProcessName));
         bool pillVisible = _networkPill?.IsVisible == true;
@@ -439,7 +443,7 @@ public partial class App : System.Windows.Application
 
         // Zero idle overhead only when UI, OSD, Pill, Taskbar Monitor, benchmark, and all background automation features are off
         if (!dashboardVisible && !osd.OverlayVisible && !pillVisible && !taskbarNetVisible && !benchmarkActive && !fanCurveEnabled &&
-            !thermalGuardEnabled && !scheduleEnabled && !autoRamEnabled && !autoAttachActive && !gameBoostEnabled)
+            !thermalGuardEnabled && !scheduleEnabled && !autoRamEnabled && !cpuHogEnabled && !autoAttachActive && !gameBoostEnabled)
         {
             return;
         }
@@ -604,6 +608,18 @@ public partial class App : System.Windows.Application
                                 }
                             });
                         }
+                    }
+
+                    // Triggerable Bill2-Style Auto CPU-Hog Guard (evaluated every 2 s ONLY when enabled)
+                    if (_profiles.Settings.CpuHogGuard.Enabled && _cpuHogGuard != null &&
+                        (snapshot.TimestampUtc - _lastCpuHogCheckUtc).TotalSeconds >= 2.0)
+                    {
+                        _lastCpuHogCheckUtc = snapshot.TimestampUtc;
+                        var hogCfg = _profiles.Settings.CpuHogGuard.Clone();
+                        int fgPid = snapshot.Frame.TargetProcessId;
+                        int gamePid = boostStatus.IsBoosting ? boostStatus.ActiveGamePid : 0;
+                        DateTime ts = snapshot.TimestampUtc;
+                        _ = Task.Run(() => _cpuHogGuard.EvaluateTick(fgPid, gamePid, hogCfg, ts));
                     }
                 }
 
@@ -829,6 +845,7 @@ public partial class App : System.Windows.Application
             _tuningProvider!,
             _fanCurve!,
             _cpuForceLimiter!,
+            _cpuHogGuard!,
             _ramCapService!,
             _gameBooster!,
             _benchmark!,
@@ -937,6 +954,7 @@ public partial class App : System.Windows.Application
         try { _perAppNetwork?.Dispose(); } catch { }
         try { _networkTraffic?.Dispose(); } catch { }
         try { _cpuForceLimiter?.Dispose(); } catch { }
+        try { _cpuHogGuard?.Dispose(); } catch { }
         try { _ramCapService?.Dispose(); } catch { }
         try { _etw?.Dispose(); } catch { }
         try
@@ -1049,6 +1067,7 @@ public partial class App : System.Windows.Application
         try { _perAppNetwork?.Dispose(); } catch { }
         try { _networkTraffic?.Dispose(); } catch { }
         try { _cpuForceLimiter?.Dispose(); } catch { }
+        try { _cpuHogGuard?.Dispose(); } catch { }
         try { _ramCapService?.Dispose(); } catch { }
         try { _etw?.Dispose(); } catch { }
 

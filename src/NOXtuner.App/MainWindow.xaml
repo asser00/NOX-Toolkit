@@ -831,7 +831,8 @@
             <!-- TAB 3: CPU PERFORMANCE (30% - 100%) -->
             <TabItem Header="CPU Performance">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <Grid Margin="0,12,0,0">
+                    <StackPanel Margin="0,12,0,0">
+                    <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="1.2*"/>
                             <ColumnDefinition Width="16"/>
@@ -935,6 +936,97 @@
                             </Border>
                         </StackPanel>
                     </Grid>
+
+                    <!-- BILL2-STYLE TRIGGERABLE AUTO CPU-HOG GUARD & PER-APP AFFINITY RULES -->
+                    <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,14,0,0">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="AUTO CPU-HOG GUARD &amp; PER-APP AFFINITY RULES (BILL2-STYLE)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                                    <CheckBox x:Name="ChkCpuHogEnabled" Content="Enable 24/7 Guard" Margin="14,0,0,0" FontWeight="SemiBold" VerticalAlignment="Center" Checked="OnCpuHogSettingChanged" Unchecked="OnCpuHogSettingChanged"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                    <Button Content="Throttle Hogs Now" Padding="10,4" FontSize="11" Style="{StaticResource AccentButton}" Margin="0,0,6,0" Click="OnCpuHogTriggerNowClick" ToolTip="Manually scan &amp; throttle background CPU hogs right now (even if 24/7 Guard is OFF)"/>
+                                    <Button Content="Restore All" Padding="10,4" FontSize="11" Click="OnCpuHogRestoreAllClick" ToolTip="Restore all throttled apps back to their original priority, Eco Mode &amp; core affinity"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <TextBlock x:Name="CpuHogStatusText" Text="Auto CPU-Hog Guard is OFF (0% overhead). Toggle ON or click 'Throttle Hogs Now' anytime." FontSize="11.5" Foreground="{StaticResource GoodBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="1.05*"/>
+                                    <ColumnDefinition Width="14"/>
+                                    <ColumnDefinition Width="1.15*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <!-- Left: Trigger Thresholds + Live Throttled Hogs -->
+                                <StackPanel Grid.Column="0">
+                                    <Grid>
+                                        <TextBlock Text="CPU Hog Threshold" FontSize="11.5"/>
+                                        <TextBlock x:Name="LblCpuHogThreshold" Text="25%" FontFamily="Consolas" FontWeight="Bold" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                    <Slider x:Name="SliderCpuHogThreshold" Minimum="10" Maximum="80" Value="25" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="OnCpuHogSliderChanged" Margin="0,2,0,8"/>
+
+                                    <Grid>
+                                        <TextBlock Text="Sustained Duration Before Throttling" FontSize="11.5"/>
+                                        <TextBlock x:Name="LblCpuHogDuration" Text="5 s" FontFamily="Consolas" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                    <Slider x:Name="SliderCpuHogDuration" Minimum="2" Maximum="30" Value="5" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="OnCpuHogSliderChanged" Margin="0,2,0,8"/>
+
+                                    <WrapPanel Margin="0,0,0,8">
+                                        <CheckBox x:Name="ChkCpuHogEco" Content="Apply Eco Mode" IsChecked="True" FontSize="11.5" Margin="0,0,12,2" Checked="OnCpuHogSettingChanged" Unchecked="OnCpuHogSettingChanged"/>
+                                        <CheckBox x:Name="ChkCpuHogSkipFg" Content="Skip active window" IsChecked="True" FontSize="11.5" Margin="0,0,12,2" Checked="OnCpuHogSettingChanged" Unchecked="OnCpuHogSettingChanged"/>
+                                        <CheckBox x:Name="ChkCpuHogAutoRestore" Content="Auto-restore when calm" IsChecked="True" FontSize="11.5" Margin="0,0,0,2" Checked="OnCpuHogSettingChanged" Unchecked="OnCpuHogSettingChanged"/>
+                                    </WrapPanel>
+
+                                    <TextBlock Text="ACTIVE THROTTLED HOGS &amp; ENFORCED RULES" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMuted}" Margin="0,2,0,4"/>
+                                    <ListBox x:Name="CpuHogActiveListBox" Height="95" FontFamily="Consolas" FontSize="11"/>
+                                </StackPanel>
+
+                                <!-- Right: Per-App Persistent Affinity & Priority Rules -->
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="PERSISTENT PER-APP CPU &amp; AFFINITY RULES" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMuted}" Margin="0,0,0,6"/>
+                                    <ListBox x:Name="CpuHogRulesListBox" Height="115" FontFamily="Consolas" FontSize="11.5" Margin="0,0,0,8"/>
+
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="1.2*"/>
+                                            <ColumnDefinition Width="6"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="6"/>
+                                            <ColumnDefinition Width="86"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox Grid.Column="0" x:Name="TxtCpuRuleProcess" FontSize="11.5" Padding="6,4" ToolTip="Process name (e.g. chrome, msedge, code)"/>
+                                        <ComboBox Grid.Column="2" x:Name="ComboCpuRulePriority" FontSize="11">
+                                            <ComboBoxItem Content="Idle" Tag="Idle"/>
+                                            <ComboBoxItem Content="BelowNormal" Tag="BelowNormal" IsSelected="True"/>
+                                            <ComboBoxItem Content="Normal" Tag="Normal"/>
+                                            <ComboBoxItem Content="AboveNormal" Tag="AboveNormal"/>
+                                            <ComboBoxItem Content="High" Tag="High"/>
+                                        </ComboBox>
+                                        <ComboBox Grid.Column="4" x:Name="ComboCpuRuleCores" FontSize="11">
+                                            <ComboBoxItem Content="All Cores" Tag="0" IsSelected="True"/>
+                                            <ComboBoxItem Content="1 Core" Tag="1"/>
+                                            <ComboBoxItem Content="2 Cores" Tag="2"/>
+                                            <ComboBoxItem Content="4 Cores" Tag="4"/>
+                                            <ComboBoxItem Content="6 Cores" Tag="6"/>
+                                        </ComboBox>
+                                    </Grid>
+                                    <WrapPanel>
+                                        <CheckBox x:Name="ChkCpuRuleEco" Content="Eco Mode" IsChecked="True" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <Button Content="+ Add Rule" Padding="9,3" FontSize="11" Style="{StaticResource AccentButton}" Margin="0,0,6,0" Click="OnAddCpuRuleClick"/>
+                                        <Button Content="− Remove Selected" Padding="9,3" FontSize="11" Click="OnRemoveCpuRuleClick"/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                    </StackPanel>
                 </ScrollViewer>
             </TabItem>
 

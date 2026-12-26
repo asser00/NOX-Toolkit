@@ -72,14 +72,11 @@ public partial class HelpWindow : Window
                 "Select any mode card and click 'Apply' for instant switching, or tweak its CPU %, Brightness, and checkboxes in the Customize bar below and click 'Save Mode'."
             ),
             "CPU Performance" => (
-                "CPU Performance Tab — Power Plan Lock + Forced Kernel CPU Limiter",
-                "Two layers of CPU control so it ALWAYS works even when laptop BIOS ignores Windows power plans:\n\n" +
+                "CPU Performance Tab — Power Plan Lock, Forced Limiter & Bill2 Auto CPU-Hog Guard",
+                "Three layers of CPU control so your PC stays cool and stutter-free:\n\n" +
                 "• Layer 1 — Windows Power Plan Lock (30%–100%): Sets PROCTHROTTLEMAX, hard PROCFREQMAX MHz cap, Intel Speed Shift EPP, Core Parking limits, and Turbo Boost mode.\n\n" +
-                "• Layer 2 — FORCED CPU LIMITER (Kernel Hard Cap + Cores):\n" +
-                "  - Uses Windows Job Object Hard CPU Rate Control (15%–100%) + Process Core Affinity masking + optional BelowNormal priority.\n" +
-                "  - Works on heavy user apps even when firmware ignores power plan sliders!\n" +
-                "  - Target all heavy user apps safely (never touches critical Windows OS processes) or pick a single heavy process.\n" +
-                "  - Always click 'Release Force Cap' when done (also auto-released cleanly when NOX Toolkit exits)."
+                "• Layer 2 — FORCED CPU LIMITER (Kernel Hard Cap + Cores): Uses Windows Job Object Hard CPU Rate Control (15%–100%) + Process Core Affinity masking + optional BelowNormal priority. Works even when firmware ignores power plan sliders.\n\n" +
+                "• Layer 3 — Triggerable Auto CPU-Hog Guard & Per-App Affinity Rules (Bill2-Style): Toggle ON anytime (0% overhead when OFF) or click 'Throttle Hogs Now' manually. Automatically detects background apps sustaining high CPU % and lowers them to BelowNormal + Eco Mode until they calm down — plus lets you save permanent per-app Priority, Eco Mode, and Max Core Affinity rules."
             ),
             "OSD Layout" => (
                 "OSD Layout Tab — Custom Line & Item Builder",
