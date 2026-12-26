@@ -54,6 +54,7 @@ public partial class MainWindow : Window
     private System.Windows.Threading.DispatcherTimer? _displayApplyDebounce;
     private DisplayProfile? _pendingDisplayApply;
     private readonly List<CpuTargetProcess> _forceTargetCache = [];
+    private readonly List<(int Pid, string Name, double WorkingSetMb)> _gameBoostRunningCache = [];
     private readonly List<DetectedDisplay> _detectedDisplays = [];
     private readonly Dictionary<string, System.Windows.Controls.CheckBox> _cleanCheckboxes = new(StringComparer.OrdinalIgnoreCase);
 
@@ -2847,6 +2848,12 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnOpenGameBoosterTabClick(object sender, RoutedEventArgs e)
+    {
+        MainTabs.SelectedItem = TabGameBooster;
+        RefreshGameBoostRunningAppsUi();
+    }
+
     private void RefreshGameBoostUi()
     {
         var cfg = _profiles.Settings.GameBoost;
@@ -2855,37 +2862,90 @@ public partial class MainWindow : Window
         ChkGameBoostPriority.IsChecked = cfg.BoostGamePriority;
         ChkGameBoostBgThrottle.IsChecked = cfg.ThrottleBackgroundApps;
         ChkGameBoostTrimRam.IsChecked = cfg.TrimBackgroundRam;
-        ChkGameBoostPowerTimer.IsChecked = cfg.SwitchHighPerformancePower || cfg.EnableHighResTimer;
-        TxtGameBoostCustomGames.Text = string.Join(", ", cfg.CustomGameProcesses);
-        TxtGameBoostExcludedApps.Text = string.Join(", ", cfg.ExcludedBackgroundApps);
+        ChkGameBoostPowerPlan.IsChecked = cfg.SwitchHighPerformancePower;
+        ChkGameBoostTimer.IsChecked = cfg.EnableHighResTimer;
+        ChkGameBoostFullscreen.IsChecked = cfg.AutoDetectFullscreenGames;
         _suppressEvents = false;
+
+        RefreshGameBoostListsUi();
+        RefreshGameBoostRunningAppsUi();
         ApplyGameBoostStatusToUi(_gameBooster.Status);
+    }
+
+    private void RefreshGameBoostListsUi()
+    {
+        var cfg = _profiles.Settings.GameBoost;
+        GameBoostCustomGamesListBox.Items.Clear();
+        foreach (var g in cfg.CustomGameProcesses)
+        {
+            GameBoostCustomGamesListBox.Items.Add(g);
+        }
+
+        GameBoostExcludedListBox.Items.Clear();
+        foreach (var ex in cfg.ExcludedBackgroundApps)
+        {
+            GameBoostExcludedListBox.Items.Add(ex);
+        }
+    }
+
+    private void RefreshGameBoostRunningAppsUi()
+    {
+        _gameBoostRunningCache.Clear();
+        GameBoostRunningListBox.Items.Clear();
+        foreach (var p in GameBoosterService.GetBoostableRunningProcesses(25))
+        {
+            _gameBoostRunningCache.Add(p);
+            GameBoostRunningListBox.Items.Add($"{p.WorkingSetMb,6:F0} MB   {p.Name}  (PID {p.Pid})");
+        }
     }
 
     private void ApplyGameBoostStatusToUi(GameBoostStatus status)
     {
         if (GameBoostStatusText == null || GameBoostPillText == null) return;
         GameBoostStatusText.Text = status.Summary;
+        DashBoostSummaryText.Text = status.Summary;
+
+        GbKpiGameText.Text = status.IsBoosting && !string.IsNullOrEmpty(status.ActiveGameName)
+            ? status.ActiveGameName
+            : "None";
+        GbKpiThrottledText.Text = status.ThrottledBackgroundCount.ToString();
+        GbKpiRamText.Text = $"{status.FreedRamMb:F0} MB";
+        GbKpiTimerPowerText.Text = status.IsBoosting
+            ? $"{(status.HighResTimerActive ? "1 ms" : "Std")} • {(status.PowerPlanBoosted ? "Max Perf" : "Std")}"
+            : "Default";
+
         if (status.IsBoosting)
         {
+            var accent = (System.Windows.Media.Brush)FindResource("AccentBrush");
             GameBoostPillText.Text = "BOOSTING";
-            GameBoostPillText.Foreground = (System.Windows.Media.Brush)FindResource("AccentBrush");
+            GameBoostPillText.Foreground = accent;
             GameBoostPillBorder.Background = BoostPillActiveBg;
-            BtnGameBoostAction.Content = "Restore Now";
+
+            DashBoostPillText.Text = $"BOOSTING: {status.ActiveGameName}";
+            DashBoostPillText.Foreground = accent;
+            DashBoostPillBorder.Background = BoostPillActiveBg;
         }
         else if (_profiles.Settings.GameBoost.Enabled)
         {
+            var good = (System.Windows.Media.Brush)FindResource("GoodBrush");
             GameBoostPillText.Text = "WATCHING";
-            GameBoostPillText.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
+            GameBoostPillText.Foreground = good;
             GameBoostPillBorder.Background = BoostPillIdleBg;
-            BtnGameBoostAction.Content = "Restore Now";
+
+            DashBoostPillText.Text = "GAME BOOST: WATCHING";
+            DashBoostPillText.Foreground = good;
+            DashBoostPillBorder.Background = BoostPillIdleBg;
         }
         else
         {
+            var muted = (System.Windows.Media.Brush)FindResource("TextMuted");
             GameBoostPillText.Text = "PAUSED";
-            GameBoostPillText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+            GameBoostPillText.Foreground = muted;
             GameBoostPillBorder.Background = BoostPillPausedBg;
-            BtnGameBoostAction.Content = "Restore Now";
+
+            DashBoostPillText.Text = "GAME BOOST: PAUSED";
+            DashBoostPillText.Foreground = muted;
+            DashBoostPillBorder.Background = BoostPillPausedBg;
         }
     }
 
@@ -2897,9 +2957,9 @@ public partial class MainWindow : Window
         cfg.BoostGamePriority = ChkGameBoostPriority.IsChecked == true;
         cfg.ThrottleBackgroundApps = ChkGameBoostBgThrottle.IsChecked == true;
         cfg.TrimBackgroundRam = ChkGameBoostTrimRam.IsChecked == true;
-        bool powerTimer = ChkGameBoostPowerTimer.IsChecked == true;
-        cfg.SwitchHighPerformancePower = powerTimer;
-        cfg.EnableHighResTimer = powerTimer;
+        cfg.SwitchHighPerformancePower = ChkGameBoostPowerPlan.IsChecked == true;
+        cfg.EnableHighResTimer = ChkGameBoostTimer.IsChecked == true;
+        cfg.AutoDetectFullscreenGames = ChkGameBoostFullscreen.IsChecked == true;
         _profiles.Save();
 
         if (!cfg.Enabled && _gameBooster.Status.IsBoosting)
@@ -2915,19 +2975,135 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnSaveGameBoostListsClick(object sender, RoutedEventArgs e)
+    private void OnGameBoostPresetClick(object sender, RoutedEventArgs e)
     {
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string tag) return;
         var cfg = _profiles.Settings.GameBoost;
-        cfg.CustomGameProcesses = TxtGameBoostCustomGames.Text
-            .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        cfg.ExcludedBackgroundApps = TxtGameBoostExcludedApps.Text
-            .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        cfg.Enabled = true;
+
+        switch (tag)
+        {
+            case "maxfps":
+                cfg.BoostGamePriority = true;
+                cfg.ThrottleBackgroundApps = true;
+                cfg.TrimBackgroundRam = true;
+                cfg.SwitchHighPerformancePower = true;
+                cfg.EnableHighResTimer = true;
+                cfg.AutoDetectFullscreenGames = true;
+                break;
+            case "stream":
+                cfg.BoostGamePriority = true;
+                cfg.ThrottleBackgroundApps = true;
+                cfg.TrimBackgroundRam = true;
+                cfg.SwitchHighPerformancePower = true;
+                cfg.EnableHighResTimer = true;
+                cfg.AutoDetectFullscreenGames = true;
+                foreach (var keep in new[] { "discord", "obs64", "obs", "streamlabs obs", "voicemeeter" })
+                {
+                    if (!cfg.ExcludedBackgroundApps.Any(x => x.Equals(keep, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        cfg.ExcludedBackgroundApps.Add(keep);
+                    }
+                }
+                break;
+            case "light":
+                cfg.BoostGamePriority = true;
+                cfg.ThrottleBackgroundApps = false;
+                cfg.TrimBackgroundRam = false;
+                cfg.SwitchHighPerformancePower = false;
+                cfg.EnableHighResTimer = true;
+                cfg.AutoDetectFullscreenGames = true;
+                break;
+        }
+
         _profiles.Save();
-        GameBoostStatusText.Text = $"Saved game lists ({cfg.CustomGameProcesses.Count} custom game(s), {cfg.ExcludedBackgroundApps.Count} unthrottled app(s)).";
+        RefreshGameBoostUi();
+        GameBoostStatusText.Text = $"Applied '{btn.Content}' Game Boost preset.";
+    }
+
+    private void OnRefreshGameBoostAppsClick(object sender, RoutedEventArgs e) => RefreshGameBoostRunningAppsUi();
+
+    private void OnBoostSelectedRunningAppClick(object sender, RoutedEventArgs e)
+    {
+        int idx = GameBoostRunningListBox.SelectedIndex;
+        if (idx < 0 || idx >= _gameBoostRunningCache.Count)
+        {
+            GameBoostStatusText.Text = "Select a running game/app from the list first.";
+            return;
+        }
+
+        var target = _gameBoostRunningCache[idx];
+        var cfgSnapshot = _profiles.Settings.GameBoost.Clone();
+        GameBoostStatusText.Text = $"Boosting {target.Name} (PID {target.Pid})...";
+        _ = Task.Run(() => _gameBooster.ForceBoostProcess(target.Pid, target.Name, cfgSnapshot)).ContinueWith(t =>
+        {
+            if (!t.IsFaulted) ApplyGameBoostStatusToUi(t.Result);
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private void OnAddSelectedRunningGameClick(object sender, RoutedEventArgs e)
+    {
+        int idx = GameBoostRunningListBox.SelectedIndex;
+        if (idx < 0 || idx >= _gameBoostRunningCache.Count) return;
+        string name = GameBoosterService.NormalizeProcessName(_gameBoostRunningCache[idx].Name);
+        if (string.IsNullOrEmpty(name)) return;
+
+        var list = _profiles.Settings.GameBoost.CustomGameProcesses;
+        if (!list.Any(x => x.Equals(name, StringComparison.OrdinalIgnoreCase)))
+        {
+            list.Add(name);
+            _profiles.Save();
+            RefreshGameBoostListsUi();
+            GameBoostStatusText.Text = $"Added '{name}' to Extra Custom Games list.";
+        }
+    }
+
+    private void OnAddCustomGameClick(object sender, RoutedEventArgs e)
+    {
+        string name = GameBoosterService.NormalizeProcessName(TxtAddCustomGame.Text);
+        if (string.IsNullOrEmpty(name)) return;
+        var list = _profiles.Settings.GameBoost.CustomGameProcesses;
+        if (!list.Any(x => x.Equals(name, StringComparison.OrdinalIgnoreCase)))
+        {
+            list.Add(name);
+            _profiles.Save();
+            RefreshGameBoostListsUi();
+        }
+        TxtAddCustomGame.Text = string.Empty;
+    }
+
+    private void OnRemoveCustomGameClick(object sender, RoutedEventArgs e)
+    {
+        int idx = GameBoostCustomGamesListBox.SelectedIndex;
+        var list = _profiles.Settings.GameBoost.CustomGameProcesses;
+        if (idx < 0 || idx >= list.Count) return;
+        list.RemoveAt(idx);
+        _profiles.Save();
+        RefreshGameBoostListsUi();
+    }
+
+    private void OnAddExcludedAppClick(object sender, RoutedEventArgs e)
+    {
+        string name = GameBoosterService.NormalizeProcessName(TxtAddExcludedApp.Text);
+        if (string.IsNullOrEmpty(name)) return;
+        var list = _profiles.Settings.GameBoost.ExcludedBackgroundApps;
+        if (!list.Any(x => x.Equals(name, StringComparison.OrdinalIgnoreCase)))
+        {
+            list.Add(name);
+            _profiles.Save();
+            RefreshGameBoostListsUi();
+        }
+        TxtAddExcludedApp.Text = string.Empty;
+    }
+
+    private void OnRemoveExcludedAppClick(object sender, RoutedEventArgs e)
+    {
+        int idx = GameBoostExcludedListBox.SelectedIndex;
+        var list = _profiles.Settings.GameBoost.ExcludedBackgroundApps;
+        if (idx < 0 || idx >= list.Count) return;
+        list.RemoveAt(idx);
+        _profiles.Save();
+        RefreshGameBoostListsUi();
     }
 
     private void OnGameBoostActionClick(object sender, RoutedEventArgs e)

@@ -136,23 +136,36 @@ public sealed class GameBoosterService : IDisposable
         bool ModifiedEcoQos);
 
     private readonly object _lock = new();
+    private readonly Func<bool>? _isThermalGuardThrottled;
     private readonly Dictionary<int, SavedProcessState> _throttledBackground = [];
     private int _activeGamePid;
     private string _activeGameName = string.Empty;
     private SavedProcessState? _activeGameSavedState;
     private Guid? _savedPowerPlanGuid;
+    private bool _changedPowerPlan;
     private int? _savedCpuMaxPercent;
     private CpuBoostMode? _savedCpuBoostMode;
+    private bool _changedCpuPolicy;
     private bool _highResTimerActive;
     private bool _powerPlanBoosted;
+    private bool _isManualBoost;
     private double _lastFreedRamMb;
     private int _candidatePid;
     private DateTime _candidateSinceUtc;
     private DateTime? _unfocusedSinceUtc;
     private int _cachedPathPid;
+    private DateTime? _cachedPathStartUtc;
     private string? _cachedPathValue;
     private bool _disposed;
     private GameBoostStatus _status = GameBoostStatus.Idle(enabled: true);
+
+    public GameBoosterService(Func<bool>? isThermalGuardThrottled = null)
+    {
+        _isThermalGuardThrottled = isThermalGuardThrottled;
+    }
+
+    private bool IsThermalGuardActive(bool explicitFlag) =>
+        explicitFlag || (_isThermalGuardThrottled?.Invoke() == true);
 
     public GameBoostStatus Status
     {
@@ -278,6 +291,33 @@ public sealed class GameBoosterService : IDisposable
             ?? plans.FirstOrDefault(p => p.Name.Contains("Balanced", StringComparison.OrdinalIgnoreCase));
     }
 
+    public static IReadOnlyList<(int Pid, string Name, double WorkingSetMb)> GetBoostableRunningProcesses(int maxCount = 25)
+    {
+        int selfPid = Environment.ProcessId;
+        var list = new List<(int Pid, string Name, double WorkingSetMb)>();
+        foreach (var proc in Process.GetProcesses())
+        {
+            try
+            {
+                if (proc.Id <= 4 || proc.Id == selfPid || proc.SessionId == 0) continue;
+                string name = NormalizeProcessName(proc.ProcessName);
+                if (IsProtectedBackgroundProcess(name)) continue;
+                double mb = proc.WorkingSet64 / (1024.0 * 1024.0);
+                list.Add((proc.Id, name, mb));
+            }
+            catch { }
+            finally
+            {
+                proc.Dispose();
+            }
+        }
+
+        return list
+            .OrderByDescending(p => p.WorkingSetMb)
+            .Take(Math.Clamp(maxCount, 1, 60))
+            .ToList();
+    }
+
     /// <summary>
     /// Called periodically from the background telemetry loop (never blocks UI thread).
     /// Detects games, engages boost after a short stability check, and restores automatically on exit.
@@ -287,34 +327,33 @@ public sealed class GameBoosterService : IDisposable
         string foregroundProcessName,
         double activeFps,
         GameBoostConfig config,
-        DateTime nowUtc)
+        DateTime nowUtc,
+        bool thermalGuardThrottled = false)
     {
+        bool tgActive = IsThermalGuardActive(thermalGuardThrottled);
         lock (_lock)
         {
             if (_disposed) return _status;
 
-            if (!config.Enabled)
-            {
-                _candidatePid = 0;
-                _unfocusedSinceUtc = null;
-                if (_activeGamePid != 0)
-                {
-                    RestoreAllInternal("Auto Game Boost paused — system restored.", enabled: false);
-                }
-                else
-                {
-                    _status = GameBoostStatus.Idle(enabled: false);
-                }
-                return _status;
-            }
-
-            // 1. If already boosting a game, verify it is still alive and focused (or within grace window)
+            // 1. If already boosting a game, verify it is still alive
             if (_activeGamePid != 0)
             {
                 if (!IsProcessAlive(_activeGamePid, _activeGameSavedState?.StartTimeUtc))
                 {
                     string finished = _activeGameName;
-                    RestoreAllInternal($"Game '{finished}' closed — PC restored to normal.", enabled: true);
+                    RestoreAllInternal($"Game '{finished}' closed — PC restored to normal.", enabled: config.Enabled, tgActive);
+                    return _status;
+                }
+
+                // Manual boost stays active regardless of Auto-Boost toggle or window focus until process exits or user clicks Restore
+                if (_isManualBoost)
+                {
+                    return _status;
+                }
+
+                if (!config.Enabled)
+                {
+                    RestoreAllInternal("Auto Game Boost paused — system restored.", enabled: false, tgActive);
                     return _status;
                 }
 
@@ -331,8 +370,8 @@ public sealed class GameBoosterService : IDisposable
                     bool fgFullscreen = IsForegroundWindowFullscreen(foregroundPid);
                     if (ShouldDetectAsGame(foregroundProcessName, fgPath, fgFullscreen, activeFps, config))
                     {
-                        RestoreAllInternal("Switching game focus...", enabled: true);
-                        EngageBoostInternal(foregroundPid, foregroundProcessName, config);
+                        RestoreAllInternal("Switching game focus...", enabled: true, tgActive);
+                        EngageBoostInternal(foregroundPid, foregroundProcessName, config, isManual: false, tgActive);
                         return _status;
                     }
                 }
@@ -342,8 +381,16 @@ public sealed class GameBoosterService : IDisposable
                 if ((nowUtc - _unfocusedSinceUtc.Value).TotalSeconds >= UnfocusedGraceSeconds)
                 {
                     string pausedGame = _activeGameName;
-                    RestoreAllInternal($"'{pausedGame}' backgrounded — PC restored to normal.", enabled: true);
+                    RestoreAllInternal($"'{pausedGame}' backgrounded — PC restored to normal.", enabled: true, tgActive);
                 }
+                return _status;
+            }
+
+            if (!config.Enabled)
+            {
+                _candidatePid = 0;
+                _unfocusedSinceUtc = null;
+                _status = GameBoostStatus.Idle(enabled: false);
                 return _status;
             }
 
@@ -376,15 +423,16 @@ public sealed class GameBoosterService : IDisposable
 
             if ((nowUtc - _candidateSinceUtc).TotalSeconds >= StableDetectSeconds)
             {
-                EngageBoostInternal(foregroundPid, foregroundProcessName, config);
+                EngageBoostInternal(foregroundPid, foregroundProcessName, config, isManual: false, tgActive);
             }
 
             return _status;
         }
     }
 
-    public GameBoostStatus ForceBoostProcess(int pid, string processName, GameBoostConfig config)
+    public GameBoostStatus ForceBoostProcess(int pid, string processName, GameBoostConfig config, bool thermalGuardThrottled = false)
     {
+        bool tgActive = IsThermalGuardActive(thermalGuardThrottled);
         lock (_lock)
         {
             if (_disposed) return _status;
@@ -393,34 +441,49 @@ public sealed class GameBoosterService : IDisposable
                 return _status;
             }
 
-            if (_activeGamePid != 0)
+            if (!IsProcessAlive(pid, null))
             {
-                RestoreAllInternal("Switching boost target...", enabled: config.Enabled);
+                _status = _status with { Summary = $"Process '{NormalizeProcessName(processName)}' is no longer running — click Refresh." };
+                return _status;
             }
 
-            EngageBoostInternal(pid, processName, config);
+            if (_activeGamePid != 0)
+            {
+                RestoreAllInternal("Switching boost target...", enabled: config.Enabled, tgActive);
+            }
+
+            EngageBoostInternal(pid, processName, config, isManual: true, tgActive);
             return _status;
         }
     }
 
-    public GameBoostStatus RestoreNow(bool enabled = true)
+    public GameBoostStatus RestoreNow(bool enabled = true, bool thermalGuardThrottled = false)
     {
+        bool tgActive = IsThermalGuardActive(thermalGuardThrottled);
         lock (_lock)
         {
             if (_disposed) return _status;
-            RestoreAllInternal("System restored to normal.", enabled);
+            RestoreAllInternal("System restored to normal.", enabled, tgActive);
             return _status;
         }
     }
 
-    private void EngageBoostInternal(int gamePid, string gameName, GameBoostConfig config)
+    private void EngageBoostInternal(int gamePid, string gameName, GameBoostConfig config, bool isManual, bool thermalGuardThrottled)
     {
+        // Guard against race where the target game closed before boost engaged
+        if (!IsProcessAlive(gamePid, null))
+        {
+            _candidatePid = 0;
+            return;
+        }
+
         string cleanName = string.IsNullOrWhiteSpace(gameName) ? $"PID {gamePid}" : NormalizeProcessName(gameName);
         var notes = new List<string>(5);
 
         // 1. Prioritize the game process + disable EcoQoS (keeps game on P-cores / max boost clocks)
         _activeGamePid = gamePid;
         _activeGameName = cleanName;
+        _isManualBoost = isManual;
         _activeGameSavedState = null;
         _unfocusedSinceUtc = null;
         _candidatePid = 0;
@@ -458,30 +521,45 @@ public sealed class GameBoosterService : IDisposable
             catch { }
         }
 
-        // 2. Switch to fastest available Windows Power Plan + unlock 100% CPU & Boost
+        // 2. Switch to fastest available Windows Power Plan + unlock 100% CPU & Boost (respecting Thermal Guard!)
         _powerPlanBoosted = false;
+        _changedPowerPlan = false;
+        _changedCpuPolicy = false;
         if (config.SwitchHighPerformancePower)
         {
             try
             {
                 _savedPowerPlanGuid = PowerPlanService.GetActivePlanGuid();
-                var cpuState = CpuPerformanceService.ReadCurrentState();
-                if (cpuState.IsReadable)
-                {
-                    _savedCpuMaxPercent = cpuState.MaxPercentAc;
-                    _savedCpuBoostMode = cpuState.BoostModeAc;
-                }
-
                 var bestPlan = SelectBestGamingPowerPlan(PowerPlanService.ListPowerPlans());
-                if (bestPlan != null && (!bestPlan.IsActive))
+                if (bestPlan != null && !bestPlan.IsActive)
                 {
-                    _ = PowerPlanService.SetActivePlan(bestPlan.Guid);
+                    if (PowerPlanService.SetActivePlan(bestPlan.Guid))
+                    {
+                        _changedPowerPlan = true;
+                    }
                 }
 
-                _ = CpuPerformanceService.SetMaxProcessorPercent(100);
-                _ = CpuPerformanceService.SetBoostMode(CpuBoostMode.Aggressive);
+                if (!thermalGuardThrottled)
+                {
+                    var cpuState = CpuPerformanceService.ReadCurrentState();
+                    if (cpuState.IsReadable)
+                    {
+                        _savedCpuMaxPercent = cpuState.MaxPercentAc;
+                        _savedCpuBoostMode = cpuState.BoostModeAc;
+                    }
+
+                    if (!cpuState.IsReadable || cpuState.MaxPercentAc < 100 || cpuState.BoostModeAc != CpuBoostMode.Aggressive)
+                    {
+                        _ = CpuPerformanceService.SetMaxProcessorPercent(100);
+                        _ = CpuPerformanceService.SetBoostMode(CpuBoostMode.Aggressive);
+                        _changedCpuPolicy = true;
+                    }
+                }
+
                 _powerPlanBoosted = true;
-                notes.Add(bestPlan != null ? bestPlan.Name : "100% CPU");
+                notes.Add(thermalGuardThrottled
+                    ? "Thermal Guard Active"
+                    : (bestPlan != null ? bestPlan.Name : "100% CPU"));
             }
             catch { }
         }
@@ -507,6 +585,7 @@ public sealed class GameBoosterService : IDisposable
             var excluded = new HashSet<string>(
                 config.ExcludedBackgroundApps.Select(NormalizeProcessName).Where(s => !string.IsNullOrEmpty(s)),
                 StringComparer.OrdinalIgnoreCase);
+            excluded.Add(cleanName); // Never throttle sibling processes sharing the active game's name
 
             int selfPid = Environment.ProcessId;
             foreach (var proc in Process.GetProcesses())
@@ -568,6 +647,7 @@ public sealed class GameBoosterService : IDisposable
                 var excluded = new HashSet<string>(
                     config.ExcludedBackgroundApps.Select(NormalizeProcessName).Where(s => !string.IsNullOrEmpty(s)),
                     StringComparer.OrdinalIgnoreCase);
+                excluded.Add(cleanName);
                 var trim = MemoryOptimizerService.TrimBackgroundProcesses(excludeForegroundPid: gamePid, excludedProcessNames: excluded);
                 _lastFreedRamMb = Math.Max(trim.FreedMb, trim.ProcessDeltaMb);
                 if (_lastFreedRamMb >= 1.0)
@@ -579,6 +659,7 @@ public sealed class GameBoosterService : IDisposable
         }
 
         string detail = notes.Count > 0 ? string.Join("  •  ", notes) : "Focused";
+        string modeTag = isManual ? "MANUAL BOOST" : "BOOSTING";
         _status = new GameBoostStatus(
             IsBoosting: true,
             ActiveGamePid: gamePid,
@@ -587,10 +668,10 @@ public sealed class GameBoosterService : IDisposable
             FreedRamMb: _lastFreedRamMb,
             HighResTimerActive: _highResTimerActive,
             PowerPlanBoosted: _powerPlanBoosted,
-            Summary: $"BOOSTING: {cleanName}  |  {detail}");
+            Summary: $"{modeTag}: {cleanName}  |  {detail}");
     }
 
-    private void RestoreAllInternal(string reason, bool enabled)
+    private void RestoreAllInternal(string reason, bool enabled, bool thermalGuardThrottled = false)
     {
         // 1. Restore game priority & EcoQoS default
         if (_activeGamePid != 0 && _activeGameSavedState != null)
@@ -612,26 +693,31 @@ public sealed class GameBoosterService : IDisposable
             _highResTimerActive = false;
         }
 
-        // 4. Restore previous Windows Power Plan & CPU policy
+        // 4. Restore previous Windows Power Plan & CPU policy (never override active Thermal Guard safety throttle)
         if (_powerPlanBoosted)
         {
             try
             {
-                if (_savedPowerPlanGuid.HasValue && _savedPowerPlanGuid.Value != Guid.Empty)
+                if (_changedPowerPlan && _savedPowerPlanGuid.HasValue && _savedPowerPlanGuid.Value != Guid.Empty)
                 {
                     _ = PowerPlanService.SetActivePlan(_savedPowerPlanGuid.Value);
                 }
-                if (_savedCpuMaxPercent.HasValue)
+                if (_changedCpuPolicy && !thermalGuardThrottled)
                 {
-                    _ = CpuPerformanceService.SetMaxProcessorPercent(_savedCpuMaxPercent.Value);
-                }
-                if (_savedCpuBoostMode.HasValue)
-                {
-                    _ = CpuPerformanceService.SetBoostMode(_savedCpuBoostMode.Value);
+                    if (_savedCpuMaxPercent.HasValue)
+                    {
+                        _ = CpuPerformanceService.SetMaxProcessorPercent(_savedCpuMaxPercent.Value);
+                    }
+                    if (_savedCpuBoostMode.HasValue)
+                    {
+                        _ = CpuPerformanceService.SetBoostMode(_savedCpuBoostMode.Value);
+                    }
                 }
             }
             catch { }
             _powerPlanBoosted = false;
+            _changedPowerPlan = false;
+            _changedCpuPolicy = false;
             _savedPowerPlanGuid = null;
             _savedCpuMaxPercent = null;
             _savedCpuBoostMode = null;
@@ -639,6 +725,7 @@ public sealed class GameBoosterService : IDisposable
 
         _activeGamePid = 0;
         _activeGameName = string.Empty;
+        _isManualBoost = false;
         _activeGameSavedState = null;
         _lastFreedRamMb = 0;
         _unfocusedSinceUtc = null;
@@ -707,8 +794,21 @@ public sealed class GameBoosterService : IDisposable
 
     private string? GetCachedProcessPath(int pid)
     {
-        if (_cachedPathPid == pid) return _cachedPathValue;
+        DateTime? startUtc = null;
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            startUtc = TryGetStartTimeUtc(p);
+        }
+        catch { }
+
+        if (_cachedPathPid == pid && _cachedPathStartUtc == startUtc)
+        {
+            return _cachedPathValue;
+        }
+
         _cachedPathPid = pid;
+        _cachedPathStartUtc = startUtc;
         _cachedPathValue = QueryProcessImagePath(pid);
         return _cachedPathValue;
     }
@@ -819,13 +919,14 @@ public sealed class GameBoosterService : IDisposable
 
     public void Dispose()
     {
+        bool tgActive = IsThermalGuardActive(false);
         lock (_lock)
         {
             if (_disposed) return;
             _disposed = true;
             if (_activeGamePid != 0 || _throttledBackground.Count > 0 || _highResTimerActive || _powerPlanBoosted)
             {
-                RestoreAllInternal("NOX Toolkit closing — system restored.", enabled: false);
+                RestoreAllInternal("NOX Toolkit closing — system restored.", enabled: false, tgActive);
             }
         }
     }

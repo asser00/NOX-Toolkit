@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>2.2.0</Version>
-    <InformationalVersion>2.2.0 — Universal Auto Game Booster &amp; Ultra-Light Engine</InformationalVersion>
+    <Version>2.2.1</Version>
+    <InformationalVersion>2.2.1 — Dedicated Game Booster Tab &amp; Deep Bug Hunt</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

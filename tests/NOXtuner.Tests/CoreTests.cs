@@ -1759,6 +1759,40 @@ public class Phase2LiveFeatureTests
         }
     }
 
+    [Fact]
+    public void GameBooster_ConfigCloneIsolatesListsAndDeadPidBoostNeverEngages()
+    {
+        var original = new GameBoostConfig
+        {
+            Enabled = true,
+            CustomGameProcesses = ["cs2"],
+            ExcludedBackgroundApps = ["discord"]
+        };
+        var clone = original.Clone();
+        original.CustomGameProcesses.Add("eldenring");
+        original.ExcludedBackgroundApps.Add("obs64");
+
+        Assert.Single(clone.CustomGameProcesses);
+        Assert.Single(clone.ExcludedBackgroundApps);
+
+        using var booster = new GameBoosterService(() => true);
+        // Non-existent PID must never engage boost, timer, or power changes
+        var status = booster.ForceBoostProcess(999999, "GhostGame", clone);
+        Assert.False(status.IsBoosting);
+        Assert.False(status.HighResTimerActive);
+        Assert.False(status.PowerPlanBoosted);
+        Assert.Contains("no longer running", status.Summary, StringComparison.OrdinalIgnoreCase);
+
+        // Protected OS process must also be refused
+        var osStatus = booster.ForceBoostProcess(Environment.ProcessId, "NOXToolkit", clone);
+        Assert.False(osStatus.IsBoosting);
+
+        // Running process list must never include self or critical OS processes
+        var running = GameBoosterService.GetBoostableRunningProcesses(25);
+        Assert.DoesNotContain(running, p => p.Pid == Environment.ProcessId);
+        Assert.DoesNotContain(running, p => p.Name.Equals("dwm", StringComparison.OrdinalIgnoreCase));
+    }
+
     private sealed class MockFanTuningProvider : IGpuTuningProvider
     {
         public int ManualSetCalls { get; private set; }

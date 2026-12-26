@@ -52,6 +52,7 @@ public partial class QuickSwitcherWindow : Window
         RebuildDisplayProfileButtons();
         UpdateForceCpuButton();
         LoadBrightness();
+        Closed += (_, _) => _brightnessDebounce?.Stop();
     }
 
     public void RefreshAndShow()

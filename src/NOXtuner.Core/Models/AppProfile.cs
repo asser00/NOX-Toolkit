@@ -79,6 +79,19 @@ public sealed class GameBoostConfig
     public bool AutoDetectFullscreenGames { get; set; } = true;
     public List<string> CustomGameProcesses { get; set; } = [];
     public List<string> ExcludedBackgroundApps { get; set; } = ["discord", "obs64", "obs", "streamlabs obs", "voicemeeter"];
+
+    public GameBoostConfig Clone() => new()
+    {
+        Enabled = Enabled,
+        BoostGamePriority = BoostGamePriority,
+        ThrottleBackgroundApps = ThrottleBackgroundApps,
+        TrimBackgroundRam = TrimBackgroundRam,
+        SwitchHighPerformancePower = SwitchHighPerformancePower,
+        EnableHighResTimer = EnableHighResTimer,
+        AutoDetectFullscreenGames = AutoDetectFullscreenGames,
+        CustomGameProcesses = [.. CustomGameProcesses],
+        ExcludedBackgroundApps = [.. ExcludedBackgroundApps]
+    };
 }
 
 public sealed class NOXtunerSettings

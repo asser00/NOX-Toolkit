@@ -92,7 +92,7 @@ public partial class App : System.Windows.Application
         _tuningProvider = CreateTuningProvider(_hardware.SharedNvml);
         _fanCurve = new FanCurveController(_tuningProvider, () => _lastGpuTempC);
         _cpuForceLimiter = new CpuForceLimiterService();
-        _gameBooster = new GameBoosterService();
+        _gameBooster = new GameBoosterService(() => _thermalGuard.IsThrottled);
         _benchmark = new BenchmarkLogger(_store.BenchmarksDirectory);
 
         _overlay = new OverlayWindow();
@@ -254,7 +254,8 @@ public partial class App : System.Windows.Application
                 PollProcessRam: osd.OverlayVisible && needProc);
         }
 
-        var gameBoostCfg = _profiles.Settings.GameBoost;
+        var gameBoostCfg = _profiles.Settings.GameBoost.Clone();
+        bool tgThrottled = _thermalGuard.IsThrottled;
         var sampleTask = Task.Run(() =>
         {
             if (_exiting) return (Snapshot: TelemetrySnapshot.Empty, Boost: _gameBooster?.Status ?? GameBoostStatus.Idle(false));
@@ -263,7 +264,7 @@ public partial class App : System.Windows.Application
             var net = _ping?.GetLatest() ?? NetworkMetrics.Empty;
             var snap = new TelemetrySnapshot(DateTime.UtcNow, frame, cpu, gpu, ram, net);
             var boostStatus = _gameBooster != null
-                ? _gameBooster.EvaluateTick(frame.TargetProcessId, frame.TargetProcessName, frame.Fps, gameBoostCfg, snap.TimestampUtc)
+                ? _gameBooster.EvaluateTick(frame.TargetProcessId, frame.TargetProcessName, frame.Fps, gameBoostCfg, snap.TimestampUtc, tgThrottled)
                 : GameBoostStatus.Idle(false);
             return (Snapshot: snap, Boost: boostStatus);
         });
@@ -424,7 +425,7 @@ public partial class App : System.Windows.Application
         brightnessMenu.DropDownItems.Add("Max (100%)", null, (_, _) => _ = Task.Run(() => ScreenBrightnessService.SetBrightnessAll(100)));
         menu.Items.Add(brightnessMenu);
         menu.Items.Add("Trim Background RAM", null, (_, _) => _ = Task.Run(() => MemoryOptimizerService.TrimBackgroundProcesses(_etw?.ForegroundProcessId ?? 0)));
-        menu.Items.Add("Restore Game Boost", null, (_, _) => _ = Task.Run(() => _gameBooster?.RestoreNow(_profiles?.Settings.GameBoost.Enabled ?? true)));
+        menu.Items.Add("Restore Game Boost", null, (_, _) => _ = Task.Run(() => _gameBooster?.RestoreNow(_profiles?.Settings.GameBoost.Enabled ?? true, _thermalGuard.IsThrottled)));
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitApplication());
 
@@ -489,7 +490,7 @@ public partial class App : System.Windows.Application
                 () => _profiles.Settings.ComputerModes,
                 mode => _mainWindow.ApplyModeFromExternal(mode),
                 () => _profiles.Settings.DisplayProfiles,
-                dp => _ = ScreenBrightnessService.ApplyDisplayProfile(dp.TargetDisplayId, dp),
+                dp => _ = Task.Run(() => ScreenBrightnessService.ApplyDisplayProfile(dp.TargetDisplayId, dp)),
                 () => _cpuForceLimiter?.IsActive == true,
                 () =>
                 {

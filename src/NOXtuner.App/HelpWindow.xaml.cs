@@ -39,6 +39,19 @@ public partial class HelpWindow : Window
                 "• Memory Strip: Shows System RAM, GPU VRAM, and the exact RAM used by the active foreground app/game.\n\n" +
                 "• Live Frame-Time Graph & Benchmark Comparison: Record CSV runs before/after tuning and compare exact FPS, 1% Low, Temp & Watt deltas."
             ),
+            "Game Booster" => (
+                "Game Booster Tab — Dedicated Universal Performance Engine (All PCs)",
+                "Designed for EVERY PC (Intel, AMD Ryzen, NVIDIA, AMD Radeon, laptops & custom builds):\n\n" +
+                "• Automatic Detection: Watches for Steam, Epic, Riot, Xbox, GOG, EA, Ubisoft, Battle.net, Minecraft, Unreal Engine, custom games, or fullscreen 3D games (ETW ≥ 15 FPS) with 0% idle overhead.\n\n" +
+                "• What It Optimizes While You Play:\n" +
+                "  1. High CPU Priority + P-Cores (disables Windows EcoQoS on the game).\n" +
+                "  2. Background Noise Suppression (sets non-essential user apps to BelowNormal + Windows Efficiency Mode while protecting OS, audio, GPU drivers, anti-cheat & your Keep-Unthrottled apps like Discord/OBS).\n" +
+                "  3. Idle RAM Trim on game launch.\n" +
+                "  4. Fastest available Power Plan (Ultimate / AMD Ryzen High Performance / High Performance) + 100% CPU (respects Thermal Guard safety if hot).\n" +
+                "  5. High-Resolution 1 ms Windows Timer for smoother frame pacing and higher 1% lows.\n\n" +
+                "• Running Apps Picker: Manually boost any running app with one click or add it permanently to your Extra Custom Games list.\n" +
+                "• 100% Automatic Restore: Reverts priorities, Eco Mode, power plan, and 1 ms timer cleanly the moment the game closes."
+            ),
             "Set My PC" => (
                 "Set My PC Tab — 9 One-Click Modes",
                 "Choose what you are doing right now and NOX Toolkit automatically configures:\n" +
