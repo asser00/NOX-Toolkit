@@ -1,4 +1,5 @@
 using System.IO;
+using NOXtuner.Core.Services.Toolbox;
 using NOXtuner.Core.Services.Updates;
 using Xunit;
 
@@ -53,5 +54,72 @@ public sealed class Stage3To7Tests
         {
             if (File.Exists(tmp)) File.Delete(tmp);
         }
+    }
+
+    [Fact]
+    public void DiskSpaceAnalyzer_ScansTempDirectoryAccurately()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"nox_disk_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(root, "big"));
+        Directory.CreateDirectory(Path.Combine(root, "small"));
+        try
+        {
+            File.WriteAllBytes(Path.Combine(root, "big", "chunk.bin"), new byte[120_000]);
+            File.WriteAllBytes(Path.Combine(root, "small", "note.txt"), new byte[2_000]);
+
+            var report = DiskSpaceAnalyzerService.Scan(root, topCount: 10);
+            Assert.Equal(122_000, report.TotalBytes);
+            Assert.Equal(2, report.TotalFiles);
+            Assert.Equal(Path.Combine(root, "big"), report.TopFolders[0].Path);
+            Assert.Equal(".bin", report.TopExtensions[0].Extension);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WingetUpdater_ParsesUpgradeTableAndHonorsSkipList()
+    {
+        string sample = """
+            Name                 Id                     Version   Available Source
+            ----------------------------------------------------------------------
+            7-Zip                7zip.7zip              23.01     24.08     winget
+            Git                  Git.Git                2.44.0    2.47.1    winget
+            2 upgrades available.
+            """;
+        var skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Git.Git" };
+        var parsed = WingetUpdaterService.ParseUpgradeOutput(sample, skip);
+        Assert.Single(parsed);
+        Assert.Equal("7zip.7zip", parsed[0].Id);
+        Assert.Equal("24.08", parsed[0].AvailableVersion);
+    }
+
+    [Fact]
+    public void ServiceManager_ProtectsCriticalServicesAndListsRealServices()
+    {
+        Assert.True(ServiceAndTaskManagerService.IsProtectedService("RpcSs"));
+        Assert.True(ServiceAndTaskManagerService.IsProtectedService("WinDefend"));
+        Assert.False(ServiceAndTaskManagerService.IsProtectedService("DiagTrack"));
+
+        var (ok, msg) = ServiceAndTaskManagerService.StopServiceSafe("RpcSs");
+        Assert.False(ok);
+        Assert.Contains("protected", msg, StringComparison.OrdinalIgnoreCase);
+
+        var services = ServiceAndTaskManagerService.ListServices(onlyRunningOrCandidates: true);
+        Assert.NotEmpty(services);
+    }
+
+    [Fact]
+    public void BootTimeAnalyzer_ClassifiesHealthAndExtractsXmlFields()
+    {
+        Assert.Equal("Fast (< 20s)", BootTimeAnalyzerService.ClassifyBootHealth(14_500, 4));
+        Assert.Equal("Normal (20–40s)", BootTimeAnalyzerService.ClassifyBootHealth(28_000, 5));
+        Assert.Equal("Slow (> 40s — trim startup apps)", BootTimeAnalyzerService.ClassifyBootHealth(55_000, 12));
+
+        var summary = BootTimeAnalyzerService.Analyze();
+        Assert.False(string.IsNullOrWhiteSpace(summary.HealthLabel));
+        Assert.True(summary.EnabledStartupCount >= 0);
     }
 }
