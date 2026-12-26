@@ -4,6 +4,7 @@ mod game_boost;
 mod ipc;
 mod memory;
 mod network;
+mod osd;
 
 use config::{
     config_dir, format_bytes_si, format_speed_si, load_json_or_default, write_atomic_json,
@@ -59,6 +60,18 @@ fn main() {
 
     if args.iter().any(|a| a == "--self-check") {
         run_self_check(&cfg_dir, &cfg);
+        return;
+    }
+
+    if args.iter().any(|a| a == "--osd") {
+        #[cfg(windows)]
+        {
+            let exit_ev = create_exit_event();
+            osd::run_native_osd_window(status_path, cfg.use_bits_per_second, exit_ev);
+            if !exit_ev.is_null() {
+                unsafe { windows_sys::Win32::Foundation::CloseHandle(exit_ev); }
+            }
+        }
         return;
     }
 
