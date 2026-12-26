@@ -115,7 +115,10 @@ public partial class App : System.Windows.Application
                     WinForms.ToolTipIcon.Warning);
             });
         };
-        _perAppNetwork = new PerAppNetworkMonitor
+        _perAppNetwork = new PerAppNetworkMonitor(
+            originResolver: null,
+            configDirectory: _store.ConfigDirectory,
+            onConnectionEvent: localNow => _networkTraffic?.RecordConnectionEvent(localNow))
         {
             ExcludeLocalhost = _profiles.Settings.Network.ExcludeLocalhost
         };

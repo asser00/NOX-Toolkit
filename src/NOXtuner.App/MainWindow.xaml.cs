@@ -74,6 +74,10 @@ public partial class MainWindow : Window
     private readonly List<(int Pid, string Name, double WorkingSetMb)> _gameBoostRunningCache = [];
     private readonly List<PerAppTrafficRow> _perAppNetCache = [];
     private readonly List<(string RemoteIp, string DisplayLine)> _remoteConnCache = [];
+    private readonly List<NetworkPeriodRow> _netPeriodCache = [];
+    private NetworkUsagePeriod _selectedNetPeriod = NetworkUsagePeriod.Hourly;
+    private string? _selectedNetPeriodKey;
+    private DateTime _lastPeriodHistoryUiRefreshUtc = DateTime.MinValue;
     private string? _selectedNetGroupKey;
     private string _netSortColumn = "DOWN/s";
     private bool _netSortDescending = true;
@@ -90,6 +94,14 @@ public partial class MainWindow : Window
         string TotalBytesText,
         string InitiatedBy,
         PerAppTrafficRow Row);
+
+    private sealed record NetworkPeriodGridItem(
+        string PeriodLabel,
+        string DownText,
+        string UpText,
+        string TotalText,
+        string ConnectionsText,
+        NetworkPeriodRow Row);
     private readonly Dictionary<string, System.Windows.Controls.CheckBox> _cleanCheckboxes = new(StringComparer.OrdinalIgnoreCase);
 
     private bool IsSuppressed => _suppressDepth > 0;
@@ -222,6 +234,7 @@ public partial class MainWindow : Window
         MainTabs.SelectedItem = TabNetwork;
         SyncSidebarToTabIndex(MainTabs.SelectedIndex);
         RefreshPerAppNetworkListUi(force: true);
+        RefreshNetPeriodHistoryUi();
     }
 
     private void OnSidebarNavChecked(object sender, RoutedEventArgs e)
@@ -3821,6 +3834,11 @@ public partial class MainWindow : Window
         {
             RefreshPerAppNetworkListUi(force: false);
         }
+
+        if ((DateTime.UtcNow - _lastPeriodHistoryUiRefreshUtc).TotalSeconds >= 4.0)
+        {
+            RefreshNetPeriodHistoryUi();
+        }
     }
 
     private void OnNetColumnHeaderClick(object sender, RoutedEventArgs e)
@@ -3969,6 +3987,7 @@ public partial class MainWindow : Window
         Task.Run(async () =>
         {
             var detailed = primaryPid > 0 ? resolver.InspectDetailed(primaryPid) : null;
+            var activity = ProcessActivityInspector.Inspect(row, detailed);
             var endpoints = resolver.GetRemoteEndpointsForPids(allPids);
             var enriched = new List<(string RemoteIp, string DisplayLine)>(endpoints.Count);
             int dnsLookups = 0;
@@ -3986,14 +4005,21 @@ public partial class MainWindow : Window
                 string ipBlockTag = _networkActions.IsIpFirewallBlocked(ep.RemoteAddress) ? "[BLOCKED] " : "";
                 enriched.Add((ep.RemoteAddress, $"{ipBlockTag}{ep.Protocol,-4} :{ep.LocalPort,-5} → {remoteTxt}{hostPart} [{ep.State}]"));
             }
-            return (Detailed: detailed, Endpoints: enriched);
+            return (Detailed: detailed, Activity: activity, Endpoints: enriched);
         }).ContinueWith(t =>
         {
             if (t.IsFaulted || _allowClose) return;
-            var (detailed, endpoints) = t.Result;
+            var (detailed, activity, endpoints) = t.Result;
             var sb = new System.Text.StringBuilder();
             sb.AppendLine($"App: {row.DisplayName}  ({row.OriginCategory})");
-            sb.AppendLine($"Started By: {row.InitiatedBySummary}");
+            sb.AppendLine($"Stored By: {activity.StoredBy}");
+            sb.AppendLine($"Requested By / Wants This: {activity.RequestedBy}");
+            sb.AppendLine($"Media / Active Window: {activity.ActiveMediaOrWindow}");
+            sb.AppendLine($"Installing / Consuming: {activity.ActiveInstallOrTransfer}");
+            if (!string.IsNullOrWhiteSpace(activity.DiskIoSummary))
+            {
+                sb.AppendLine(activity.DiskIoSummary);
+            }
             if (detailed != null && (!string.IsNullOrWhiteSpace(detailed.OwnerAccount) || detailed.IsElevated.HasValue))
             {
                 string acct = string.IsNullOrWhiteSpace(detailed.OwnerAccount) ? "Unknown" : detailed.OwnerAccount;
@@ -4040,7 +4066,7 @@ public partial class MainWindow : Window
                 string cmd = detailed.CommandLine.Length > 280 ? detailed.CommandLine[..280] + "…" : detailed.CommandLine;
                 sb.AppendLine($"CmdLine: {cmd}");
             }
-            sb.Append($"PIDs: {(row.ActivePids.Length > 0 ? string.Join(", ", row.ActivePids.Take(8)) : "Exited")}  |  Peak: ↓{NetworkFormatHelper.FormatSpeed(row.PeakDownloadBytesPerSec)} / ↑{NetworkFormatHelper.FormatSpeed(row.PeakUploadBytesPerSec)}");
+            sb.Append($"PIDs: {(row.ActivePids.Length > 0 ? string.Join(", ", row.ActivePids.Take(8)) : "Exited")}  |  Conns: {row.ConnectionCount:N0}  |  Peak: ↓{NetworkFormatHelper.FormatSpeed(row.PeakDownloadBytesPerSec)} / ↑{NetworkFormatHelper.FormatSpeed(row.PeakUploadBytesPerSec)}");
 
             NetInspectorTitleText.Text = $"ORIGIN INSPECTOR — {row.DisplayName}";
             NetOriginDetailsText.Text = sb.ToString();
@@ -4311,6 +4337,26 @@ public partial class MainWindow : Window
         RefreshPerAppNetworkListUi(force: true);
     }
 
+    private void OnNetCutConnectionsClick(object sender, RoutedEventArgs e)
+    {
+        var row = GetSelectedNetRow();
+        if (row == null) return;
+        NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+        NetActionStatusText.Text = $"Forcibly disconnecting live TCP sockets for {row.DisplayName}...";
+
+        int[] pids = [.. row.ActivePids];
+        string name = row.DisplayName;
+        Task.Run(() => NetworkAppActionsService.ForceDisconnectNetworkConnections(pids, name)).ContinueWith(t =>
+        {
+            if (t.IsFaulted || _allowClose) return;
+            var res = t.Result;
+            NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.Success ? "GoodBrush" : "WarnBrush");
+            NetActionStatusText.Text = res.Message;
+            var refreshed = GetSelectedNetRow();
+            if (refreshed != null) InspectSelectedNetAppAsync(refreshed);
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
     private void OnNetFirewallToggleClick(object sender, RoutedEventArgs e)
     {
         var row = GetSelectedNetRow();
@@ -4318,7 +4364,8 @@ public partial class MainWindow : Window
         NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
         NetActionStatusText.Text = $"Updating Windows Firewall rule for {row.DisplayName}...";
 
-        Task.Run(() => _networkActions.ToggleFirewallBlockForRow(row.ExecutablePath, row.HostedServiceName, row.DisplayName)).ContinueWith(t =>
+        int[] activePids = [.. row.ActivePids];
+        Task.Run(() => _networkActions.ToggleFirewallBlockForRow(row.ExecutablePath, row.HostedServiceName, row.DisplayName, activePids)).ContinueWith(t =>
         {
             if (t.IsFaulted || _allowClose) return;
             var res = t.Result;
@@ -4329,8 +4376,114 @@ public partial class MainWindow : Window
             if (refreshed != null)
             {
                 BtnNetFirewallToggle.Content = refreshed.IsFirewallBlocked ? "Unblock Net" : "Block Net";
+                InspectSelectedNetAppAsync(refreshed);
             }
         }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private void OnNetPeriodModeClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string tag) return;
+        if (!Enum.TryParse<NetworkUsagePeriod>(tag, out var period)) return;
+        _selectedNetPeriod = period;
+        _selectedNetPeriodKey = null;
+        UpdatePeriodModeButtonStyles();
+        RefreshNetPeriodHistoryUi();
+    }
+
+    private void UpdatePeriodModeButtonStyles()
+    {
+        if (BtnPeriodHourly == null) return;
+        var accent = (Style)FindResource("AccentButton");
+        var normal = (Style)FindResource(typeof(System.Windows.Controls.Button));
+        BtnPeriodHourly.Style = _selectedNetPeriod == NetworkUsagePeriod.Hourly ? accent : normal;
+        BtnPeriodDaily.Style = _selectedNetPeriod == NetworkUsagePeriod.Daily ? accent : normal;
+        BtnPeriodWeekly.Style = _selectedNetPeriod == NetworkUsagePeriod.Weekly ? accent : normal;
+        BtnPeriodMonthly.Style = _selectedNetPeriod == NetworkUsagePeriod.Monthly ? accent : normal;
+    }
+
+    private void RefreshNetPeriodHistoryUi()
+    {
+        if (NetPeriodHistoryListView == null) return;
+        _lastPeriodHistoryUiRefreshUtc = DateTime.UtcNow;
+
+        var rows = _networkTraffic.GetUsageByPeriod(_selectedNetPeriod);
+        using (SuppressEvents())
+        {
+            _netPeriodCache.Clear();
+            NetPeriodHistoryListView.Items.Clear();
+            int restoreIdx = -1;
+
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                _netPeriodCache.Add(r);
+                NetPeriodHistoryListView.Items.Add(new NetworkPeriodGridItem(
+                    r.DisplayLabel,
+                    NetworkFormatHelper.FormatBytes(r.DownloadBytes),
+                    NetworkFormatHelper.FormatBytes(r.UploadBytes),
+                    NetworkFormatHelper.FormatBytes(r.TotalBytes),
+                    r.ConnectionCount.ToString("N0"),
+                    r));
+                if (_selectedNetPeriodKey != null && r.PeriodKey == _selectedNetPeriodKey)
+                {
+                    restoreIdx = i;
+                }
+            }
+
+            if (restoreIdx >= 0)
+            {
+                NetPeriodHistoryListView.SelectedIndex = restoreIdx;
+            }
+            else if (_netPeriodCache.Count > 0 && NetPeriodHistoryListView.SelectedIndex < 0)
+            {
+                NetPeriodHistoryListView.SelectedIndex = 0;
+                _selectedNetPeriodKey = _netPeriodCache[0].PeriodKey;
+            }
+        }
+
+        UpdateSelectedPeriodSummaryUi();
+    }
+
+    private void OnNetPeriodRowSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (IsSuppressed) return;
+        int idx = NetPeriodHistoryListView.SelectedIndex;
+        if (idx >= 0 && idx < _netPeriodCache.Count)
+        {
+            _selectedNetPeriodKey = _netPeriodCache[idx].PeriodKey;
+        }
+        UpdateSelectedPeriodSummaryUi();
+    }
+
+    private void UpdateSelectedPeriodSummaryUi()
+    {
+        if (NetSelectedPeriodSummaryText == null) return;
+        int idx = NetPeriodHistoryListView.SelectedIndex;
+        if (idx < 0 || idx >= _netPeriodCache.Count)
+        {
+            NetSelectedPeriodSummaryText.Text = "Select any Hour, Day, Week, or Month row above to inspect its exact traffic & connection count.";
+            return;
+        }
+
+        var r = _netPeriodCache[idx];
+        long grandTotal = _netPeriodCache.Sum(x => x.TotalBytes);
+        double share = grandTotal > 0 ? (double)r.TotalBytes / grandTotal * 100.0 : 0.0;
+        NetSelectedPeriodSummaryText.Text =
+            $"Selected [{_selectedNetPeriod}]: {r.DisplayLabel}  |  Total: {NetworkFormatHelper.FormatBytes(r.TotalBytes)} ({share:F1}% of view)  •  ↓ {NetworkFormatHelper.FormatBytes(r.DownloadBytes)}  /  ↑ {NetworkFormatHelper.FormatBytes(r.UploadBytes)}  •  Connections: {r.ConnectionCount:N0}";
+    }
+
+    private void OnNetCopySelectedPeriodClick(object sender, RoutedEventArgs e)
+    {
+        string text = NetSelectedPeriodSummaryText?.Text ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        try
+        {
+            System.Windows.Clipboard.SetText(text);
+            NetActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
+            NetActionStatusText.Text = "Copied selected period summary to clipboard.";
+        }
+        catch { }
     }
 
     private void OnNetEndTaskSelectedClick(object sender, RoutedEventArgs e)
@@ -4433,6 +4586,7 @@ public partial class MainWindow : Window
                 }
                 RefreshNetworkTabConfigUi();
                 RefreshPerAppNetworkListUi(force: true);
+                RefreshNetPeriodHistoryUi();
             }
             else if (header.Equals("CPU Performance", StringComparison.OrdinalIgnoreCase))
             {

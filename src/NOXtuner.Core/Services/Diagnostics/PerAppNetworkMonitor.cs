@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Session;
 using NOXtuner.Core.Models;
@@ -10,16 +11,20 @@ namespace NOXtuner.Core.Services.Diagnostics;
 
 /// <summary>
 /// Non-exclusive Windows ETW (Microsoft-Windows-Kernel-Network) per-application internet monitor.
-/// Tracks live Download/Upload speed and totals per app (merging same .exe while splitting svchost.exe
-/// by hosted Windows Service name) and pairs each app with its ProcessOriginResolver initiator chain.
-/// Cleanly pauses/stops the ETW session during Gaming Focus Mode for 0% in-game overhead.
+/// Tracks live Download/Upload speed, cumulative totals, and real TCP/UDP connection counts per app
+/// (merging same .exe while splitting svchost.exe by hosted Windows Service name).
+/// Persists all per-app network totals to per_app_network.json so closing and reopening NOX Toolkit
+/// picks up right where it left off. Cleanly pauses during Gaming Focus Mode for 0% in-game overhead.
 /// </summary>
 public sealed class PerAppNetworkMonitor : IDisposable
 {
     private const string SessionName = "NOXToolkit-PerAppNet-ETW";
     private static readonly Guid KernelNetworkProviderGuid = new("7dd42a49-5329-4832-8dfd-43d979153a88");
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     private readonly ProcessOriginResolver _originResolver;
+    private readonly string? _persistFilePath;
+    private readonly Action<DateTime>? _onConnectionEvent;
     private readonly object _stateLock = new();
     private readonly object _dataLock = new();
     private readonly Dictionary<string, AppBucket> _buckets = new(StringComparer.OrdinalIgnoreCase);
@@ -29,6 +34,8 @@ public sealed class PerAppNetworkMonitor : IDisposable
     private volatile bool _isRunning;
     private volatile bool _excludeLocalhost = true;
     private bool _disposed;
+    private bool _dirty;
+    private DateTime _lastFlushUtc = DateTime.UtcNow;
     private string _statusMessage = "Idle";
 
     public ProcessOriginResolver OriginResolver => _originResolver;
@@ -41,9 +48,17 @@ public sealed class PerAppNetworkMonitor : IDisposable
         set => _excludeLocalhost = value;
     }
 
-    public PerAppNetworkMonitor(ProcessOriginResolver? originResolver = null)
+    public PerAppNetworkMonitor(
+        ProcessOriginResolver? originResolver = null,
+        string? configDirectory = null,
+        Action<DateTime>? onConnectionEvent = null)
     {
         _originResolver = originResolver ?? new ProcessOriginResolver();
+        _persistFilePath = string.IsNullOrWhiteSpace(configDirectory)
+            ? null
+            : Path.Combine(configDirectory, "per_app_network.json");
+        _onConnectionEvent = onConnectionEvent;
+        LoadPersisted();
     }
 
     public void Start()
@@ -117,7 +132,7 @@ public sealed class PerAppNetworkMonitor : IDisposable
         try { taskToWait?.Wait(1000); } catch { }
         try { sessionToStop?.Dispose(); } catch { }
 
-        // Zero instantaneous window speeds so UI doesn't display stale speed while paused
+        // Zero instantaneous window speeds so UI doesn't display stale speed while paused, and persist totals
         lock (_dataLock)
         {
             foreach (var b in _buckets.Values)
@@ -127,6 +142,7 @@ public sealed class PerAppNetworkMonitor : IDisposable
                 b.LastDownBps = 0;
                 b.LastUpBps = 0;
             }
+            FlushLocked();
         }
     }
 
@@ -135,6 +151,16 @@ public sealed class PerAppNetworkMonitor : IDisposable
         lock (_dataLock)
         {
             _buckets.Clear();
+            _dirty = true;
+            FlushLocked();
+        }
+    }
+
+    public void Flush()
+    {
+        lock (_dataLock)
+        {
+            FlushLocked();
         }
     }
 
@@ -190,7 +216,8 @@ public sealed class PerAppNetworkMonitor : IDisposable
                     b.LastActivityUtc,
                     pids,
                     suspended,
-                    blocked));
+                    blocked,
+                    b.ConnectionCount));
             }
         }
 
@@ -307,7 +334,144 @@ public sealed class PerAppNetworkMonitor : IDisposable
             }
             b.PacketCount++;
             b.LastActivityUtc = utcNow;
+            _dirty = true;
+            if ((utcNow - _lastFlushUtc).TotalSeconds >= 30.0)
+            {
+                FlushLocked();
+            }
         }
+    }
+
+    internal void RecordConnectionEvent(
+        int pid,
+        bool isLoopback,
+        DateTime utcNow,
+        ProcessOriginInfo? originOverride = null)
+    {
+        if (_excludeLocalhost && isLoopback) return;
+
+        var origin = originOverride ?? _originResolver.Resolve(pid);
+        var (groupKey, displayName) = ComputeGroupKeyAndDisplayName(origin);
+
+        lock (_dataLock)
+        {
+            if (!_buckets.TryGetValue(groupKey, out var b))
+            {
+                b = new AppBucket
+                {
+                    GroupKey = groupKey,
+                    DisplayName = displayName,
+                    ExeName = origin.ProcessName,
+                    ExecutablePath = origin.ExecutablePath,
+                    HostedServiceName = origin.HostedServiceName,
+                    CompanyName = origin.CompanyName,
+                    InitiatedBySummary = origin.InitiatedBySummary,
+                    OriginCategory = origin.OriginCategory,
+                    FirstActivityUtc = utcNow,
+                    LastActivityUtc = utcNow,
+                    WindowStartUtc = utcNow
+                };
+                _buckets[groupKey] = b;
+            }
+
+            if (pid > 0) b.ActivePids.Add(pid);
+            b.ConnectionCount++;
+            b.LastActivityUtc = utcNow;
+            _dirty = true;
+        }
+
+        try { _onConnectionEvent?.Invoke(utcNow.ToLocalTime()); } catch { }
+    }
+
+    private void LoadPersisted()
+    {
+        if (string.IsNullOrWhiteSpace(_persistFilePath)) return;
+        lock (_dataLock)
+        {
+            try
+            {
+                if (!File.Exists(_persistFilePath)) return;
+                string json = File.ReadAllText(_persistFilePath, Encoding.UTF8);
+                var list = JsonSerializer.Deserialize<List<PersistedPerAppBucket>>(json, JsonOptions);
+                if (list == null) return;
+
+                DateTime nowUtc = DateTime.UtcNow;
+                foreach (var item in list)
+                {
+                    if (item == null || string.IsNullOrWhiteSpace(item.GroupKey)) continue;
+                    _buckets[item.GroupKey] = new AppBucket
+                    {
+                        GroupKey = item.GroupKey,
+                        DisplayName = item.DisplayName ?? item.GroupKey,
+                        ExeName = item.ExeName ?? string.Empty,
+                        ExecutablePath = item.ExecutablePath ?? string.Empty,
+                        HostedServiceName = item.HostedServiceName ?? string.Empty,
+                        CompanyName = item.CompanyName ?? string.Empty,
+                        InitiatedBySummary = item.InitiatedBySummary ?? string.Empty,
+                        OriginCategory = item.OriginCategory ?? string.Empty,
+                        TotalDownBytes = Math.Max(0, item.TotalDownBytes),
+                        TotalUpBytes = Math.Max(0, item.TotalUpBytes),
+                        PeakDownBps = double.IsFinite(item.PeakDownBps) ? Math.Max(0, item.PeakDownBps) : 0,
+                        PeakUpBps = double.IsFinite(item.PeakUpBps) ? Math.Max(0, item.PeakUpBps) : 0,
+                        PacketCount = Math.Max(0, item.PacketCount),
+                        ConnectionCount = Math.Max(0, item.ConnectionCount),
+                        FirstActivityUtc = item.FirstActivityUtc == default ? nowUtc : item.FirstActivityUtc,
+                        LastActivityUtc = item.LastActivityUtc == default ? nowUtc : item.LastActivityUtc,
+                        WindowStartUtc = nowUtc
+                    };
+                }
+            }
+            catch { }
+        }
+    }
+
+    private void FlushLocked()
+    {
+        if (!_dirty || string.IsNullOrWhiteSpace(_persistFilePath)) return;
+        try
+        {
+            string? dir = Path.GetDirectoryName(_persistFilePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            var snapshot = _buckets.Values
+                .OrderByDescending(b => b.TotalDownBytes + b.TotalUpBytes)
+                .Take(300)
+                .Select(b => new PersistedPerAppBucket
+                {
+                    GroupKey = b.GroupKey,
+                    DisplayName = b.DisplayName,
+                    ExeName = b.ExeName,
+                    ExecutablePath = b.ExecutablePath,
+                    HostedServiceName = b.HostedServiceName,
+                    CompanyName = b.CompanyName,
+                    InitiatedBySummary = b.InitiatedBySummary,
+                    OriginCategory = b.OriginCategory,
+                    TotalDownBytes = b.TotalDownBytes,
+                    TotalUpBytes = b.TotalUpBytes,
+                    PeakDownBps = b.PeakDownBps,
+                    PeakUpBps = b.PeakUpBps,
+                    PacketCount = b.PacketCount,
+                    ConnectionCount = b.ConnectionCount,
+                    FirstActivityUtc = b.FirstActivityUtc,
+                    LastActivityUtc = b.LastActivityUtc
+                })
+                .ToList();
+
+            string json = JsonSerializer.Serialize(snapshot, JsonOptions);
+            string tmp = $"{_persistFilePath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllText(tmp, json, Encoding.UTF8);
+                File.Move(tmp, _persistFilePath, overwrite: true);
+                _dirty = false;
+                _lastFlushUtc = DateTime.UtcNow;
+            }
+            finally
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
+        }
+        catch { }
     }
 
     private void ProcessEvents(TraceEventSession session)
@@ -320,6 +484,17 @@ public sealed class PerAppNetworkMonitor : IDisposable
                 if (!_isRunning) return;
 
                 int id = (int)data.ID;
+
+                // TCP Connect / Accept connection events (IPv4: 12/15, IPv6: 28/31)
+                if (id is 12 or 15 or 28 or 31)
+                {
+                    int connPid = (int)ReadPayloadLong(data, "PID");
+                    if (connPid <= 0) connPid = data.ProcessID;
+                    bool connLoopback = _excludeLocalhost && IsLoopbackEvent(data);
+                    RecordConnectionEvent(connPid, connLoopback, DateTime.UtcNow);
+                    return;
+                }
+
                 bool isUpload;
                 // Microsoft-Windows-Kernel-Network data-transfer Event IDs:
                 // 10=TCPv4 Send, 11=TCPv4 Recv, 26=TCPv6 Send, 27=TCPv6 Recv,
@@ -429,6 +604,7 @@ public sealed class PerAppNetworkMonitor : IDisposable
         public double PeakDownBps { get; set; }
         public double PeakUpBps { get; set; }
         public long PacketCount { get; set; }
+        public long ConnectionCount { get; set; }
         public DateTime FirstActivityUtc { get; set; }
         public DateTime LastActivityUtc { get; set; }
         public DateTime WindowStartUtc { get; set; }

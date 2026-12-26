@@ -22,6 +22,10 @@ public sealed class NetworkAppActionsService : IDisposable
     private const int ProcessBreakOnTermination = 29;
     private const uint BelowNormalPriorityClass = 0x00004000;
 
+    private const int AfInet = 2;
+    private const int TcpTableOwnerPidAll = 5;
+    private const uint MibTcpStateDeleteTcb = 12;
+
     private const uint ScManagerConnect = 0x0001;
     private const uint ServiceQueryStatus = 0x0004;
     private const uint ServiceStop = 0x0020;
@@ -227,24 +231,155 @@ public sealed class NetworkAppActionsService : IDisposable
     }
 
     public (bool Success, string Message) ToggleFirewallBlock(string? exePath, string appName) =>
-        ToggleFirewallBlockForRow(exePath, hostedServiceName: null, appName);
+        ToggleFirewallBlockForRow(exePath, hostedServiceName: null, appName, activePids: null);
+
+    /// <summary>
+    /// Forcibly terminates all active IPv4 TCP connections belonging to the specified PID(s)
+    /// via Win32 iphlpapi.dll SetTcpEntry(MIB_TCP_STATE_DELETE_TCB), immediately dropping live
+    /// downloads/streams even for services or processes that cannot be killed.
+    /// </summary>
+    public static (bool Success, int KilledCount, string Message) ForceDisconnectNetworkConnections(
+        IEnumerable<int>? pids,
+        string appName)
+    {
+        var pidSet = new HashSet<int>((pids ?? []).Where(p => p > 4 && p != Environment.ProcessId));
+        if (pidSet.Count == 0)
+        {
+            return (false, 0, $"No active PIDs running for {appName}.");
+        }
+
+        int killed = 0;
+        int matched = 0;
+        int size = 0;
+        _ = GetExtendedTcpTable(IntPtr.Zero, ref size, false, AfInet, TcpTableOwnerPidAll, 0);
+        if (size <= 0)
+        {
+            return (false, 0, $"No active TCPv4 connections found for {appName}.");
+        }
+
+        IntPtr buf = Marshal.AllocHGlobal(size);
+        try
+        {
+            if (GetExtendedTcpTable(buf, ref size, false, AfInet, TcpTableOwnerPidAll, 0) != 0)
+            {
+                return (false, 0, $"Failed to read TCP table for {appName}.");
+            }
+
+            int count = Marshal.ReadInt32(buf);
+            IntPtr rowPtr = IntPtr.Add(buf, sizeof(int));
+            int rowSize = Marshal.SizeOf<MibTcpRowOwnerPid>();
+
+            for (int i = 0; i < count; i++)
+            {
+                var row = Marshal.PtrToStructure<MibTcpRowOwnerPid>(rowPtr);
+                rowPtr = IntPtr.Add(rowPtr, rowSize);
+                if (!pidSet.Contains((int)row.OwningPid)) continue;
+                if (row.State is not (3 or 4 or 5 or 6 or 7 or 8)) continue; // Active non-LISTEN connections only
+
+                matched++;
+                var killRow = new MibTcpRow
+                {
+                    State = MibTcpStateDeleteTcb,
+                    LocalAddr = row.LocalAddr,
+                    LocalPort = row.LocalPort,
+                    RemoteAddr = row.RemoteAddr,
+                    RemotePort = row.RemotePort
+                };
+                if (SetTcpEntry(ref killRow) == 0)
+                {
+                    killed++;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            return (false, killed, $"Force-disconnect error: {ex.Message}");
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+
+        if (killed > 0)
+        {
+            return (true, killed, $"Forcibly closed {killed} live TCP connection(s) for {appName}.");
+        }
+        if (matched > 0)
+        {
+            return (false, 0, $"Found {matched} socket(s) for {appName} but SetTcpEntry failed (Administrator required).");
+        }
+        return (true, 0, $"No active IPv4 TCP connections were open for {appName} (UDP/IPv6 connections require 'Block Net').");
+    }
+
+    public static int ForceDisconnectRemoteIp(string remoteIpAddress)
+    {
+        if (!System.Net.IPAddress.TryParse(remoteIpAddress, out var parsed) ||
+            parsed.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            return 0;
+        }
+
+        byte[] addrBytes = parsed.GetAddressBytes();
+        uint targetAddr = BitConverter.ToUInt32(addrBytes, 0);
+        int killed = 0;
+
+        int size = 0;
+        _ = GetExtendedTcpTable(IntPtr.Zero, ref size, false, AfInet, TcpTableOwnerPidAll, 0);
+        if (size <= 0) return 0;
+
+        IntPtr buf = Marshal.AllocHGlobal(size);
+        try
+        {
+            if (GetExtendedTcpTable(buf, ref size, false, AfInet, TcpTableOwnerPidAll, 0) != 0) return 0;
+            int count = Marshal.ReadInt32(buf);
+            IntPtr rowPtr = IntPtr.Add(buf, sizeof(int));
+            int rowSize = Marshal.SizeOf<MibTcpRowOwnerPid>();
+
+            for (int i = 0; i < count; i++)
+            {
+                var row = Marshal.PtrToStructure<MibTcpRowOwnerPid>(rowPtr);
+                rowPtr = IntPtr.Add(rowPtr, rowSize);
+                if (row.RemoteAddr != targetAddr) continue;
+                if (row.State is not (3 or 4 or 5 or 6 or 7 or 8)) continue;
+
+                var killRow = new MibTcpRow
+                {
+                    State = MibTcpStateDeleteTcb,
+                    LocalAddr = row.LocalAddr,
+                    LocalPort = row.LocalPort,
+                    RemoteAddr = row.RemoteAddr,
+                    RemotePort = row.RemotePort
+                };
+                if (SetTcpEntry(ref killRow) == 0) killed++;
+            }
+        }
+        catch { }
+        finally { Marshal.FreeHGlobal(buf); }
+
+        return killed;
+    }
 
     /// <summary>
     /// Blocks or unblocks internet access for ANY app (even active apps or System32 tools) OR
     /// for a specific svchost-hosted Windows Service (e.g. Delivery Optimization / DoSvc) using
-    /// Windows Firewall service-scoped rules so other Windows services stay unaffected.
+    /// Windows Firewall service-scoped rules, AND immediately severs all existing live TCP sockets
+    /// when blocking so downloads stop instantaneously.
     /// </summary>
-    public (bool Success, string Message) ToggleFirewallBlockForRow(string? exePath, string? hostedServiceName, string appName)
+    public (bool Success, string Message) ToggleFirewallBlockForRow(
+        string? exePath,
+        string? hostedServiceName,
+        string appName,
+        IEnumerable<int>? activePids = null)
     {
         string shortSvc = ExtractPrimaryServiceShortName(hostedServiceName);
         if (!string.IsNullOrEmpty(shortSvc))
         {
-            return ToggleFirewallBlockService(shortSvc, appName);
+            return ToggleFirewallBlockService(shortSvc, appName, activePids);
         }
 
         if (string.IsNullOrWhiteSpace(exePath))
         {
-            return (false, $"No executable path available for {appName} — use 'Block IP' on an active remote connection instead.");
+            return (false, $"No executable path available for {appName} — use 'Cut Net' or 'Block IP' on an active remote connection instead.");
         }
 
         string trimmed = exePath.Trim();
@@ -262,10 +397,13 @@ public sealed class NetworkAppActionsService : IDisposable
         bool currentlyBlocked = IsFirewallBlocked(trimmed);
         return currentlyBlocked
             ? UnblockFirewallApp(trimmed, appName)
-            : BlockFirewallApp(trimmed, appName);
+            : BlockFirewallApp(trimmed, appName, activePids);
     }
 
-    public (bool Success, string Message) ToggleFirewallBlockService(string shortServiceName, string displayName)
+    public (bool Success, string Message) ToggleFirewallBlockService(
+        string shortServiceName,
+        string displayName,
+        IEnumerable<int>? activePids = null)
     {
         string svc = ExtractPrimaryServiceShortName(shortServiceName);
         if (string.IsNullOrEmpty(svc))
@@ -306,7 +444,9 @@ public sealed class NetworkAppActionsService : IDisposable
                 _blockedTargets.Add(key);
                 SaveFirewallBlocksLocked();
             }
-            return (true, $"Blocked internet access for Windows Service '{svc}' ({displayName}) — other Windows services remain unaffected.");
+            int killed = activePids != null ? ForceDisconnectNetworkConnections(activePids, displayName).KilledCount : 0;
+            string cutNote = killed > 0 ? $" + forcibly cut {killed} live TCP connection(s)" : "";
+            return (true, $"Blocked internet for Windows Service '{svc}' ({displayName}){cutNote}.");
         }
 
         _ = RunNetsh(["advfirewall", "firewall", "delete", "rule", $"name={outRule}"]);
@@ -358,7 +498,9 @@ public sealed class NetworkAppActionsService : IDisposable
                 _blockedTargets.Add(key);
                 SaveFirewallBlocksLocked();
             }
-            return (true, $"Blocked remote IP {normalizedIp} (outbound & inbound Windows Firewall rule active).");
+            int killed = ForceDisconnectRemoteIp(normalizedIp);
+            string cutNote = killed > 0 ? $" + cut {killed} live connection(s)" : "";
+            return (true, $"Blocked remote IP {normalizedIp}{cutNote}.");
         }
 
         _ = RunNetsh(["advfirewall", "firewall", "delete", "rule", $"name={outRule}"]);
@@ -430,7 +572,7 @@ public sealed class NetworkAppActionsService : IDisposable
         }
     }
 
-    public (bool Success, string Message) BlockFirewallApp(string exePath, string appName)
+    public (bool Success, string Message) BlockFirewallApp(string exePath, string appName, IEnumerable<int>? activePids = null)
     {
         if (!File.Exists(exePath))
         {
@@ -448,7 +590,9 @@ public sealed class NetworkAppActionsService : IDisposable
                 _blockedTargets.Add(exePath);
                 SaveFirewallBlocksLocked();
             }
-            return (true, $"Blocked internet access for {appName} (Windows Firewall rule active — reversible).");
+            int killed = activePids != null ? ForceDisconnectNetworkConnections(activePids, appName).KilledCount : 0;
+            string cutNote = killed > 0 ? $" + forcibly cut {killed} live TCP connection(s)" : "";
+            return (true, $"Blocked internet access for {appName}{cutNote} (reversible).");
         }
 
         // Roll back partial rule
@@ -749,6 +893,33 @@ public sealed class NetworkAppActionsService : IDisposable
 
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool CloseServiceHandle(IntPtr hSCObject);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MibTcpRowOwnerPid
+    {
+        public uint State;
+        public uint LocalAddr;
+        public uint LocalPort;
+        public uint RemoteAddr;
+        public uint RemotePort;
+        public uint OwningPid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MibTcpRow
+    {
+        public uint State;
+        public uint LocalAddr;
+        public uint LocalPort;
+        public uint RemoteAddr;
+        public uint RemotePort;
+    }
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int dwOutBufLen, bool sort, int ipVersion, int tblClass, uint reserved);
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint SetTcpEntry(ref MibTcpRow pTcpRow);
 
     [DllImport("ntdll.dll")]
     private static extern int NtResumeProcess(IntPtr processHandle);

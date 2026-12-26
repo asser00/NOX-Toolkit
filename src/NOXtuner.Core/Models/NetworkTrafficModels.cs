@@ -38,11 +38,48 @@ public sealed class NetworkMonitorConfig
     };
 }
 
+public enum NetworkUsagePeriod
+{
+    Hourly = 0,
+    Daily = 1,
+    Weekly = 2,
+    Monthly = 3
+}
+
+public sealed class HourlyTrafficEntry
+{
+    public string HourKey { get; set; } = string.Empty; // yyyy-MM-dd HH (local time)
+    public long DownloadBytes { get; set; }
+    public long UploadBytes { get; set; }
+    public long ConnectionCount { get; set; }
+    public long TotalBytes => DownloadBytes + UploadBytes;
+}
+
 public sealed class DailyTrafficEntry
 {
     public string DateKey { get; set; } = string.Empty; // yyyy-MM-dd (local date)
     public long DownloadBytes { get; set; }
     public long UploadBytes { get; set; }
+    public long ConnectionCount { get; set; }
+    public long TotalBytes => DownloadBytes + UploadBytes;
+}
+
+public sealed class MonthlyTrafficEntry
+{
+    public string MonthKey { get; set; } = string.Empty; // yyyy-MM (local month)
+    public long DownloadBytes { get; set; }
+    public long UploadBytes { get; set; }
+    public long ConnectionCount { get; set; }
+    public long TotalBytes => DownloadBytes + UploadBytes;
+}
+
+public sealed record NetworkPeriodRow(
+    string PeriodKey,
+    string DisplayLabel,
+    long DownloadBytes,
+    long UploadBytes,
+    long ConnectionCount)
+{
     public long TotalBytes => DownloadBytes + UploadBytes;
 }
 
@@ -56,7 +93,33 @@ public sealed class PersistedTrafficStats
     public long MonthUploadBytes { get; set; }
     public long AllTimeDownloadBytes { get; set; }
     public long AllTimeUploadBytes { get; set; }
+    public long SessionDownloadBytes { get; set; }
+    public long SessionUploadBytes { get; set; }
+    public double PeakDownloadBytesPerSec { get; set; }
+    public double PeakUploadBytesPerSec { get; set; }
+    public List<HourlyTrafficEntry> HourlyHistory { get; set; } = [];
     public List<DailyTrafficEntry> DailyHistory { get; set; } = [];
+    public List<MonthlyTrafficEntry> MonthlyHistory { get; set; } = [];
+}
+
+public sealed class PersistedPerAppBucket
+{
+    public string GroupKey { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string ExeName { get; set; } = string.Empty;
+    public string ExecutablePath { get; set; } = string.Empty;
+    public string HostedServiceName { get; set; } = string.Empty;
+    public string CompanyName { get; set; } = string.Empty;
+    public string InitiatedBySummary { get; set; } = string.Empty;
+    public string OriginCategory { get; set; } = string.Empty;
+    public long TotalDownBytes { get; set; }
+    public long TotalUpBytes { get; set; }
+    public double PeakDownBps { get; set; }
+    public double PeakUpBps { get; set; }
+    public long PacketCount { get; set; }
+    public long ConnectionCount { get; set; }
+    public DateTime FirstActivityUtc { get; set; }
+    public DateTime LastActivityUtc { get; set; }
 }
 
 public sealed record NetworkAdapterOption(string Id, string Name, string Description, bool IsUp);
@@ -132,7 +195,8 @@ public sealed record PerAppTrafficRow(
     DateTime LastActivityUtc,
     int[] ActivePids,
     bool IsSuspended,
-    bool IsFirewallBlocked)
+    bool IsFirewallBlocked,
+    long ConnectionCount = 0)
 {
     public long TotalBytes => TotalDownloadBytes + TotalUploadBytes;
     public double TotalBytesPerSec => DownloadBytesPerSec + UploadBytesPerSec;

@@ -156,7 +156,7 @@ public sealed class NetworkTrafficService : IDisposable
         }
     }
 
-    public IReadOnlyList<DailyTrafficEntry> GetDailyHistory()
+    public IReadOnlyList<DailyTrafficEntry> GetDailyHistory(int maxDays = 30)
     {
         lock (_lock)
         {
@@ -166,10 +166,138 @@ public sealed class NetworkTrafficService : IDisposable
                 {
                     DateKey = d.DateKey,
                     DownloadBytes = d.DownloadBytes,
-                    UploadBytes = d.UploadBytes
+                    UploadBytes = d.UploadBytes,
+                    ConnectionCount = d.ConnectionCount
                 })
                 .OrderByDescending(d => d.DateKey, StringComparer.Ordinal)
+                .Take(Math.Max(1, maxDays))
                 .ToList();
+        }
+    }
+
+    public void RecordConnectionEvent(DateTime localNow, long count = 1)
+    {
+        if (count <= 0) return;
+        lock (_lock)
+        {
+            EnsureRolloverUnlocked(localNow);
+
+            string hourKey = localNow.ToString("yyyy-MM-dd HH");
+            var hourEntry = _persisted.HourlyHistory.FirstOrDefault(h => h.HourKey == hourKey);
+            if (hourEntry == null)
+            {
+                hourEntry = new HourlyTrafficEntry { HourKey = hourKey };
+                _persisted.HourlyHistory.Add(hourEntry);
+            }
+            hourEntry.ConnectionCount += count;
+
+            string dateKey = localNow.ToString("yyyy-MM-dd");
+            var dayEntry = _persisted.DailyHistory.FirstOrDefault(d => d.DateKey == dateKey);
+            if (dayEntry == null)
+            {
+                dayEntry = new DailyTrafficEntry { DateKey = dateKey };
+                _persisted.DailyHistory.Add(dayEntry);
+            }
+            dayEntry.ConnectionCount += count;
+
+            string monthKey = localNow.ToString("yyyy-MM");
+            var monthEntry = _persisted.MonthlyHistory.FirstOrDefault(m => m.MonthKey == monthKey);
+            if (monthEntry == null)
+            {
+                monthEntry = new MonthlyTrafficEntry { MonthKey = monthKey };
+                _persisted.MonthlyHistory.Add(monthEntry);
+            }
+            monthEntry.ConnectionCount += count;
+
+            TrimHistoryUnlocked();
+            _dirty = true;
+        }
+    }
+
+    /// <summary>
+    /// Returns selectable usage &amp; connection buckets grouped by Hour, Day, Week (Mon–Sun), or Month.
+    /// </summary>
+    public IReadOnlyList<NetworkPeriodRow> GetUsageByPeriod(NetworkUsagePeriod period)
+    {
+        lock (_lock)
+        {
+            EnsureRolloverUnlocked(DateTime.Now);
+
+            switch (period)
+            {
+                case NetworkUsagePeriod.Hourly:
+                    return _persisted.HourlyHistory
+                        .OrderByDescending(h => h.HourKey, StringComparer.Ordinal)
+                        .Take(168)
+                        .Select(h =>
+                        {
+                            string label = DateTime.TryParseExact(h.HourKey, "yyyy-MM-dd HH", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var dt)
+                                ? $"{dt:MMM dd}  {dt:HH}:00–{dt.AddHours(1):HH}:00"
+                                : h.HourKey;
+                            return new NetworkPeriodRow(h.HourKey, label, h.DownloadBytes, h.UploadBytes, h.ConnectionCount);
+                        })
+                        .ToList();
+
+                case NetworkUsagePeriod.Daily:
+                    return _persisted.DailyHistory
+                        .OrderByDescending(d => d.DateKey, StringComparer.Ordinal)
+                        .Take(90)
+                        .Select(d =>
+                        {
+                            string label = DateTime.TryParseExact(d.DateKey, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var dt)
+                                ? $"{d.DateKey} ({dt:ddd})"
+                                : d.DateKey;
+                            return new NetworkPeriodRow(d.DateKey, label, d.DownloadBytes, d.UploadBytes, d.ConnectionCount);
+                        })
+                        .ToList();
+
+                case NetworkUsagePeriod.Weekly:
+                    var weeks = new Dictionary<string, (DateTime Start, long Down, long Up, long Conns)>(StringComparer.Ordinal);
+                    foreach (var d in _persisted.DailyHistory)
+                    {
+                        if (!DateTime.TryParseExact(d.DateKey, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var dt))
+                        {
+                            continue;
+                        }
+                        int diffToMonday = ((int)dt.DayOfWeek + 6) % 7;
+                        var weekStart = dt.Date.AddDays(-diffToMonday);
+                        string weekKey = weekStart.ToString("yyyy-MM-dd");
+                        if (weeks.TryGetValue(weekKey, out var agg))
+                        {
+                            weeks[weekKey] = (agg.Start, agg.Down + d.DownloadBytes, agg.Up + d.UploadBytes, agg.Conns + d.ConnectionCount);
+                        }
+                        else
+                        {
+                            weeks[weekKey] = (weekStart, d.DownloadBytes, d.UploadBytes, d.ConnectionCount);
+                        }
+                    }
+
+                    return weeks
+                        .OrderByDescending(kv => kv.Key, StringComparer.Ordinal)
+                        .Take(52)
+                        .Select(kv =>
+                        {
+                            var start = kv.Value.Start;
+                            var end = start.AddDays(6);
+                            string label = $"Week {start:MMM dd} – {end:MMM dd, yyyy}";
+                            return new NetworkPeriodRow(kv.Key, label, kv.Value.Down, kv.Value.Up, kv.Value.Conns);
+                        })
+                        .ToList();
+
+                case NetworkUsagePeriod.Monthly:
+                default:
+                    return _persisted.MonthlyHistory
+                        .OrderByDescending(m => m.MonthKey, StringComparer.Ordinal)
+                        .Take(24)
+                        .Select(m =>
+                        {
+                            string label = DateTime.TryParseExact(m.MonthKey, "yyyy-MM", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var dt)
+                                ? $"{dt:MMMM yyyy} ({m.MonthKey})"
+                                : m.MonthKey;
+                            return new NetworkPeriodRow(m.MonthKey, label, m.DownloadBytes, m.UploadBytes, m.ConnectionCount);
+                        })
+                        .ToList();
+            }
         }
     }
 
@@ -181,6 +309,12 @@ public sealed class NetworkTrafficService : IDisposable
             _sessionUpBytes = 0;
             _peakDownBps = 0;
             _peakUpBps = 0;
+            _persisted.SessionDownloadBytes = 0;
+            _persisted.SessionUploadBytes = 0;
+            _persisted.PeakDownloadBytesPerSec = 0;
+            _persisted.PeakUploadBytesPerSec = 0;
+            _dirty = true;
+            FlushLocked();
         }
     }
 
@@ -220,20 +354,42 @@ public sealed class NetworkTrafficService : IDisposable
             {
                 _downBps = rx / elapsedSeconds;
                 _upBps = tx / elapsedSeconds;
-                if (_downBps > _peakDownBps) _peakDownBps = _downBps;
-                if (_upBps > _peakUpBps) _peakUpBps = _upBps;
+                if (_downBps > _peakDownBps)
+                {
+                    _peakDownBps = _downBps;
+                    _persisted.PeakDownloadBytesPerSec = _peakDownBps;
+                    _dirty = true;
+                }
+                if (_upBps > _peakUpBps)
+                {
+                    _peakUpBps = _upBps;
+                    _persisted.PeakUploadBytesPerSec = _peakUpBps;
+                    _dirty = true;
+                }
             }
 
             if (rx > 0 || tx > 0)
             {
                 _sessionDownBytes += rx;
                 _sessionUpBytes += tx;
+                _persisted.SessionDownloadBytes = _sessionDownBytes;
+                _persisted.SessionUploadBytes = _sessionUpBytes;
                 _persisted.TodayDownloadBytes += rx;
                 _persisted.TodayUploadBytes += tx;
                 _persisted.MonthDownloadBytes += rx;
                 _persisted.MonthUploadBytes += tx;
                 _persisted.AllTimeDownloadBytes += rx;
                 _persisted.AllTimeUploadBytes += tx;
+
+                string hourKey = localNow.ToString("yyyy-MM-dd HH");
+                var hourEntry = _persisted.HourlyHistory.FirstOrDefault(h => h.HourKey == hourKey);
+                if (hourEntry == null)
+                {
+                    hourEntry = new HourlyTrafficEntry { HourKey = hourKey };
+                    _persisted.HourlyHistory.Add(hourEntry);
+                }
+                hourEntry.DownloadBytes += rx;
+                hourEntry.UploadBytes += tx;
 
                 var todayEntry = _persisted.DailyHistory.FirstOrDefault(d => d.DateKey == _persisted.TodayDateKey);
                 if (todayEntry == null)
@@ -243,6 +399,16 @@ public sealed class NetworkTrafficService : IDisposable
                 }
                 todayEntry.DownloadBytes = _persisted.TodayDownloadBytes;
                 todayEntry.UploadBytes = _persisted.TodayUploadBytes;
+
+                var monthEntry = _persisted.MonthlyHistory.FirstOrDefault(m => m.MonthKey == _persisted.MonthKey);
+                if (monthEntry == null)
+                {
+                    monthEntry = new MonthlyTrafficEntry { MonthKey = _persisted.MonthKey };
+                    _persisted.MonthlyHistory.Add(monthEntry);
+                }
+                monthEntry.DownloadBytes = _persisted.MonthDownloadBytes;
+                monthEntry.UploadBytes = _persisted.MonthUploadBytes;
+
                 TrimHistoryUnlocked();
                 _dirty = true;
             }
@@ -534,6 +700,7 @@ public sealed class NetworkTrafficService : IDisposable
 
     private void EnsureRolloverUnlocked(DateTime localNow)
     {
+        string hourKey = localNow.ToString("yyyy-MM-dd HH");
         string dateKey = localNow.ToString("yyyy-MM-dd");
         string monthKey = localNow.ToString("yyyy-MM");
 
@@ -561,20 +728,70 @@ public sealed class NetworkTrafficService : IDisposable
         if (_persisted.MonthKey != monthKey)
         {
             _persisted.MonthKey = monthKey;
-            _persisted.MonthDownloadBytes = _persisted.TodayDownloadBytes;
-            _persisted.MonthUploadBytes = _persisted.TodayUploadBytes;
+            var existingMonth = _persisted.MonthlyHistory.FirstOrDefault(m => m.MonthKey == monthKey);
+            if (existingMonth != null)
+            {
+                _persisted.MonthDownloadBytes = Math.Max(0, existingMonth.DownloadBytes);
+                _persisted.MonthUploadBytes = Math.Max(0, existingMonth.UploadBytes);
+            }
+            else
+            {
+                _persisted.MonthDownloadBytes = _persisted.TodayDownloadBytes;
+                _persisted.MonthUploadBytes = _persisted.TodayUploadBytes;
+                _persisted.MonthlyHistory.Add(new MonthlyTrafficEntry
+                {
+                    MonthKey = monthKey,
+                    DownloadBytes = _persisted.MonthDownloadBytes,
+                    UploadBytes = _persisted.MonthUploadBytes
+                });
+            }
+            _dirty = true;
+        }
+        else if (!_persisted.MonthlyHistory.Any(m => m.MonthKey == monthKey))
+        {
+            _persisted.MonthlyHistory.Add(new MonthlyTrafficEntry
+            {
+                MonthKey = monthKey,
+                DownloadBytes = _persisted.MonthDownloadBytes,
+                UploadBytes = _persisted.MonthUploadBytes
+            });
+            _dirty = true;
+        }
+
+        if (!_persisted.HourlyHistory.Any(h => h.HourKey == hourKey))
+        {
+            _persisted.HourlyHistory.Add(new HourlyTrafficEntry { HourKey = hourKey });
+            TrimHistoryUnlocked();
             _dirty = true;
         }
     }
 
     private void TrimHistoryUnlocked()
     {
-        if (_persisted.DailyHistory.Count <= 30) return;
-        _persisted.DailyHistory = _persisted.DailyHistory
-            .Where(d => d != null && !string.IsNullOrWhiteSpace(d.DateKey))
-            .OrderByDescending(d => d.DateKey, StringComparer.Ordinal)
-            .Take(30)
-            .ToList();
+        if (_persisted.HourlyHistory.Count > 168)
+        {
+            _persisted.HourlyHistory = _persisted.HourlyHistory
+                .Where(h => h != null && !string.IsNullOrWhiteSpace(h.HourKey))
+                .OrderByDescending(h => h.HourKey, StringComparer.Ordinal)
+                .Take(168)
+                .ToList();
+        }
+        if (_persisted.DailyHistory.Count > 365)
+        {
+            _persisted.DailyHistory = _persisted.DailyHistory
+                .Where(d => d != null && !string.IsNullOrWhiteSpace(d.DateKey))
+                .OrderByDescending(d => d.DateKey, StringComparer.Ordinal)
+                .Take(365)
+                .ToList();
+        }
+        if (_persisted.MonthlyHistory.Count > 24)
+        {
+            _persisted.MonthlyHistory = _persisted.MonthlyHistory
+                .Where(m => m != null && !string.IsNullOrWhiteSpace(m.MonthKey))
+                .OrderByDescending(m => m.MonthKey, StringComparer.Ordinal)
+                .Take(24)
+                .ToList();
+        }
     }
 
     private void LoadPersisted()
@@ -589,15 +806,27 @@ public sealed class NetworkTrafficService : IDisposable
                     var loaded = JsonSerializer.Deserialize<PersistedTrafficStats>(json, JsonOptions);
                     if (loaded != null)
                     {
+                        loaded.HourlyHistory ??= [];
+                        loaded.HourlyHistory.RemoveAll(h => h == null || string.IsNullOrWhiteSpace(h.HourKey));
                         loaded.DailyHistory ??= [];
                         loaded.DailyHistory.RemoveAll(d => d == null || string.IsNullOrWhiteSpace(d.DateKey));
+                        loaded.MonthlyHistory ??= [];
+                        loaded.MonthlyHistory.RemoveAll(m => m == null || string.IsNullOrWhiteSpace(m.MonthKey));
                         loaded.TodayDownloadBytes = Math.Max(0, loaded.TodayDownloadBytes);
                         loaded.TodayUploadBytes = Math.Max(0, loaded.TodayUploadBytes);
                         loaded.MonthDownloadBytes = Math.Max(0, loaded.MonthDownloadBytes);
                         loaded.MonthUploadBytes = Math.Max(0, loaded.MonthUploadBytes);
                         loaded.AllTimeDownloadBytes = Math.Max(0, loaded.AllTimeDownloadBytes);
                         loaded.AllTimeUploadBytes = Math.Max(0, loaded.AllTimeUploadBytes);
+                        loaded.SessionDownloadBytes = Math.Max(0, loaded.SessionDownloadBytes);
+                        loaded.SessionUploadBytes = Math.Max(0, loaded.SessionUploadBytes);
+                        loaded.PeakDownloadBytesPerSec = double.IsFinite(loaded.PeakDownloadBytesPerSec) ? Math.Max(0, loaded.PeakDownloadBytesPerSec) : 0;
+                        loaded.PeakUploadBytesPerSec = double.IsFinite(loaded.PeakUploadBytesPerSec) ? Math.Max(0, loaded.PeakUploadBytesPerSec) : 0;
                         _persisted = loaded;
+                        _sessionDownBytes = loaded.SessionDownloadBytes;
+                        _sessionUpBytes = loaded.SessionUploadBytes;
+                        _peakDownBps = loaded.PeakDownloadBytesPerSec;
+                        _peakUpBps = loaded.PeakUploadBytesPerSec;
                     }
                 }
             }

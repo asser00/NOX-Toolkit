@@ -572,6 +572,7 @@
                                             <MenuItem Header="Copy App &amp; Initiator Summary" Click="OnNetCopyOriginClick"/>
                                             <MenuItem Header="Copy Executable Path" Click="OnNetCopyExePathClick"/>
                                             <Separator/>
+                                            <MenuItem Header="Force Cut Network (Kill Sockets)" Click="OnNetCutConnectionsClick"/>
                                             <MenuItem Header="Block / Unblock Internet" Click="OnNetFirewallToggleClick"/>
                                             <MenuItem Header="Freeze / Resume App" Click="OnNetFreezeSelectedClick"/>
                                             <MenuItem Header="Stop Service / End Task" Click="OnNetEndTaskSelectedClick"/>
@@ -638,7 +639,8 @@
                                         <Button Content="Copy Info" Padding="8,3" FontSize="11" Margin="0,0,4,0" Click="OnNetCopyOriginClick" ToolTip="Copy full Origin &amp; Initiator details to clipboard"/>
                                         <Button Content="Throttle" Padding="8,3" FontSize="11" Margin="0,0,4,0" Click="OnNetThrottleSelectedClick"/>
                                         <Button x:Name="BtnNetFreezeToggle" Content="Freeze App" Padding="8,3" FontSize="11" Margin="0,0,4,0" Click="OnNetFreezeSelectedClick"/>
-                                        <Button x:Name="BtnNetFirewallToggle" Content="Block Net" Padding="8,3" FontSize="11" Margin="0,0,4,0" Style="{StaticResource AccentButton}" Click="OnNetFirewallToggleClick" ToolTip="Block/Unblock internet for this app OR Windows Service (reversible Windows Firewall rule)"/>
+                                        <Button Content="Cut Net" Padding="8,3" FontSize="11" Margin="0,0,4,0" Click="OnNetCutConnectionsClick" ToolTip="Forcibly close all active TCP connections for this app/service right now (SetTcpEntry)"/>
+                                        <Button x:Name="BtnNetFirewallToggle" Content="Block Net" Padding="8,3" FontSize="11" Margin="0,0,4,0" Style="{StaticResource AccentButton}" Click="OnNetFirewallToggleClick" ToolTip="Block/Unblock internet for this app OR Windows Service AND immediately cut live connections"/>
                                         <Button x:Name="BtnNetEndTask" Content="End Task" Padding="8,3" FontSize="11" Margin="0,0,4,0" Click="OnNetEndTaskSelectedClick" ToolTip="Ends user app OR cleanly stops non-critical Windows Service (like DoSvc / BITS / wuauserv)"/>
                                         <Button Content="Open Folder" Padding="8,3" FontSize="11" Click="OnNetOpenFolderSelectedClick"/>
                                     </WrapPanel>
@@ -661,7 +663,7 @@
                                                  FontFamily="Consolas"
                                                  FontSize="11"
                                                  TextWrapping="Wrap"
-                                                 Height="118"
+                                                 Height="145"
                                                  VerticalScrollBarVisibility="Auto"/>
                                     </Border>
                                     <Border Grid.Column="2" Background="#11141A" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="10,7">
@@ -674,7 +676,7 @@
                                                     <Button x:Name="BtnNetBlockIp" Content="Block IP" Padding="7,2" FontSize="10" Style="{StaticResource AccentButton}" Click="OnNetBlockSelectedIpClick" ToolTip="Block/Unblock selected remote IP in Windows Firewall (works for ANY process!)"/>
                                                 </StackPanel>
                                             </Grid>
-                                            <ListBox x:Name="NetRemoteConnectionsListBox" Height="94" BorderThickness="0" Background="Transparent" FontFamily="Consolas" FontSize="10.5" SelectionChanged="OnNetRemoteConnectionSelectionChanged">
+                                            <ListBox x:Name="NetRemoteConnectionsListBox" Height="120" BorderThickness="0" Background="Transparent" FontFamily="Consolas" FontSize="10.5" SelectionChanged="OnNetRemoteConnectionSelectionChanged">
                                                 <ListBox.ContextMenu>
                                                     <ContextMenu>
                                                         <MenuItem Header="Copy IP Address" Click="OnNetCopySelectedIpClick"/>
@@ -689,6 +691,74 @@
                                     </Border>
                                 </Grid>
                                 <TextBlock x:Name="NetActionStatusText" Text="" FontSize="11.5" Foreground="{StaticResource GoodBrush}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Persistent Usage & Connections History (Per Hour / Day / Week / Month — Selectable) -->
+                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,12,0,0">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="USAGE &amp; CONNECTIONS HISTORY (SAVED ACROSS RESTARTS)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                        <Button x:Name="BtnPeriodHourly" Content="Per Hour" Padding="9,3" FontSize="11" Margin="0,0,4,0" Style="{StaticResource AccentButton}" Tag="Hourly" Click="OnNetPeriodModeClick"/>
+                                        <Button x:Name="BtnPeriodDaily" Content="Per Day" Padding="9,3" FontSize="11" Margin="0,0,4,0" Tag="Daily" Click="OnNetPeriodModeClick"/>
+                                        <Button x:Name="BtnPeriodWeekly" Content="Per Week" Padding="9,3" FontSize="11" Margin="0,0,4,0" Tag="Weekly" Click="OnNetPeriodModeClick"/>
+                                        <Button x:Name="BtnPeriodMonthly" Content="Per Month" Padding="9,3" FontSize="11" Margin="0,0,8,0" Tag="Monthly" Click="OnNetPeriodModeClick"/>
+                                        <Button Content="Copy Selected" Padding="8,3" FontSize="11" Click="OnNetCopySelectedPeriodClick" ToolTip="Copy selected period summary to clipboard"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <ListView x:Name="NetPeriodHistoryListView" Height="150" SelectionChanged="OnNetPeriodRowSelectionChanged">
+                                    <ListView.View>
+                                        <GridView>
+                                            <GridViewColumn Header="PERIOD" Width="260">
+                                                <GridViewColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding PeriodLabel}" FontFamily="Consolas" FontSize="11.5" FontWeight="SemiBold"/>
+                                                    </DataTemplate>
+                                                </GridViewColumn.CellTemplate>
+                                            </GridViewColumn>
+                                            <GridViewColumn Header="DOWNLOAD" Width="120">
+                                                <GridViewColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding DownText}" FontFamily="Consolas" FontSize="11.5" Foreground="#34D399" TextAlignment="Right"/>
+                                                    </DataTemplate>
+                                                </GridViewColumn.CellTemplate>
+                                            </GridViewColumn>
+                                            <GridViewColumn Header="UPLOAD" Width="120">
+                                                <GridViewColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding UpText}" FontFamily="Consolas" FontSize="11.5" Foreground="#38BDF8" TextAlignment="Right"/>
+                                                    </DataTemplate>
+                                                </GridViewColumn.CellTemplate>
+                                            </GridViewColumn>
+                                            <GridViewColumn Header="TOTAL" Width="125">
+                                                <GridViewColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding TotalText}" FontFamily="Consolas" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" TextAlignment="Right"/>
+                                                    </DataTemplate>
+                                                </GridViewColumn.CellTemplate>
+                                            </GridViewColumn>
+                                            <GridViewColumn Header="CONNECTIONS" Width="120">
+                                                <GridViewColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding ConnectionsText}" FontFamily="Consolas" FontSize="11.5" Foreground="#FBBF24" TextAlignment="Right"/>
+                                                    </DataTemplate>
+                                                </GridViewColumn.CellTemplate>
+                                            </GridViewColumn>
+                                        </GridView>
+                                    </ListView.View>
+                                </ListView>
+
+                                <Border Background="#11141A" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="5" Padding="10,6" Margin="0,8,0,0">
+                                    <TextBlock x:Name="NetSelectedPeriodSummaryText" Text="Select any Hour, Day, Week, or Month row above to inspect its exact traffic &amp; connection count." FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap"/>
+                                </Border>
                             </StackPanel>
                         </Border>
                     </StackPanel>

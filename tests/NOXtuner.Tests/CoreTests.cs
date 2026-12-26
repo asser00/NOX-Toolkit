@@ -2544,6 +2544,101 @@ public class Phase2LiveFeatureTests
         Assert.DoesNotContain(".exe.exe", info.InitiatedBySummary, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void ProcessActivityInspector_ClassifiesStoresAndExtractsInstallerOrMediaHints()
+    {
+        Assert.Contains("Microsoft Store", ProcessActivityInspector.ClassifyStorageSource(
+            @"C:\Program Files\WindowsApps\Microsoft.MinecraftUWP_1.21\Minecraft.Windows.exe", "", "Microsoft"));
+        Assert.Contains("Steam Library", ProcessActivityInspector.ClassifyStorageSource(
+            @"D:\SteamLibrary\steamapps\common\CS2\cs2.exe", "", "Valve"));
+        Assert.Contains("Windows Service Host", ProcessActivityInspector.ClassifyStorageSource(
+            @"C:\Windows\System32\svchost.exe", "Delivery Optimization (DoSvc)", "Microsoft"));
+
+        Assert.Contains("https://cdn.example.com/update.msix",
+            ProcessActivityInspector.ExtractInstallOrMediaHintFromCommandLine(@"curl.exe -O https://cdn.example.com/update.msix"));
+        Assert.Contains("setup_v2.msi",
+            ProcessActivityInspector.ExtractInstallOrMediaHintFromCommandLine(@"msiexec.exe /i C:\Temp\setup_v2.msi /qn"));
+        Assert.Contains("WinGet",
+            ProcessActivityInspector.ExtractInstallOrMediaHintFromCommandLine(@"winget install --id Microsoft.PowerToys"));
+    }
+
+    [Fact]
+    public void NetworkPersistence_CarriesOverSessionPerAppAndHourlyDailyWeeklyMonthlyConnections()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"NOXToolkit_NetPersist_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var cfg = new NetworkMonitorConfig();
+            var t1 = new DateTime(2026, 12, 21, 14, 15, 0); // Monday
+            var t2 = new DateTime(2026, 12, 21, 15, 10, 0); // Same day, next hour
+            var t3 = new DateTime(2026, 12, 22, 10, 0, 0);  // Tuesday (same week)
+            var t4 = new DateTime(2026, 12, 28, 9, 0, 0);   // Next Monday (different week!)
+
+            using (var traffic = new NetworkTrafficService(tempDir, cfg, startBackgroundLoop: false))
+            {
+                traffic.ApplyDelta(5_000_000, 1_000_000, 2.0, t1);
+                traffic.RecordConnectionEvent(t1, 12);
+                traffic.ApplyDelta(3_000_000, 500_000, 1.0, t2);
+                traffic.RecordConnectionEvent(t2, 8);
+                traffic.ApplyDelta(4_000_000, 1_000_000, 2.0, t3);
+                traffic.RecordConnectionEvent(t3, 5);
+                traffic.ApplyDelta(2_000_000, 500_000, 1.0, t4);
+                traffic.RecordConnectionEvent(t4, 3);
+                traffic.Flush();
+            }
+
+            // Reopen from disk — Session, Peaks, Hourly, Daily, Weekly & Monthly MUST carry over!
+            using (var reloaded = new NetworkTrafficService(tempDir, cfg, startBackgroundLoop: false))
+            {
+                var snap = reloaded.GetSnapshot();
+                Assert.Equal(14_000_000L, snap.SessionDownloadBytes);
+                Assert.Equal(3_000_000L, snap.SessionUploadBytes);
+                Assert.True(snap.PeakDownloadBytesPerSec >= 3_000_000.0);
+
+                var hourly = reloaded.GetUsageByPeriod(NetworkUsagePeriod.Hourly);
+                Assert.Contains(hourly, h => h.PeriodKey == "2026-12-21 14" && h.DownloadBytes == 5_000_000L && h.ConnectionCount == 12);
+                Assert.Contains(hourly, h => h.PeriodKey == "2026-12-21 15" && h.DownloadBytes == 3_000_000L && h.ConnectionCount == 8);
+
+                var daily = reloaded.GetUsageByPeriod(NetworkUsagePeriod.Daily);
+                Assert.Contains(daily, d => d.PeriodKey == "2026-12-21" && d.DownloadBytes == 8_000_000L && d.ConnectionCount == 20);
+
+                var weekly = reloaded.GetUsageByPeriod(NetworkUsagePeriod.Weekly);
+                Assert.Contains(weekly, w => w.PeriodKey == "2026-12-21" && w.DownloadBytes == 12_000_000L && w.ConnectionCount == 25);
+                Assert.Contains(weekly, w => w.PeriodKey == "2026-12-28" && w.DownloadBytes == 2_000_000L && w.ConnectionCount == 3);
+
+                var monthly = reloaded.GetUsageByPeriod(NetworkUsagePeriod.Monthly);
+                Assert.Contains(monthly, m => m.PeriodKey == "2026-12" && m.DownloadBytes == 14_000_000L && m.ConnectionCount == 28);
+            }
+
+            // PerAppNetworkMonitor MUST persist per-app traffic & connections across close/reopen
+            var fakeOrigin = new ProcessOriginInfo(500, 12345, "brave", @"C:\Program Files\Brave\brave.exe", "Brave", "Brave", "", "User (explorer.exe)", "User Launched", ["explorer", "brave"], "");
+            using (var perApp = new PerAppNetworkMonitor(configDirectory: tempDir))
+            {
+                perApp.RecordTrafficEvent(500, 12_000_000, isUpload: false, isLoopback: false, DateTime.UtcNow, fakeOrigin);
+                perApp.RecordConnectionEvent(500, isLoopback: false, DateTime.UtcNow, fakeOrigin);
+                perApp.RecordConnectionEvent(500, isLoopback: false, DateTime.UtcNow, fakeOrigin);
+                perApp.Flush();
+            }
+
+            using (var perAppReloaded = new PerAppNetworkMonitor(configDirectory: tempDir))
+            {
+                var rows = perAppReloaded.GetSnapshot();
+                Assert.Single(rows);
+                Assert.Equal(12_000_000L, rows[0].TotalDownloadBytes);
+                Assert.Equal(2L, rows[0].ConnectionCount);
+
+                // Accumulate more traffic on top of saved totals
+                perAppReloaded.RecordTrafficEvent(500, 3_000_000, isUpload: false, isLoopback: false, DateTime.UtcNow, fakeOrigin);
+                Assert.Equal(15_000_000L, perAppReloaded.GetSnapshot()[0].TotalDownloadBytes);
+            }
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
     private sealed class MockFanTuningProvider : IGpuTuningProvider
     {
         public int ManualSetCalls { get; private set; }
