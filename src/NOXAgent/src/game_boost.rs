@@ -90,7 +90,8 @@ pub fn is_game_process(name: &str, exe_path: &str, custom_games: &[String]) -> b
 pub struct GameBoostState {
     pub active_game_pid: Option<u32>,
     pub active_game_name: Option<String>,
-    saved_priorities: HashMap<u32, u32>,
+    /// Stores (original_priority_class, creation_time_100ns) to prevent PID-reuse priority corruption on restore
+    saved_priorities: HashMap<u32, (u32, u64)>,
 }
 
 impl GameBoostState {
@@ -131,8 +132,8 @@ impl GameBoostState {
 
     fn engage(&mut self, game: &ProcessEntry, procs: &[ProcessEntry], protected_apps: &[String]) {
         let self_pid = std::process::id();
-        if let Some(old_prio) = set_process_priority(game.pid, PRIORITY_HIGH) {
-            self.saved_priorities.insert(game.pid, old_prio);
+        if let Some(saved) = set_process_priority_with_stamp(game.pid, PRIORITY_HIGH) {
+            self.saved_priorities.insert(game.pid, saved);
         }
 
         for p in procs {
@@ -145,8 +146,8 @@ impl GameBoostState {
             if p.exe_path.to_ascii_lowercase().starts_with("c:\\windows\\") {
                 continue;
             }
-            if let Some(old_prio) = set_process_priority(p.pid, PRIORITY_BELOW_NORMAL) {
-                self.saved_priorities.insert(p.pid, old_prio);
+            if let Some(saved) = set_process_priority_with_stamp(p.pid, PRIORITY_BELOW_NORMAL) {
+                self.saved_priorities.insert(p.pid, saved);
             }
         }
 
@@ -155,8 +156,8 @@ impl GameBoostState {
     }
 
     pub fn restore_all(&mut self) {
-        for (pid, orig_prio) in self.saved_priorities.drain() {
-            let _ = set_process_priority(pid, orig_prio);
+        for (pid, (orig_prio, expected_creation)) in self.saved_priorities.drain() {
+            restore_process_priority_verified(pid, orig_prio, expected_creation);
         }
         self.active_game_pid = None;
         self.active_game_name = None;
@@ -230,11 +231,12 @@ pub fn enumerate_processes() -> Vec<ProcessEntry> {
 }
 
 #[cfg(windows)]
-pub fn set_process_priority(pid: u32, priority_class: u32) -> Option<u32> {
-    use windows_sys::Win32::Foundation::CloseHandle;
+pub fn set_process_priority_with_stamp(pid: u32, priority_class: u32) -> Option<(u32, u64)> {
+    use std::mem::zeroed;
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
     use windows_sys::Win32::System::Threading::{
-        GetPriorityClass, OpenProcess, SetPriorityClass, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SET_INFORMATION,
+        GetPriorityClass, GetProcessTimes, OpenProcess, SetPriorityClass,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
     };
 
     unsafe {
@@ -246,17 +248,71 @@ pub fn set_process_priority(pid: u32, priority_class: u32) -> Option<u32> {
         if h.is_null() {
             return None;
         }
+        let mut c: FILETIME = zeroed();
+        let mut e: FILETIME = zeroed();
+        let mut k: FILETIME = zeroed();
+        let mut u: FILETIME = zeroed();
+        let stamp = if GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) != 0 {
+            ((c.dwHighDateTime as u64) << 32) | (c.dwLowDateTime as u64)
+        } else {
+            0
+        };
         let prev = GetPriorityClass(h);
         let ok = prev != 0 && SetPriorityClass(h, priority_class) != 0;
         CloseHandle(h);
-        if ok { Some(prev) } else { None }
+        if ok { Some((prev, stamp)) } else { None }
     }
+}
+
+#[cfg(windows)]
+fn restore_process_priority_verified(pid: u32, orig_prio: u32, expected_creation: u64) {
+    use std::mem::zeroed;
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, SetPriorityClass, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SET_INFORMATION,
+    };
+
+    unsafe {
+        let h = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION,
+            0,
+            pid,
+        );
+        if h.is_null() {
+            return;
+        }
+        let mut c: FILETIME = zeroed();
+        let mut e: FILETIME = zeroed();
+        let mut k: FILETIME = zeroed();
+        let mut u: FILETIME = zeroed();
+        let matches = expected_creation == 0
+            || (GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) != 0
+                && (((c.dwHighDateTime as u64) << 32) | (c.dwLowDateTime as u64)) == expected_creation);
+        if matches {
+            let _ = SetPriorityClass(h, orig_prio);
+        }
+        CloseHandle(h);
+    }
+}
+
+#[cfg(windows)]
+pub fn set_process_priority(pid: u32, priority_class: u32) -> Option<u32> {
+    set_process_priority_with_stamp(pid, priority_class).map(|(p, _)| p)
 }
 
 #[cfg(not(windows))]
 pub fn enumerate_processes() -> Vec<ProcessEntry> {
     Vec::new()
 }
+
+#[cfg(not(windows))]
+pub fn set_process_priority_with_stamp(_pid: u32, _priority_class: u32) -> Option<(u32, u64)> {
+    None
+}
+
+#[cfg(not(windows))]
+fn restore_process_priority_verified(_pid: u32, _orig_prio: u32, _expected_creation: u64) {}
 
 #[cfg(not(windows))]
 pub fn set_process_priority(_pid: u32, _priority_class: u32) -> Option<u32> {

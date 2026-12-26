@@ -275,6 +275,7 @@ public partial class MainWindow : Window
                 7 => NavDisplay,
                 8 => NavPcCare,
                 9 => NavProfiles,
+                10 => NavToolbox,
                 _ => null
             };
             if (target != null) target.IsChecked = true;
@@ -5164,6 +5165,7 @@ public partial class MainWindow : Window
     {
         try
         {
+            LblBootSummary.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
             LblBootSummary.Text = "Reading Windows boot diagnostics...";
             var summary = await Task.Run(BootTimeAnalyzerService.Analyze);
             if (!IsLoaded) return;

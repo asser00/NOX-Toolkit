@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>4.0.2</Version>
-    <InformationalVersion>4.0.2 — Deep Debug Session 2 (Midnight Rollover, Winget ANSI Parser &amp; Async UI Guards)</InformationalVersion>
+    <Version>4.0.3</Version>
+    <InformationalVersion>4.0.3 — Ultra-Deep Debug Session 3 (PID-Reuse Guard, Standalone Rust OSD &amp; Atomic Updates)</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

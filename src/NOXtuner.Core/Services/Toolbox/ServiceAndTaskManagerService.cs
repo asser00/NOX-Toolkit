@@ -176,7 +176,10 @@ public static class ServiceAndTaskManagerService
             {
                 if (ControlService(svc, SERVICE_CONTROL_STOP, out _))
                     return (true, $"Stop signal sent to service {serviceName}.");
-                return (false, $"Could not stop {serviceName} (Win32 error {Marshal.GetLastWin32Error()}).");
+                int err = Marshal.GetLastWin32Error();
+                if (err == 1062) // ERROR_SERVICE_NOT_ACTIVE
+                    return (true, $"{serviceName} is already stopped.");
+                return (false, $"Could not stop {serviceName} (Win32 error {err}).");
             }
             finally
             {

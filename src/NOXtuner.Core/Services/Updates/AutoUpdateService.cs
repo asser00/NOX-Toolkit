@@ -211,28 +211,33 @@ public static class AutoUpdateService
         string tempDir = Path.Combine(Path.GetTempPath(), "NOXToolkit_Updates");
         Directory.CreateDirectory(tempDir);
         string destPath = Path.Combine(tempDir, Path.GetFileName(check.SelectedAsset.Name));
+        string partPath = $"{destPath}.{Guid.NewGuid():N}.part";
 
         try
         {
             using var resp = await Http.GetAsync(check.SelectedAsset.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
             await using (var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
-            await using (var dst = File.Create(destPath))
+            await using (var dst = File.Create(partPath))
             {
                 await src.CopyToAsync(dst, ct).ConfigureAwait(false);
             }
 
-            if (!string.IsNullOrWhiteSpace(check.ExpectedSha256) && !VerifyFileSha256(destPath, check.ExpectedSha256))
+            if (!string.IsNullOrWhiteSpace(check.ExpectedSha256) && !VerifyFileSha256(partPath, check.ExpectedSha256))
             {
-                try { File.Delete(destPath); } catch { }
                 return (false, "SHA-256 verification failed! Aborted update for security.", null);
             }
 
+            File.Move(partPath, destPath, overwrite: true);
             return (true, $"Verified & ready: {check.SelectedAsset.Name}", destPath);
         }
         catch (Exception ex)
         {
             return (false, $"Download failed: {ex.Message}", null);
+        }
+        finally
+        {
+            try { if (File.Exists(partPath)) File.Delete(partPath); } catch { }
         }
     }
 

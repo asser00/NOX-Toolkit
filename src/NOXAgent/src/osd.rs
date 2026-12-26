@@ -153,6 +153,9 @@ pub fn run_native_osd_window(
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(hwnd, 1, 500, None);
 
+        let mut fallback_net = crate::network::NetworkTracker::new(
+            status_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(crate::config::config_dir),
+        );
         let mut msg: MSG = zeroed();
         loop {
             if !exit_event.is_null() && WaitForSingleObject(exit_event, 0) == WAIT_OBJECT_0 {
@@ -160,14 +163,37 @@ pub fn run_native_osd_window(
             }
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_TIMER {
-                    if let Ok(raw) = std::fs::read_to_string(&status_path) {
-                        if let Ok(snap) = serde_json::from_str::<AgentStatusSnapshot>(&raw) {
-                            if let Ok(mut guard) = lines_lock.lock() {
-                                *guard = format_osd_lines(&snap, use_bits);
-                            }
-                            InvalidateRect(hwnd, std::ptr::null(), 0);
+                    let fresh_snap = std::fs::metadata(&status_path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .filter(|age| age.as_secs() <= 5)
+                        .and_then(|_| std::fs::read_to_string(&status_path).ok())
+                        .and_then(|raw| serde_json::from_str::<AgentStatusSnapshot>(&raw).ok());
+
+                    let snap = fresh_snap.unwrap_or_else(|| {
+                        let sample = fallback_net.poll();
+                        let mem = crate::memory::read_memory_telemetry();
+                        AgentStatusSnapshot {
+                            version: env!("CARGO_PKG_VERSION").to_string(),
+                            pid: std::process::id(),
+                            working_set_mb: (crate::memory::self_working_set_mb() * 100.0).round() / 100.0,
+                            ram_used_pct: mem.ram_used_pct,
+                            commit_used_pct: mem.commit_used_pct,
+                            pagefile_used_pct: mem.pagefile_used_pct,
+                            down_bytes_per_sec: sample.down_bytes_per_sec,
+                            up_bytes_per_sec: sample.up_bytes_per_sec,
+                            today_total_bytes: fallback_net.stats.today_download_bytes + fallback_net.stats.today_upload_bytes,
+                            session_total_bytes: fallback_net.stats.session_download_bytes + fallback_net.stats.session_upload_bytes,
+                            active_game: None,
+                            throttled_hog_count: 0,
                         }
+                    });
+
+                    if let Ok(mut guard) = lines_lock.lock() {
+                        *guard = format_osd_lines(&snap, use_bits);
                     }
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
