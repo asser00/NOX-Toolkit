@@ -1,8 +1,9 @@
-# .NET build & publish outputs
+# .NET & Rust build / publish outputs
 bin/
 obj/
 publish/
 dist/
+target/
 
 # Visual Studio / IDE
 .vs/
