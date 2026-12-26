@@ -2334,6 +2334,27 @@ public class Phase2LiveFeatureTests
         Assert.False(visHidden);
     }
 
+    [Fact]
+    public void NetworkTrafficService_ExcludesNdisFilterInterfacesFromAllAdaptersSum()
+    {
+        // Physical Wi-Fi/Ethernet NIC (OperStatus=Up, Type=71, HW=true (0x01), Flt=false) -> INCLUDE
+        Assert.True(NetworkTrafficService.ShouldIncludeInAllAdapters(operStatus: 1, ifType: 71, flags: 0x01, hasAnyHardwareAdapter: true));
+
+        // NDIS LightWeight Filter driver (WFP, QoS, Killer Bandwidth Control: HW=false, Flt=true (0x02)) -> EXCLUDE!
+        Assert.False(NetworkTrafficService.ShouldIncludeInAllAdapters(operStatus: 1, ifType: 71, flags: 0x02, hasAnyHardwareAdapter: true));
+        Assert.False(NetworkTrafficService.ShouldIncludeInAllAdapters(operStatus: 1, ifType: 71, flags: 0x03, hasAnyHardwareAdapter: true));
+
+        // Virtual VPN / bridge adapter (HW=false, Flt=false) when real hardware NIC exists -> EXCLUDE from ALL sum so VPN packets aren't double-counted
+        Assert.False(NetworkTrafficService.ShouldIncludeInAllAdapters(operStatus: 1, ifType: 6, flags: 0x00, hasAnyHardwareAdapter: true));
+        // But in a VM with zero hardware NICs, allow non-filter adapter as fallback
+        Assert.True(NetworkTrafficService.ShouldIncludeInAllAdapters(operStatus: 1, ifType: 6, flags: 0x00, hasAnyHardwareAdapter: false));
+
+        // Loopback (24), Tunnel (131), and Down (2) -> ALWAYS EXCLUDE
+        Assert.False(NetworkTrafficService.ShouldIncludeInAllAdapters(operStatus: 1, ifType: 24, flags: 0x01, hasAnyHardwareAdapter: true));
+        Assert.False(NetworkTrafficService.ShouldIncludeInAllAdapters(operStatus: 1, ifType: 131, flags: 0x01, hasAnyHardwareAdapter: true));
+        Assert.False(NetworkTrafficService.ShouldIncludeInAllAdapters(operStatus: 2, ifType: 71, flags: 0x01, hasAnyHardwareAdapter: true));
+    }
+
     private sealed class MockFanTuningProvider : IGpuTuningProvider
     {
         public int ManualSetCalls { get; private set; }

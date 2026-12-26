@@ -1,4 +1,5 @@
 using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using NOXtuner.Core.Models;
@@ -96,8 +97,23 @@ public sealed class NetworkTrafficService : IDisposable
     {
         var list = new List<NetworkAdapterOption>
         {
-            new("ALL", "All Active Adapters", "Combined Wi-Fi + Ethernet", true)
+            new("ALL", "All Active Adapters", "Physical Wi-Fi & Ethernet (No NDIS Filter Duplication)", true)
         };
+
+        var rows = ReadAllIfRows();
+        if (rows.Count > 0)
+        {
+            foreach (var r in rows)
+            {
+                if (r.IsFilter || r.Type is IfTypeLoopback or IfTypeTunnel) continue;
+                bool isUp = r.OperStatus == IfOperStatusUp;
+                string id = r.InterfaceGuid.ToString("B").ToUpperInvariant();
+                string name = string.IsNullOrWhiteSpace(r.Alias) ? r.Description : r.Alias;
+                list.Add(new NetworkAdapterOption(id, name, r.Description, isUp));
+            }
+            return list;
+        }
+
         try
         {
             foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
@@ -317,43 +333,74 @@ public sealed class NetworkTrafficService : IDisposable
         }
     }
 
-    private static bool TryReadAdapterBytes(string adapterId, out long rx, out long tx)
+    private const uint IfOperStatusUp = 1;
+    private const uint IfTypeLoopback = 24;
+    private const uint IfTypeTunnel = 131;
+
+    internal static bool ShouldIncludeInAllAdapters(uint operStatus, uint ifType, byte flags, bool hasAnyHardwareAdapter)
+    {
+        if (operStatus != IfOperStatusUp) return false;
+        if (ifType is IfTypeLoopback or IfTypeTunnel) return false;
+
+        bool isHardware = (flags & 0x01) != 0;
+        bool isFilter = (flags & 0x02) != 0;
+        if (isFilter) return false; // Never sum NDIS LightWeight Filters (WFP, QoS, Killer LWF, etc.) — they duplicate physical NIC bytes!
+
+        return hasAnyHardwareAdapter ? isHardware : true;
+    }
+
+    internal static bool TryReadAdapterBytes(string adapterId, out long rx, out long tx)
     {
         rx = 0;
         tx = 0;
         bool all = string.IsNullOrWhiteSpace(adapterId) || adapterId.Equals("ALL", StringComparison.OrdinalIgnoreCase);
-        bool matchedAny = false;
 
-        try
+        var rows = ReadAllIfRows();
+        if (rows.Count > 0)
         {
-            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            bool hasAnyHwUp = rows.Any(r =>
+                r.OperStatus == IfOperStatusUp &&
+                r.Type is not IfTypeLoopback and not IfTypeTunnel &&
+                r.IsHardware &&
+                !r.IsFilter);
+
+            ulong totalRx = 0;
+            ulong totalTx = 0;
+            bool matchedAny = false;
+
+            foreach (var r in rows)
             {
-                if (ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
-                {
-                    continue;
-                }
                 if (all)
                 {
-                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (!ShouldIncludeInAllAdapters(r.OperStatus, r.Type, r.Flags, hasAnyHwUp)) continue;
                 }
-                else if (!ni.Id.Equals(adapterId, StringComparison.OrdinalIgnoreCase))
+                else
                 {
-                    continue;
+                    if (r.IsFilter) continue;
+                    string guidB = r.InterfaceGuid.ToString("B");
+                    string guidD = r.InterfaceGuid.ToString("D");
+                    if (!adapterId.Equals(guidB, StringComparison.OrdinalIgnoreCase) &&
+                        !adapterId.Equals(guidD, StringComparison.OrdinalIgnoreCase) &&
+                        !adapterId.Equals(r.Alias, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
                 }
 
-                try
-                {
-                    var stats = ni.GetIPStatistics();
-                    rx += stats.BytesReceived;
-                    tx += stats.BytesSent;
-                    matchedAny = true;
-                }
-                catch { }
+                totalRx += r.InOctets;
+                totalTx += r.OutOctets;
+                matchedAny = true;
+            }
+
+            if (matchedAny)
+            {
+                rx = (long)Math.Min(totalRx, (ulong)long.MaxValue);
+                tx = (long)Math.Min(totalTx, (ulong)long.MaxValue);
+                return true;
             }
         }
-        catch { }
 
-        return matchedAny;
+        return false;
     }
 
     private static string ResolveAdapterName(string adapterId)
@@ -364,15 +411,119 @@ public sealed class NetworkTrafficService : IDisposable
         }
         try
         {
-            var ni = NetworkInterface.GetAllNetworkInterfaces()
-                .FirstOrDefault(n => n.Id.Equals(adapterId, StringComparison.OrdinalIgnoreCase));
-            return ni?.Name ?? adapterId;
+            var rows = ReadAllIfRows();
+            var match = rows.FirstOrDefault(r => !r.IsFilter &&
+                (adapterId.Equals(r.InterfaceGuid.ToString("B"), StringComparison.OrdinalIgnoreCase) ||
+                 adapterId.Equals(r.InterfaceGuid.ToString("D"), StringComparison.OrdinalIgnoreCase) ||
+                 adapterId.Equals(r.Alias, StringComparison.OrdinalIgnoreCase)));
+            if (!string.IsNullOrWhiteSpace(match.Alias)) return match.Alias;
+            if (!string.IsNullOrWhiteSpace(match.Description)) return match.Description;
         }
-        catch
-        {
-            return adapterId;
-        }
+        catch { }
+        return adapterId;
     }
+
+    private readonly record struct IfRowSummary(
+        Guid InterfaceGuid,
+        string Alias,
+        string Description,
+        uint Type,
+        uint OperStatus,
+        byte Flags,
+        ulong InOctets,
+        ulong OutOctets)
+    {
+        public bool IsHardware => (Flags & 0x01) != 0;
+        public bool IsFilter => (Flags & 0x02) != 0;
+    }
+
+    private static List<IfRowSummary> ReadAllIfRows()
+    {
+        var list = new List<IfRowSummary>();
+        if (GetIfTable2(out IntPtr tablePtr) != 0 || tablePtr == IntPtr.Zero)
+        {
+            return list;
+        }
+
+        try
+        {
+            int count = Marshal.ReadInt32(tablePtr);
+            IntPtr rowPtr = IntPtr.Add(tablePtr, 8); // MIB_IF_TABLE2: ULONG NumEntries + 4-byte x64 alignment pad before MIB_IF_ROW2[0]
+            int rowSize = Marshal.SizeOf<MibIfRow2>();
+            for (int i = 0; i < count; i++)
+            {
+                var r = Marshal.PtrToStructure<MibIfRow2>(rowPtr);
+                rowPtr = IntPtr.Add(rowPtr, rowSize);
+                list.Add(new IfRowSummary(
+                    r.InterfaceGuid,
+                    r.Alias ?? string.Empty,
+                    r.Description ?? string.Empty,
+                    r.Type,
+                    r.OperStatus,
+                    r.InterfaceAndOperStatusFlags,
+                    r.InOctets,
+                    r.OutOctets));
+            }
+        }
+        catch { }
+        finally
+        {
+            FreeMibTable(tablePtr);
+        }
+        return list;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MibIfRow2
+    {
+        public ulong InterfaceLuid;
+        public uint InterfaceIndex;
+        public Guid InterfaceGuid;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 257)] public string Alias;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 257)] public string Description;
+        public uint PhysicalAddressLength;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)] public byte[] PhysicalAddress;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)] public byte[] PermanentPhysicalAddress;
+        public uint Mtu;
+        public uint Type;
+        public uint TunnelType;
+        public uint MediaType;
+        public uint PhysicalMediumType;
+        public uint AccessType;
+        public uint DirectionType;
+        public byte InterfaceAndOperStatusFlags;
+        public uint OperStatus;
+        public uint AdminStatus;
+        public uint MediaConnectState;
+        public Guid NetworkGuid;
+        public uint ConnectionType;
+        public ulong TransmitLinkSpeed;
+        public ulong ReceiveLinkSpeed;
+        public ulong InOctets;
+        public ulong InUcastPkts;
+        public ulong InNUcastPkts;
+        public ulong InDiscards;
+        public ulong InErrors;
+        public ulong InUnknownProtos;
+        public ulong InUcastOctets;
+        public ulong InMulticastOctets;
+        public ulong InBroadcastOctets;
+        public ulong OutOctets;
+        public ulong OutUcastPkts;
+        public ulong OutNUcastPkts;
+        public ulong OutDiscards;
+        public ulong OutErrors;
+        public ulong OutUcastOctets;
+        public ulong OutMulticastOctets;
+        public ulong OutBroadcastOctets;
+        public ulong OutQLen;
+    }
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetIfTable2(out IntPtr table);
+
+    [DllImport("iphlpapi.dll")]
+    private static extern void FreeMibTable(IntPtr ptr);
 
     private void ResetBaselinesUnlocked()
     {

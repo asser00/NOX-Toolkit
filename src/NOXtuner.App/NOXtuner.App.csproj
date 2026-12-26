@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>2.4.0</Version>
-    <InformationalVersion>2.4.0 — Pro Sidebar UI Overhaul, Taskbar Network Monitor &amp; Ultra-Light Tray</InformationalVersion>
+    <Version>2.4.1</Version>
+    <InformationalVersion>2.4.1 — Exact GetIfTable2 Network Accuracy &amp; Dark Text Fix</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

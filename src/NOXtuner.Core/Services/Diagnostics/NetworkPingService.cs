@@ -64,22 +64,9 @@ public sealed class NetworkPingService : IDisposable
     {
         try
         {
-            long rx = 0, tx = 0;
-            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            if (!NetworkTrafficService.TryReadAdapterBytes("ALL", out long rx, out long tx))
             {
-                if (ni.OperationalStatus != OperationalStatus.Up ||
-                    ni.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
-                    ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel)
-                {
-                    continue;
-                }
-                try
-                {
-                    var stats = ni.GetIPStatistics();
-                    rx += stats.BytesReceived;
-                    tx += stats.BytesSent;
-                }
-                catch { }
+                return;
             }
 
             lock (_throughputLock)

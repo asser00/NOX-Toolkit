@@ -92,7 +92,7 @@
             </Border>
 
             <!-- Content Pages (Tab strip hidden — controlled cleanly by the Left Sidebar) -->
-            <TabControl x:Name="MainTabs" Grid.Column="1" Background="Transparent" BorderThickness="0" Padding="18,6,18,14" SelectionChanged="OnMainTabSelectionChanged">
+            <TabControl x:Name="MainTabs" Grid.Column="1" Background="Transparent" Foreground="{StaticResource TextPrimary}" BorderThickness="0" Padding="18,6,18,14" SelectionChanged="OnMainTabSelectionChanged">
                 <TabControl.ItemContainerStyle>
                     <Style TargetType="TabItem">
                         <Setter Property="Visibility" Value="Collapsed"/>
@@ -481,7 +481,7 @@
                             <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14,11" Margin="6,0,0,0">
                                 <StackPanel>
                                     <TextBlock Text="MONTHLY &amp; ALL-TIME" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMuted}"/>
-                                    <TextBlock x:Name="NetKpiMonthText" Text="0 B" FontSize="20" FontWeight="Bold" FontFamily="Consolas" Margin="0,4,0,2"/>
+                                    <TextBlock x:Name="NetKpiMonthText" Text="0 B" FontSize="20" FontWeight="Bold" FontFamily="Consolas" Foreground="{StaticResource TextPrimary}" Margin="0,4,0,2"/>
                                     <TextBlock x:Name="NetKpiAllTimeText" Text="All-Time: 0 B  |  Ping: ---" FontFamily="Consolas" FontSize="10.5" Foreground="{StaticResource TextMuted}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
                             </Border>
@@ -546,10 +546,10 @@
                                 <ListView x:Name="PerAppNetworkListView" Height="215" SelectionChanged="OnPerAppNetworkSelectionChanged" GridViewColumnHeader.Click="OnNetColumnHeaderClick">
                                     <ListView.View>
                                         <GridView>
-                                            <GridViewColumn Header="APP / SERVICE" Width="235">
+                                            <GridViewColumn Header="APP / SERVICE" Width="260">
                                                 <GridViewColumn.CellTemplate>
                                                     <DataTemplate>
-                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" ToolTip="{Binding DisplayName}">
                                                             <TextBlock Text="{Binding StatusBadge}" FontFamily="Consolas" FontSize="10" FontWeight="Bold" Foreground="{Binding StatusBadgeBrush}" Margin="0,0,4,0" VerticalAlignment="Center"/>
                                                             <TextBlock Text="{Binding DisplayName}" FontFamily="Consolas" FontSize="11.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                                         </StackPanel>
@@ -577,10 +577,10 @@
                                                     </DataTemplate>
                                                 </GridViewColumn.CellTemplate>
                                             </GridViewColumn>
-                                            <GridViewColumn Header="INITIATED BY (ORIGIN)" Width="265">
+                                            <GridViewColumn Header="INITIATED BY (ORIGIN)" Width="280">
                                                 <GridViewColumn.CellTemplate>
                                                     <DataTemplate>
-                                                        <TextBlock Text="{Binding InitiatedBy}" FontFamily="Consolas" FontSize="11" Foreground="#B4BECA" TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Text="{Binding InitiatedBy}" FontFamily="Consolas" FontSize="11" Foreground="#B4BECA" TextTrimming="CharacterEllipsis" ToolTip="{Binding InitiatedBy}"/>
                                                     </DataTemplate>
                                                 </GridViewColumn.CellTemplate>
                                             </GridViewColumn>
