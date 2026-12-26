@@ -1980,8 +1980,10 @@
                             <WrapPanel Margin="0,12,0,0">
                                 <Button Content="Open Config &amp; Benchmarks Folder" Margin="0,0,8,6" Click="OnOpenConfigFolderClick"/>
                                 <Button Content="Export Bundle (.json)" Margin="0,0,8,6" Click="OnExportBundleClick"/>
-                                <Button Content="Import Bundle (.json)" Margin="0,0,0,6" Click="OnImportBundleClick"/>
+                                <Button Content="Import Bundle (.json)" Margin="0,0,8,6" Click="OnImportBundleClick"/>
+                                <Button x:Name="BtnCheckUpdates" Content="Check for Updates" Style="{StaticResource AccentButton}" Margin="0,0,0,6" Click="OnCheckForUpdatesClick" ToolTip="Check GitHub Releases for a newer version, verify SHA-256 checksum, and download the ~1 MB Patch or Setup EXE."/>
                             </WrapPanel>
+                            <TextBlock x:Name="LblUpdateStatus" Text="" FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Border>
                 </Grid>

@@ -121,6 +121,10 @@ jobs:
         with:
           path: release-artifacts
           merge-multiple: true
+      - name: Generate SHA256SUMS.txt for Auto-Updater Verification
+        run: |
+          cd release-artifacts
+          sha256sum * > SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:

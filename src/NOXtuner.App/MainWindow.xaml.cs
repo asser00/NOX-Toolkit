@@ -14,6 +14,7 @@ using NOXtuner.Core.Services.PcCare;
 using NOXtuner.Core.Services.Profiles;
 using NOXtuner.Core.Services.SystemControl;
 using NOXtuner.Core.Services.Tuning;
+using NOXtuner.Core.Services.Updates;
 using WpfColor = System.Windows.Media.Color;
 using WpfColorConverter = System.Windows.Media.ColorConverter;
 using WpfMouseEventArgs = System.Windows.Input.MouseEventArgs;
@@ -5010,6 +5011,56 @@ public partial class MainWindow : Window
             {
                 ApplyTooltipsRecursive(dep, byContent);
             }
+        }
+    }
+
+    private async void OnCheckForUpdatesClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            BtnCheckUpdates.IsEnabled = false;
+            LblUpdateStatus.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+            LblUpdateStatus.Text = "Checking GitHub Releases...";
+
+            var ver = typeof(MainWindow).Assembly.GetName().Version;
+            string current = ver != null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "3.1.0";
+            string appDir = AppContext.BaseDirectory;
+
+            var check = await AutoUpdateService.CheckForUpdateAsync(current, appDir);
+            LblUpdateStatus.Text = check.Message;
+
+            if (!check.UpdateAvailable || check.SelectedAsset == null)
+            {
+                LblUpdateStatus.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
+                return;
+            }
+
+            var answer = System.Windows.MessageBox.Show(
+                $"{check.Message}\n\nDownload {(check.ExpectedSha256 != null ? "(with SHA-256 verification) " : "")}and launch {check.SelectedAsset.Name} now?",
+                "NOX Toolkit — Update Available",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Information);
+
+            if (answer != MessageBoxResult.Yes) return;
+
+            LblUpdateStatus.Text = $"Downloading {check.SelectedAsset.Name}...";
+            var (ok, dlMsg, path) = await AutoUpdateService.DownloadAndVerifyAsync(check);
+            LblUpdateStatus.Text = dlMsg;
+            LblUpdateStatus.Foreground = (System.Windows.Media.Brush)FindResource(ok ? "GoodBrush" : "DangerBrush");
+
+            if (ok && path != null)
+            {
+                AutoUpdateService.LaunchInstaller(path);
+            }
+        }
+        catch (Exception ex)
+        {
+            LblUpdateStatus.Text = $"Update check error: {ex.Message}";
+            LblUpdateStatus.Foreground = (System.Windows.Media.Brush)FindResource("DangerBrush");
+        }
+        finally
+        {
+            BtnCheckUpdates.IsEnabled = true;
         }
     }
 
