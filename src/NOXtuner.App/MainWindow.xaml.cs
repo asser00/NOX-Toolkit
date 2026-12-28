@@ -12,6 +12,7 @@ using NOXtuner.Core.Services.Diagnostics;
 using NOXtuner.Core.Services.FrameTiming;
 using NOXtuner.Core.Services.PcCare;
 using NOXtuner.Core.Services.Profiles;
+using NOXtuner.Core.Services.Security;
 using NOXtuner.Core.Services.SystemControl;
 using NOXtuner.Core.Services.Toolbox;
 using NOXtuner.Core.Services.Tuning;
@@ -218,6 +219,7 @@ public partial class MainWindow : Window
         RefreshHealthUi();
         RefreshThermalGuardUi();
         RefreshScheduleUi();
+        LoadFeatureManagerUi();
         AttachButtonTooltips();
         RefreshBenchmarkListUi();
         RefreshTopRamUi();
@@ -5041,23 +5043,9 @@ public partial class MainWindow : Window
                 return;
             }
 
-            var answer = System.Windows.MessageBox.Show(
-                $"{check.Message}\n\nDownload {(check.ExpectedSha256 != null ? "(with SHA-256 verification) " : "")}and launch {check.SelectedAsset.Name} now?",
-                "NOX Toolkit — Update Available",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Information);
-
-            if (answer != MessageBoxResult.Yes) return;
-
-            LblUpdateStatus.Text = $"Downloading {check.SelectedAsset.Name}...";
-            var (ok, dlMsg, path) = await AutoUpdateService.DownloadAndVerifyAsync(check);
-            LblUpdateStatus.Text = dlMsg;
-            LblUpdateStatus.Foreground = (System.Windows.Media.Brush)FindResource(ok ? "GoodBrush" : "DangerBrush");
-
-            if (ok && path != null)
-            {
-                AutoUpdateService.LaunchInstaller(path);
-            }
+            LblUpdateStatus.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
+            var dlg = new UpdateDialogWindow(check) { Owner = this };
+            dlg.ShowDialog();
         }
         catch (Exception ex)
         {
@@ -5285,6 +5273,189 @@ public partial class MainWindow : Window
             string preview = item.Text.Replace("\r", " ").Replace("\n", " ");
             if (preview.Length > 90) preview = preview[..90] + "...";
             ToolboxClipboardListBox.Items.Add($"{(item.IsPinned ? "[PIN] " : "")}{preview}");
+        }
+    }
+
+    private void LoadFeatureManagerUi()
+    {
+        using var _ = SuppressEvents();
+        var f = _profiles.Settings.Features ??= new FeatureFlagsConfig();
+        ChkFeatureEtwFps.IsChecked = f.EnableEtwFpsMonitor;
+        ChkFeaturePerAppNet.IsChecked = f.EnablePerAppNetworkEtw;
+        ChkFeatureAutoUpdate.IsChecked = f.EnableAutoUpdateCheckOnStartup;
+        ChkFeatureSelfTrim.IsChecked = f.EnableAutoSelfRamTrim;
+    }
+
+    private void OnFeatureManagerChanged(object sender, RoutedEventArgs e)
+    {
+        if (IsSuppressed) return;
+        var f = _profiles.Settings.Features ??= new FeatureFlagsConfig();
+        f.EnableEtwFpsMonitor = ChkFeatureEtwFps.IsChecked == true;
+        f.EnablePerAppNetworkEtw = ChkFeaturePerAppNet.IsChecked == true;
+        f.EnableAutoUpdateCheckOnStartup = ChkFeatureAutoUpdate.IsChecked == true;
+        f.EnableAutoSelfRamTrim = ChkFeatureSelfTrim.IsChecked == true;
+        _profiles.Save();
+
+        // Apply Per-App Network ETW toggle live to free/reclaim RAM immediately
+        if (f.EnablePerAppNetworkEtw && _profiles.Settings.Network.TrackPerAppInBackground)
+        {
+            _perAppNetwork.Start();
+        }
+        else if (!f.EnablePerAppNetworkEtw)
+        {
+            _perAppNetwork.Pause();
+        }
+
+        LblStartupTaskStatus.Text = "Feature Manager settings saved (ETW FPS toggle takes full effect on next restart).";
+    }
+
+    private void OnCreateBrandNewProfileClick(object sender, RoutedEventArgs e)
+    {
+        string template = (ComboNewProfileTemplate.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "stock";
+        string requestedName = TxtProfileName.Text.Trim();
+        if (string.IsNullOrWhiteSpace(requestedName) || requestedName.Equals("Default", StringComparison.OrdinalIgnoreCase))
+        {
+            requestedName = template switch
+            {
+                "gaming" => "Competitive Gaming",
+                "silent" => "Silent Battery",
+                "work" => "Work Creator",
+                _ => "Custom Profile"
+            };
+        }
+
+        // Ensure unique name so we create a brand-new profile instead of clobbering an existing one
+        string finalName = requestedName;
+        int suffix = 2;
+        while (_profiles.Settings.Profiles.Any(p => p.Name.Equals(finalName, StringComparison.OrdinalIgnoreCase)))
+        {
+            finalName = $"{requestedName} {suffix++}";
+        }
+
+        var profile = new AppProfile
+        {
+            Name = finalName,
+            AutoAttachProcessName = TxtAutoProcess.Text.Trim(),
+            Osd = new OsdConfig(),
+            Tuning = new GpuTuningConfig()
+        };
+
+        switch (template)
+        {
+            case "gaming":
+                profile.Osd.PerformanceMode = OsdPerformanceMode.Balanced;
+                profile.System.ApplyCpuCapOnSwitch = true;
+                profile.System.TargetCpuCapPercent = 100;
+                break;
+            case "silent":
+                profile.Osd.PerformanceMode = OsdPerformanceMode.Light;
+                profile.Osd.ShowFrameTimeGraph = false;
+                profile.System.ApplyCpuCapOnSwitch = true;
+                profile.System.TargetCpuCapPercent = 50;
+                break;
+            case "work":
+                profile.Osd.PerformanceMode = OsdPerformanceMode.Light;
+                profile.System.ApplyCpuCapOnSwitch = true;
+                profile.System.TargetCpuCapPercent = 85;
+                break;
+        }
+
+        _profiles.CreateOrUpdate(profile);
+        LoadActiveProfileIntoUi();
+        TxtProfileName.Text = finalName;
+        LblStartupTaskStatus.Text = $"Created & activated brand-new profile '{finalName}'.";
+    }
+
+    private void OnToolboxBrowseScanFileClick(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Select an Executable or DLL to Scan",
+            Filter = "Programs & Libraries (*.exe;*.dll;*.sys)|*.exe;*.dll;*.sys|All Files (*.*)|*.*"
+        };
+        if (dlg.ShowDialog(this) == true)
+        {
+            TxtSecurityScanPath.Text = dlg.FileName;
+        }
+    }
+
+    private async void OnToolboxOfflineScanFileClick(object sender, RoutedEventArgs e)
+    {
+        string path = TxtSecurityScanPath.Text.Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            ToolboxSecurityResultBox.Text = "Please enter or browse a valid .exe or .dll file path first.";
+            return;
+        }
+        try
+        {
+            BtnToolboxOfflineScan.IsEnabled = false;
+            ToolboxSecurityResultBox.Text = $"Running offline PE/DLL static analysis on {System.IO.Path.GetFileName(path)}...";
+            var report = await Task.Run(() => FileThreatScannerService.AnalyzeFileOffline(path));
+            if (!IsLoaded) return;
+            ToolboxSecurityResultBox.Text = $"OFFLINE PE/DLL SCAN — {System.IO.Path.GetFileName(path)}\n{report.FormattedSummary}";
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded) ToolboxSecurityResultBox.Text = $"Offline scan error: {ex.Message}";
+        }
+        finally
+        {
+            if (IsLoaded) BtnToolboxOfflineScan.IsEnabled = true;
+        }
+    }
+
+    private async void OnToolboxDefenderScanFileClick(object sender, RoutedEventArgs e)
+    {
+        string path = TxtSecurityScanPath.Text.Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            ToolboxSecurityResultBox.Text = "Please enter or browse a valid file path first.";
+            return;
+        }
+        try
+        {
+            BtnToolboxDefenderScan.IsEnabled = false;
+            ToolboxSecurityResultBox.Text = $"Running Windows Defender offline scan on {System.IO.Path.GetFileName(path)}...";
+            var res = await FileThreatScannerService.RunWindowsDefenderOfflineScanAsync(path);
+            if (!IsLoaded) return;
+            ToolboxSecurityResultBox.Text = res.Summary;
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded) ToolboxSecurityResultBox.Text = $"Defender scan error: {ex.Message}";
+        }
+        finally
+        {
+            if (IsLoaded) BtnToolboxDefenderScan.IsEnabled = true;
+        }
+    }
+
+    private async void OnToolboxOnlineHashFileClick(object sender, RoutedEventArgs e)
+    {
+        string path = TxtSecurityScanPath.Text.Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            ToolboxSecurityResultBox.Text = "Please enter or browse a valid file path first.";
+            return;
+        }
+        try
+        {
+            BtnToolboxOnlineHash.IsEnabled = false;
+            ToolboxSecurityResultBox.Text = "Computing SHA-256 and checking MalwareBazaar + VirusTotal (hash-only)...";
+            string sha = await Task.Run(() => AutoUpdateService.ComputeFileSha256(path));
+            var res = await FileThreatScannerService.QueryMalwareBazaarHashAsync(sha);
+            if (!IsLoaded) return;
+            ToolboxSecurityResultBox.Text = $"{res.Summary}\nSHA-256: {sha}\nVirusTotal: {res.VirusTotalUrl}";
+            try { Process.Start(new ProcessStartInfo(res.VirusTotalUrl) { UseShellExecute = true }); } catch { }
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded) ToolboxSecurityResultBox.Text = $"Online hash check error: {ex.Message}";
+        }
+        finally
+        {
+            if (IsLoaded) BtnToolboxOnlineHash.IsEnabled = true;
         }
     }
 

@@ -52,6 +52,13 @@ public sealed class GameBoosterService : IDisposable
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint ProcessSetInformationAccess = 0x0200;
     private const int ProcessPowerThrottlingInfoClass = 4;
+    private const int ProcessMemoryPriorityInfoClass = 0;
+    private const int ProcessIoPriorityInfoClass = 33;
+    private const uint MemoryPriorityVeryLow = 1;
+    private const uint MemoryPriorityNormal = 5;
+    private const int IoPriorityVeryLow = 0;
+    private const int IoPriorityNormal = 2;
+    private const int IoPriorityHigh = 3;
     private const uint ProcessPowerThrottlingCurrentVersion = 1;
     private const uint ProcessPowerThrottlingExecutionSpeed = 0x1;
     private const uint MonitorDefaultToNearest = 2;
@@ -564,10 +571,11 @@ public sealed class GameBoosterService : IDisposable
                 }
 
                 savedGameEco = SetProcessEcoQosVerified(gamePid, gameCreationFt, enableEcoMode: false);
+                SetProcessMemoryAndIoPriority(gamePid, MemoryPriorityNormal, IoPriorityHigh);
                 savedGameOrigPrio = prioSet ? origPrio : null;
                 if (prioSet || origPrio is ProcessPriorityClass.High or ProcessPriorityClass.RealTime)
                 {
-                    notes.Add("High Priority");
+                    notes.Add("High CPU+I/O Priority");
                 }
             }
             catch
@@ -720,6 +728,7 @@ public sealed class GameBoosterService : IDisposable
                     catch { }
 
                     bool ecoSet = SetProcessEcoQosVerified(pid, bgCreationFt, enableEcoMode: true);
+                    SetProcessMemoryAndIoPriority(pid, MemoryPriorityVeryLow, IoPriorityVeryLow);
                     if (modifiedPrio || ecoSet)
                     {
                         _throttledBackground[pid] = new SavedProcessState(bgCreationFt, modifiedPrio ? origPrio : null, ecoSet);
@@ -957,6 +966,12 @@ public sealed class GameBoosterService : IDisposable
             {
                 _ = ResetProcessEcoQosVerified(pid, state.CreationFileTime);
             }
+
+            // Restore Memory & I/O priority back to Normal on verified PID
+            if (TryGetProcessStartFileTime(pid, out long verifyIoFt) && verifyIoFt == state.CreationFileTime)
+            {
+                SetProcessMemoryAndIoPriority(pid, MemoryPriorityNormal, IoPriorityNormal);
+            }
         }
         catch
         {
@@ -1153,6 +1168,30 @@ public sealed class GameBoosterService : IDisposable
         }
     }
 
+    private static void SetProcessMemoryAndIoPriority(int pid, uint memoryPriority, int ioPriority)
+    {
+        if (pid <= 4) return;
+        IntPtr handle = OpenProcess(ProcessSetInformationAccess, false, pid);
+        if (handle == IntPtr.Zero) return;
+        try
+        {
+            var memInfo = new MemoryPriorityInformation { MemoryPriority = memoryPriority };
+            _ = SetProcessMemoryPriority(handle, ProcessMemoryPriorityInfoClass, ref memInfo, Marshal.SizeOf<MemoryPriorityInformation>());
+            _ = NtSetInformationProcess(handle, ProcessIoPriorityInfoClass, ref ioPriority, sizeof(int));
+        }
+        catch { }
+        finally
+        {
+            _ = CloseHandle(handle);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryPriorityInformation
+    {
+        public uint MemoryPriority;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct ProcessPowerThrottlingState
     {
@@ -1197,6 +1236,13 @@ public sealed class GameBoosterService : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetProcessInformation(IntPtr hProcess, int processInformationClass, ref ProcessPowerThrottlingState processInformation, int processInformationSize);
+
+    [DllImport("kernel32.dll", EntryPoint = "SetProcessInformation", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetProcessMemoryPriority(IntPtr hProcess, int processInformationClass, ref MemoryPriorityInformation processInformation, int processInformationSize);
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtSetInformationProcess(IntPtr processHandle, int processInformationClass, ref int processInformation, int processInformationLength);
 
     [DllImport("winmm.dll")]
     private static extern uint timeBeginPeriod(uint uPeriod);

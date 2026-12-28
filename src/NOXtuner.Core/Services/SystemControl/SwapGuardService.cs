@@ -307,22 +307,46 @@ public static class SwapGuardService
 
     /// <summary>
     /// Swap-Safe Kernel Purge (safe while gaming and on auto-trim):
-    /// 1) Physical Page Combining (merges identical RAM pages safely without paging anything to disk)
-    /// 2) 2-Pass Standby List Purge (Low-Priority Standby → Full Standby → 2nd Standby cleanup)
-    /// Never dumps modified pages or active working sets into pagefile.sys.
+    /// 1) Trims idle non-protected background working sets so pages actually become reclaimable
+    /// 2) Physical Page Combining (merges identical RAM pages safely without paging anything to disk)
+    /// 3) 2-Pass Standby List Purge (Low-Priority Standby → Full Standby → 2nd Standby cleanup)
+    /// Never dumps modified pages or active game working sets into pagefile.sys.
     /// </summary>
     public static KernelMemoryPurgeResult RunSmartSwapPurge() =>
-        RunKernelPurgeInternal(flushFileCache: false, flushModifiedList: false, combineMemoryLists: true, purgeStandbyList: true);
+        RunSmartSwapPurge(0, null);
+
+    public static KernelMemoryPurgeResult RunSmartSwapPurge(int excludePid, ISet<string>? excludedProcessNames = null) =>
+        RunKernelPurgeInternal(
+            trimIdleWorkingSets: true,
+            excludePid: excludePid,
+            excludedProcessNames: excludedProcessNames,
+            flushFileCache: false,
+            flushModifiedList: false,
+            combineMemoryLists: true,
+            purgeStandbyList: true);
 
     /// <summary>
     /// Manual Deep Kernel Clean (McRamCleaner-grade — manual button only, never auto-triggered in games):
-    /// Flushes System File Cache, flushes Modified Page List, combines identical physical pages,
-    /// and runs a 2-pass Standby List purge.
+    /// Trims all idle background working sets, flushes System File Cache, flushes Modified Page List,
+    /// combines identical physical pages, and runs a 2-pass Standby List purge.
     /// </summary>
     public static KernelMemoryPurgeResult RunDeepKernelClean() =>
-        RunKernelPurgeInternal(flushFileCache: true, flushModifiedList: true, combineMemoryLists: true, purgeStandbyList: true);
+        RunDeepKernelClean(0, null);
+
+    public static KernelMemoryPurgeResult RunDeepKernelClean(int excludePid, ISet<string>? excludedProcessNames = null) =>
+        RunKernelPurgeInternal(
+            trimIdleWorkingSets: true,
+            excludePid: excludePid,
+            excludedProcessNames: excludedProcessNames,
+            flushFileCache: true,
+            flushModifiedList: true,
+            combineMemoryLists: true,
+            purgeStandbyList: true);
 
     private static KernelMemoryPurgeResult RunKernelPurgeInternal(
+        bool trimIdleWorkingSets,
+        int excludePid,
+        ISet<string>? excludedProcessNames,
         bool flushFileCache,
         bool flushModifiedList,
         bool combineMemoryLists,
@@ -339,7 +363,17 @@ public static class SwapGuardService
         TryEnablePrivilege(SeIncreaseQuotaPrivilege);
         TryEnablePrivilege(SeDebugPrivilege);
 
+        var beforeSnap = ReadLiveSnapshot();
         ulong beforeStandby = ReadStandbyListBytes();
+
+        double trimmedProcessMb = 0;
+        int trimmedCount = 0;
+        if (trimIdleWorkingSets)
+        {
+            var trim = MemoryOptimizerService.TrimBackgroundProcesses(excludePid, excludedProcessNames);
+            trimmedProcessMb = trim.ProcessDeltaMb;
+            trimmedCount = trim.TrimmedProcesses;
+        }
 
         bool fileCacheFlushed = false;
         bool modifiedFlushed = false;
@@ -380,7 +414,7 @@ public static class SwapGuardService
                 standbyPurged = true;
             }
 
-            // 2nd pass clears any pages moved to Standby by page combining / modified flush
+            // 2nd pass clears any pages moved to Standby by working-set trim / page combining / modified flush
             int standbyCmd2 = MemoryPurgeStandbyList;
             if (NtSetSystemInformation(SystemMemoryListInformation, ref standbyCmd2, sizeof(int)) == 0)
             {
@@ -388,17 +422,23 @@ public static class SwapGuardService
             }
         }
 
+        var afterSnap = ReadLiveSnapshot();
         ulong afterStandby = ReadStandbyListBytes();
         double standbyFreedMb = beforeStandby > afterStandby ? (beforeStandby - afterStandby) / BytesPerMb : 0.0;
+        double physReclaimedMb = afterSnap.AvailablePhysicalBytes > beforeSnap.AvailablePhysicalBytes
+            ? (afterSnap.AvailablePhysicalBytes - beforeSnap.AvailablePhysicalBytes) / BytesPerMb
+            : 0.0;
         double combinedMb = (pagesCombined * (ulong)Environment.SystemPageSize) / BytesPerMb;
 
-        var parts = new List<string>(4);
+        var parts = new List<string>(5);
+        if (physReclaimedMb >= 1.0) parts.Add($"Physical RAM +{physReclaimedMb:F0} MB free");
+        if (trimmedCount > 0) parts.Add($"Trimmed {trimmedCount} apps ({trimmedProcessMb:F0} MB)");
         if (standbyPurged) parts.Add($"Standby ~{standbyFreedMb:F0} MB");
-        if (pagesCombined > 0) parts.Add($"Combined {combinedMb:F1} MB ({pagesCombined:N0} pages)");
+        if (pagesCombined > 0) parts.Add($"Combined {combinedMb:F1} MB");
         if (fileCacheFlushed) parts.Add("File Cache flushed");
         if (modifiedFlushed) parts.Add("Modified List flushed");
 
-        bool anyOk = standbyPurged || pagesCombined > 0 || fileCacheFlushed || modifiedFlushed;
+        bool anyOk = standbyPurged || pagesCombined > 0 || fileCacheFlushed || modifiedFlushed || trimmedCount > 0;
         string summary = anyOk
             ? $"{(flushFileCache ? "Deep Kernel Clean" : "Swap-Safe Purge")}: {string.Join("  •  ", parts)}."
             : "Kernel purge completed with no reclaimable pages.";
@@ -410,7 +450,7 @@ public static class SwapGuardService
             modifiedFlushed,
             pagesCombined,
             combinedMb,
-            standbyFreedMb,
+            Math.Max(standbyFreedMb, physReclaimedMb),
             summary);
     }
 

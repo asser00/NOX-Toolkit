@@ -15,7 +15,9 @@ public sealed record UpdateCheckResult(
     ReleaseAssetInfo? SelectedAsset,
     string? ExpectedSha256,
     bool IsTinyPatch,
-    string Message);
+    string Message,
+    string ReleaseName = "",
+    string ReleaseNotes = "");
 
 /// <summary>
 /// Stage 3 (v3.1.0) — Built-In 1-Click Auto-Updater.
@@ -144,6 +146,8 @@ public static class AutoUpdateService
             var root = doc.RootElement;
 
             string tag = root.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() ?? currentVersion : currentVersion;
+            string releaseName = root.TryGetProperty("name", out var nameEl) ? nameEl.GetString() ?? tag : tag;
+            string releaseNotes = root.TryGetProperty("body", out var bodyEl) ? bodyEl.GetString() ?? string.Empty : string.Empty;
             string htmlUrl = root.TryGetProperty("html_url", out var urlEl) ? urlEl.GetString() ?? string.Empty : string.Empty;
 
             var assets = new List<ReleaseAssetInfo>();
@@ -182,7 +186,10 @@ public static class AutoUpdateService
                 ? $"Update available: {tag} ({(isPatch ? "Tiny Patch" : "Full Setup")} — {(selected != null ? $"{selected.SizeBytes / 1_000_000.0:F1} MB" : "GitHub Release")})."
                 : $"You are up to date ({currentVersion}).";
 
-            return new UpdateCheckResult(hasNewer, currentVersion, tag, htmlUrl, selected, expectedHash, isPatch, msg);
+            return new UpdateCheckResult(
+                hasNewer, currentVersion, tag, htmlUrl, selected, expectedHash, isPatch, msg,
+                releaseName,
+                string.IsNullOrWhiteSpace(releaseNotes) ? "See GitHub Release for full changelog." : releaseNotes.Trim());
         }
         catch (Exception ex)
         {

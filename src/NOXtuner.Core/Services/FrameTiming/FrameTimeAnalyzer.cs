@@ -55,9 +55,9 @@ public sealed class FrameTimeAnalyzer
             if (_lastTimestampMs >= 0)
             {
                 double delta = timestampMs - _lastTimestampMs;
-                if (delta <= 0.2)
+                if (delta <= 0.8)
                 {
-                    // Ignore duplicate or out-of-order ETW events without advancing baseline or staleness
+                    // Ignore duplicate DXGI+DxgKrnl paired events for the same frame (still supports up to 1,250 FPS)
                     return;
                 }
                 if (delta < 2000.0)

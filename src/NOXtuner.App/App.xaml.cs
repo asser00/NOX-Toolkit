@@ -102,7 +102,10 @@ public partial class App : System.Windows.Application
         _profiles = new ProfileManager(_store);
         _hardware = new HardwareTelemetryService(deferHeavyInit: true);
         _etw = new EtwFrameRateMonitor();
-        _etw.Start();
+        if (_profiles.Settings.Features.EnableEtwFpsMonitor)
+        {
+            _etw.Start();
+        }
         _ping = new NetworkPingService();
         _networkTraffic = new NetworkTrafficService(_store.ConfigDirectory, _profiles.Settings.Network);
         _networkTraffic.DailyCapExceeded += (todayBytes, capGb) =>
@@ -124,7 +127,7 @@ public partial class App : System.Windows.Application
         {
             ExcludeLocalhost = _profiles.Settings.Network.ExcludeLocalhost
         };
-        if (_profiles.Settings.Network.TrackPerAppInBackground)
+        if (_profiles.Settings.Network.TrackPerAppInBackground && _profiles.Settings.Features.EnablePerAppNetworkEtw)
         {
             _perAppNetwork.Start();
         }
@@ -306,6 +309,29 @@ public partial class App : System.Windows.Application
                 Interlocked.Exchange(ref _lastSelfTrimUtcTicks, DateTime.UtcNow.Ticks);
             }
         });
+
+        // Optional silent background check for GitHub updates (shows What's New dialog if newer)
+        if (_profiles.Settings.Features.EnableAutoUpdateCheckOnStartup)
+        {
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(6000);
+                if (_exiting) return;
+                var ver = typeof(App).Assembly.GetName().Version;
+                string current = ver != null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "4.1.0";
+                var check = await NOXtuner.Core.Services.Updates.AutoUpdateService.CheckForUpdateAsync(current, AppContext.BaseDirectory);
+                if (!_exiting && check.UpdateAvailable && check.SelectedAsset != null)
+                {
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        if (_exiting) return;
+                        var dlg = new UpdateDialogWindow(check);
+                        if (_mainWindow != null && _mainWindow.IsVisible) dlg.Owner = _mainWindow;
+                        dlg.Show();
+                    });
+                }
+            });
+        }
     }
 
     private void SetTaskbarMonitorVisible(bool visible)
@@ -623,10 +649,13 @@ public partial class App : System.Windows.Application
                     }
                 }
 
-                // Periodic self-trim while hidden/minimized to keep footprint near ~15–25 MB
+                // Periodic self-trim while hidden/minimized (keep ~15–25 MB) OR while visible if RAM > 110 MB (prevent 250 MB bloat)
                 bool hiddenNow = _mainWindow == null || !_mainWindow.IsVisible || _mainWindow.WindowState == WindowState.Minimized;
                 long lastSelfTrimTicks = Interlocked.Read(ref _lastSelfTrimUtcTicks);
-                if (hiddenNow && !nowUltraLean && (snapshot.TimestampUtc - new DateTime(lastSelfTrimTicks, DateTimeKind.Utc)).TotalSeconds >= 60.0)
+                double secsSinceTrim = (snapshot.TimestampUtc - new DateTime(lastSelfTrimTicks, DateTimeKind.Utc)).TotalSeconds;
+                bool overVisibleBudget = !hiddenNow && _profiles.Settings.Features.EnableAutoSelfRamTrim &&
+                                         secsSinceTrim >= 45.0 && RamCareService.GetSelfWorkingSetMb() > 110.0;
+                if (((hiddenNow && secsSinceTrim >= 60.0) || overVisibleBudget) && !nowUltraLean)
                 {
                     Interlocked.Exchange(ref _lastSelfTrimUtcTicks, snapshot.TimestampUtc.Ticks);
                     _ = Task.Run(() => MemoryOptimizerService.TrimSelfWorkingSet(aggressiveGc: true));

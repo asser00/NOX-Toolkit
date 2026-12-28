@@ -114,7 +114,17 @@ public static class MemoryOptimizerService
                         continue;
                     }
 
-                    if (!EmptyWorkingSet(handle))
+                    bool emptied = EmptyWorkingSet(handle);
+                    if (!emptied)
+                    {
+                        emptied = SetProcessWorkingSetSizeEx(handle, new IntPtr(-1), new IntPtr(-1), 0);
+                    }
+                    else
+                    {
+                        _ = SetProcessWorkingSetSizeEx(handle, new IntPtr(-1), new IntPtr(-1), 0);
+                    }
+
+                    if (!emptied)
                     {
                         continue;
                     }

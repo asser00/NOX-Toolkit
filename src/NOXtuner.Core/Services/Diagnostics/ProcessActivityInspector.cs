@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using NOXtuner.Core.Models;
 using NOXtuner.Core.Services.PcCare;
+using NOXtuner.Core.Services.Security;
 
 namespace NOXtuner.Core.Services.Diagnostics;
 
@@ -363,6 +364,21 @@ public static partial class ProcessActivityInspector
         AppendTableRow(sb, "Memory", memText);
         AppendTableRow(sb, "CPU / Threads / Handles", cpuText);
         AppendTableRow(sb, "Total Disk I/O", ioText);
+
+        // 4. Suspect-App Offline Security & PE/DLL Binary Analysis
+        sb.AppendLine();
+        sb.AppendLine("4. SUSPECT-APP SECURITY & BINARY ANALYSIS (OFFLINE)");
+        sb.AppendLine("──────────────────────────────────────────────────────────────");
+        if (!string.IsNullOrWhiteSpace(row.ExecutablePath) && File.Exists(row.ExecutablePath))
+        {
+            bool signedTrusted = metrics.SignatureSummary.StartsWith("Valid", StringComparison.OrdinalIgnoreCase);
+            var scan = FileThreatScannerService.AnalyzeFileOffline(row.ExecutablePath, signedTrusted, metrics.SignatureSummary);
+            sb.AppendLine(scan.FormattedSummary);
+        }
+        else
+        {
+            sb.AppendLine("  • Executable file path unavailable on disk for static PE/DLL analysis.");
+        }
 
         return sb.ToString().TrimEnd();
     }

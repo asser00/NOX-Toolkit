@@ -1,5 +1,6 @@
 using System.IO;
 using NOXtuner.Core.Services.Profiles;
+using NOXtuner.Core.Services.Security;
 using NOXtuner.Core.Services.Toolbox;
 using NOXtuner.Core.Services.Updates;
 using Xunit;
@@ -165,5 +166,22 @@ public sealed class Stage3To7Tests
         Assert.Equal(71.0, report.PeakGpuTempC);
         Assert.Equal(12_500_000, report.NetworkBytesUsed);
         Assert.Contains("Cyberpunk2077", report.ToSummaryString());
+    }
+
+    [Fact]
+    public void FileThreatScanner_AnalyzesRealPeBinaryOfflineAndComputesEntropy()
+    {
+        // Zero entropy on constant bytes, high entropy on full 0..255 distribution
+        Assert.Equal(0.0, FileThreatScannerService.ComputeShannonEntropy(new byte[256]), 3);
+        byte[] uniform = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+        Assert.InRange(FileThreatScannerService.ComputeShannonEntropy(uniform), 7.99, 8.01);
+
+        string coreDll = typeof(AutoUpdateService).Assembly.Location;
+        var report = FileThreatScannerService.AnalyzeFileOffline(coreDll, isSignedTrusted: true, "Valid");
+        Assert.Equal(64, report.Sha256.Length);
+        Assert.Equal(32, report.Md5.Length);
+        Assert.NotEmpty(report.Sections);
+        Assert.Contains("Risk Verdict", report.FormattedSummary);
+        Assert.Contains(report.Sha256, FileThreatScannerService.BuildVirusTotalUrl(report.Sha256));
     }
 }

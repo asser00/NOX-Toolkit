@@ -165,6 +165,14 @@ public sealed class GameBoostConfig
     };
 }
 
+public sealed class FeatureFlagsConfig
+{
+    public bool EnableEtwFpsMonitor { get; set; } = true;
+    public bool EnablePerAppNetworkEtw { get; set; } = true;
+    public bool EnableAutoUpdateCheckOnStartup { get; set; } = true;
+    public bool EnableAutoSelfRamTrim { get; set; } = true;
+}
+
 public sealed class NOXtunerSettings
 {
     public string ActiveProfileName { get; set; } = "Default";
@@ -173,6 +181,7 @@ public sealed class NOXtunerSettings
     public bool AutoStartOverlay { get; set; } = true;
     public bool RestoreAutoFanOnExit { get; set; } = true;
     public bool AutoRestoreScreenSettingsOnStartup { get; set; } = true;
+    public FeatureFlagsConfig Features { get; set; } = new();
     public ThermalGuardConfig ThermalGuard { get; set; } = new();
     public RamCareConfig RamCare { get; set; } = new();
     public CpuHogGuardConfig CpuHogGuard { get; set; } = new();

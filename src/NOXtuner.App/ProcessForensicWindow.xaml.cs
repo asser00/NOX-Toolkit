@@ -4,6 +4,7 @@ using NOXtuner.App.Interop;
 using NOXtuner.Core.Models;
 using NOXtuner.Core.Services.Diagnostics;
 using NOXtuner.Core.Services.PcCare;
+using NOXtuner.Core.Services.Security;
 
 namespace NOXtuner.App;
 
@@ -161,6 +162,66 @@ public partial class ProcessForensicWindow : Window
         ActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource(ended > 0 ? "GoodBrush" : "WarnBrush");
         ActionStatusText.Text = ended > 0 ? $"Ended {ended} process(es) for {row.DisplayName}." : lastMsg;
         _onActionCompleted();
+    }
+
+    private async void OnOfflineAvScanClick(object sender, RoutedEventArgs e)
+    {
+        string path = _currentRow.ExecutablePath;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            ActionStatusText.Text = "Executable path not available for offline AV scan.";
+            return;
+        }
+        try
+        {
+            BtnOfflineAvScan.IsEnabled = false;
+            ActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+            ActionStatusText.Text = $"Running Windows Defender offline scan on {System.IO.Path.GetFileName(path)}...";
+            var res = await FileThreatScannerService.RunWindowsDefenderOfflineScanAsync(path);
+            if (_closed) return;
+            ActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.ThreatFound ? "DangerBrush" : "GoodBrush");
+            ActionStatusText.Text = res.Summary;
+            ReportTextBox.AppendText($"\n\n[OFFLINE AV ENGINE] {res.Summary}");
+        }
+        catch (Exception ex)
+        {
+            if (!_closed) ActionStatusText.Text = $"Offline AV scan error: {ex.Message}";
+        }
+        finally
+        {
+            if (!_closed) BtnOfflineAvScan.IsEnabled = true;
+        }
+    }
+
+    private async void OnOnlineHashCheckClick(object sender, RoutedEventArgs e)
+    {
+        string path = _currentRow.ExecutablePath;
+        if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path))
+        {
+            ActionStatusText.Text = "Executable file not available on disk.";
+            return;
+        }
+        try
+        {
+            BtnOnlineHash.IsEnabled = false;
+            ActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+            ActionStatusText.Text = "Computing SHA-256 and querying MalwareBazaar (hash-only, never uploads file)...";
+            string sha = await Task.Run(() => NOXtuner.Core.Services.Updates.AutoUpdateService.ComputeFileSha256(path));
+            var res = await FileThreatScannerService.QueryMalwareBazaarHashAsync(sha);
+            if (_closed) return;
+            ActionStatusText.Foreground = (System.Windows.Media.Brush)FindResource(res.KnownMalware ? "DangerBrush" : "GoodBrush");
+            ActionStatusText.Text = res.Summary;
+            ReportTextBox.AppendText($"\n\n[ONLINE HASH LOOKUP] {res.Summary}\n  VirusTotal: {res.VirusTotalUrl}");
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(res.VirusTotalUrl) { UseShellExecute = true }); } catch { }
+        }
+        catch (Exception ex)
+        {
+            if (!_closed) ActionStatusText.Text = $"Online hash check error: {ex.Message}";
+        }
+        finally
+        {
+            if (!_closed) BtnOnlineHash.IsEnabled = true;
+        }
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
