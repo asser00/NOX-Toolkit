@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>4.1.0</Version>
-    <InformationalVersion>4.1.0 — Universal ETW FPS Fix, Real I/O+Memory Boost, SwapGuard Reclaim, Offline PE/DLL Security Scanner, What's New Auto-Updater &amp; Feature Manager</InformationalVersion>
+    <Version>4.2.0</Version>
+    <InformationalVersion>4.2.0 — Cockpit UI + 6 Live Themes, Reorganized 12-Tab Suite, Unified Rust Mode, Aggressive RAM &amp; Swap Cleaners</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
