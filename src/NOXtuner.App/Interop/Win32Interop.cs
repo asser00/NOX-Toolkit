@@ -25,12 +25,12 @@ public static class Win32Interop
     private const uint SwpNoActivate = 0x0010;
     private const uint SwpFrameChanged = 0x0020;
 
-    public static void EnableDarkTitleBar(IntPtr hwnd)
+    public static void EnableDarkTitleBar(IntPtr hwnd, bool dark = true)
     {
         if (hwnd == IntPtr.Zero) return;
         try
         {
-            int useDark = 1;
+            int useDark = dark ? 1 : 0;
             int hr = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref useDark, sizeof(int));
             if (hr != 0)
             {

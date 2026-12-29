@@ -1,0 +1,63 @@
+name: Feature Request
+description: Suggest a new feature or improvement for NOX Toolkit
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea that would make NOX Toolkit even better? Share it below!
+
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Target Edition
+      options:
+        - Windows Flagship Edition (WPF)
+        - Cross-Platform Edition (Windows / macOS / Linux)
+        - Both Editions
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Category / Tab
+      options:
+        - Dashboard
+        - Network
+        - OSD Layout
+        - Game Booster
+        - Set My PC
+        - CPU Performance
+        - GPU Tuning
+        - Screens
+        - PC Care
+        - Profiles
+        - NOX Toolbox
+        - Updates
+        - General / UI / UX
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What problem are you trying to solve, or what workflow would this improve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this feature working.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered (optional)
+      description: Any workarounds or alternative approaches you've tried.

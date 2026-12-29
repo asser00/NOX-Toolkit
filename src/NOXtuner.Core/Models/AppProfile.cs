@@ -134,6 +134,7 @@ public sealed class GameBoostConfig
     public bool ShutdownWslWhileGaming { get; set; } = false;
     public bool CloseAndRelaunchSelectedApps { get; set; } = false;
     public bool AutoCloseHeavySwapApps { get; set; } = false;
+    public bool ActivateRustModeInGame { get; set; } = true;
     public List<string> AppsToCloseAndRelaunchWhileGaming { get; set; } = [];
 
     public List<string> CustomGameProcesses { get; set; } = [];
@@ -159,6 +160,7 @@ public sealed class GameBoostConfig
         ShutdownWslWhileGaming = ShutdownWslWhileGaming,
         CloseAndRelaunchSelectedApps = CloseAndRelaunchSelectedApps,
         AutoCloseHeavySwapApps = AutoCloseHeavySwapApps,
+        ActivateRustModeInGame = ActivateRustModeInGame,
         AppsToCloseAndRelaunchWhileGaming = [.. (AppsToCloseAndRelaunchWhileGaming ?? [])],
         CustomGameProcesses = [.. (CustomGameProcesses ?? [])],
         ExcludedBackgroundApps = [.. (ExcludedBackgroundApps ?? [])]
@@ -177,6 +179,7 @@ public sealed class NOXtunerSettings
 {
     public string ActiveProfileName { get; set; } = "Default";
     public string ActiveModeId { get; set; } = "stock";
+    public string ThemeId { get; set; } = "nox-ember";
     public bool MinimizeToTray { get; set; } = true;
     public bool AutoStartOverlay { get; set; } = true;
     public bool RestoreAutoFanOnExit { get; set; } = true;

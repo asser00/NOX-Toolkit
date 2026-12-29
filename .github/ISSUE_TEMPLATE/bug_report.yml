@@ -1,0 +1,91 @@
+name: Bug Report
+description: Report a bug, crash, or unexpected behavior in NOX Toolkit
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Please fill out the details below so we can reproduce and fix it quickly.
+        For security vulnerabilities, please follow our [Security Policy](https://github.com/asser00/NOX-Toolkit/blob/main/SECURITY.md) instead of opening a public issue.
+
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Edition & OS
+      options:
+        - Windows Flagship Edition (WPF — Windows 11 x64)
+        - Windows Flagship Edition (WPF — Windows 10 x64)
+        - Cross-Platform Edition (Windows)
+        - Cross-Platform Edition (macOS Apple Silicon)
+        - Cross-Platform Edition (macOS Intel)
+        - Cross-Platform Edition (Linux x64)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: NOX Toolkit Version
+      description: Shown in the top header badge or GitHub Release tag (e.g., v2.7.2)
+      placeholder: "v2.7.2"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Section / Tab
+      options:
+        - Dashboard
+        - Network
+        - OSD Layout
+        - Game Booster
+        - Set My PC
+        - CPU Performance
+        - GPU Tuning
+        - Screens
+        - PC Care
+        - Profiles
+        - NOX Toolbox
+        - Updates
+        - Installer / Auto-Updater
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+      placeholder: Describe what went wrong and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Exact steps to trigger the issue.
+      value: |
+        1. Open NOX Toolkit (Admin: Yes/No)
+        2. Go to '...'
+        3. Click '...'
+        4. Observe '...'
+    validations:
+      required: true
+
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware & Environment (optional)
+      description: CPU, GPU, laptop/desktop model, multi-monitor setup, etc.
+      placeholder: "e.g., Intel i7-13700H / RTX 4060 Laptop / 2x IPS monitors"
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Screenshots (optional)
+      description: Paste any error messages, stack traces, or drag-and-drop screenshots here.
+      render: text

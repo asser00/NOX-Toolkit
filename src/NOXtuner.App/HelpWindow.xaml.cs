@@ -76,9 +76,11 @@ public partial class HelpWindow : Window
                 "Select any mode card and click 'Apply' for instant switching, or tweak its CPU %, Brightness, and checkboxes in the Customize bar below and click 'Save Mode'."
             ),
             "CPU Performance" => (
-                "CPU Performance Tab — Power Plan Lock, Forced Limiter & Bill2 Auto CPU-Hog Guard",
-                "Three layers of CPU control so your PC stays cool and stutter-free:\n\n" +
+                "CPU Performance Tab — Power Plan Lock, Power Plans, Thermal Guard, Forced Limiter & Bill2 Auto CPU-Hog Guard",
+                "Complete CPU performance, power & thermal control in one place:\n\n" +
                 "• Layer 1 — Windows Power Plan Lock (30%–100%): Sets PROCTHROTTLEMAX, hard PROCFREQMAX MHz cap, Intel Speed Shift EPP, Core Parking limits, and Turbo Boost mode.\n\n" +
+                "• Windows Power Plan: Lists every installed power plan on ANY Windows PC and switches in < 1 ms.\n\n" +
+                "• Thermal Guard (Auto-Action): Optionally alerts or auto-caps CPU to 85% if hot for 10 seconds.\n\n" +
                 "• Layer 2 — FORCED CPU LIMITER (Kernel Hard Cap + Cores): Uses Windows Job Object Hard CPU Rate Control (15%–100%) + Process Core Affinity masking + optional BelowNormal priority. Works even when firmware ignores power plan sliders.\n\n" +
                 "• Layer 3 — Triggerable Auto CPU-Hog Guard & Per-App Affinity Rules (Bill2-Style): Toggle ON anytime (0% overhead when OFF) or click 'Throttle Hogs Now' manually. Automatically detects background apps sustaining high CPU % and lowers them to BelowNormal + Eco Mode until they calm down — plus lets you save permanent per-app Priority, Eco Mode, and Max Core Affinity rules."
             ),
@@ -119,8 +121,9 @@ public partial class HelpWindow : Window
                 "• Windows Pagefile Policy: View/set System Managed vs Fixed Cap (4–32 GB) and ClearPageFileAtShutdown (requires Admin; reboot to apply).\n\n" +
                 "• PC Cleaner, Safe Debloater & Startup Manager: Dry-run preview before deleting temp/cache files, create a System Restore Point, toggle reversible tweaks, manage HKCU+HKLM startup apps, and remove optional bloatware safely."
             ),
-            "System & Display" or "Display & Power" => (
-                "System & Display Tab — Multi-Screen Display Studio, Power Plans & Thermal Guard",
+            "Screens" or "System & Display" or "Display & Power" => (
+                "Screens Tab — Multi-Screen Display Studio & Day/Night Schedule",
+                "Dedicated screen & display control only:\n\n" +
                 "• Multi-Screen Display Studio:\n" +
                 "  - Auto-Detects all connected monitors (internal laptop panels + external displays). Click 'Detect Screens' anytime after plugging in a monitor.\n" +
                 "  - Target Screen: Choose 'All Screens' or an individual screen (e.g. Screen 1 or Screen 2).\n" +
@@ -129,9 +132,7 @@ public partial class HelpWindow : Window
                 "  - Brightness (WMI / DDC-CI), Contrast (DDC-CI + Color LUT), Warmth / Blue-Light Filter, Gamma, RGB Color Balance (50–150%), Deep Black Floor (0–20%), and Color Enhancement S-Curve (0–100%).\n" +
                 "  - Save Current Screen Settings: Persists per-screen tuning and optionally auto-restores every saved screen on startup.\n" +
                 "  - Display Profiles: Pick from 8 built-in presets, or type a custom name to Save / Update / Delete your own profiles. Use 'Reset Screen to Stock' anytime.\n\n" +
-                "• Windows Power Plan: Lists every installed power plan on ANY Windows PC and switches in < 1 ms.\n\n" +
-                "• Memory Maintenance: Safely trims working sets of idle background apps while skipping critical Windows processes and your active game. NOX Toolkit also trims its own RAM automatically whenever minimized to the system tray.\n\n" +
-                "• Hardware Health, Schedule & Thermal Guard: View laptop battery wear, SSD free space & SMART temp/wear, auto-switch Day/Night display profiles on a schedule, and optionally alert or auto-cap CPU to 85% if hot for 10 seconds."
+                "• Day / Night Display Schedule: Auto-switch Day/Night display profiles on your chosen schedule."
             ),
             "Profiles" => (
                 "Profiles Tab — Automatic Per-Game / Per-App Switching",
@@ -145,9 +146,15 @@ public partial class HelpWindow : Window
                 "NOX Toolbox Tab — Modular On-Demand System & Daily Utilities",
                 "100% on-demand utilities that consume 0 MB RAM until opened:\n\n" +
                 "• Fast Disk Space Analyzer: Scans any drive or folder in parallel (safely skipping NTFS junctions/symlinks) to spot the largest folders and file extensions.\n\n" +
-                "• 1-Click App Updater (Winget): Lists installed apps with newer versions available and upgrades them silently with one click.\n\n" +
+                "• File & App Security Scanner: Offline PE/DLL static analysis, Windows Defender CLI scan, and optional online SHA-256 hash lookup.\n\n" +
                 "• Boot Time & Windows Services: Reads Windows Diagnostics-Performance Event ID 100/101–109 to measure boot duration, lists running services + telemetry candidates, and safely stops non-critical services while protecting core OS/security/audio.\n\n" +
                 "• Daily Utilities (PowerToys-Style): Pin any window Always-on-Top, pick exact screen pixel colors (HEX/RGB/HSL auto-copied), and keep a lightweight pinned Clipboard History."
+            ),
+            "Updates" => (
+                "Updates Tab — App Updates (Winget) & NOX Toolkit Updates",
+                "All application updates in one dedicated place:\n\n" +
+                "• 1-Click App Updater (Winget): Lists installed Windows apps with newer versions available and upgrades them silently with one click.\n\n" +
+                "• NOX Toolkit Updates (GitHub Releases): Toggle automatic startup update checks, check GitHub Releases manually, verify SHA-256 checksums, and download the lightweight ~1 MB Patch or full Setup EXE."
             ),
             _ => (
                 "NOX Toolkit Overview",

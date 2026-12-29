@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using NOXtuner.App.Interop;
+using NOXtuner.App.Themes;
 using NOXtuner.Core.Models;
 using NOXtuner.Core.Services;
 using NOXtuner.Core.Services.Diagnostics;
@@ -220,6 +221,7 @@ public partial class MainWindow : Window
         RefreshThermalGuardUi();
         RefreshScheduleUi();
         LoadFeatureManagerUi();
+        InitThemeUi();
         AttachButtonTooltips();
         RefreshBenchmarkListUi();
         RefreshTopRamUi();
@@ -235,8 +237,132 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) =>
         {
             var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-            Win32Interop.EnableDarkTitleBar(hwnd);
+            Win32Interop.EnableDarkTitleBar(hwnd, !ThemeManager.CurrentTheme.IsLight);
         };
+    }
+
+    private void InitThemeUi()
+    {
+        using (SuppressEvents())
+        {
+            ComboThemeSelector.Items.Clear();
+            ThemeSwatchesPanel.Children.Clear();
+
+            string activeId = _profiles.Settings.ThemeId;
+            var activeTheme = ThemeManager.ApplyTheme(activeId);
+            LblActiveThemeTagline.Text = $"{activeTheme.Name} — {activeTheme.Tagline}";
+
+            ComboBoxItem? selectedItem = null;
+            foreach (var theme in ThemeManager.Themes)
+            {
+                var item = new ComboBoxItem
+                {
+                    Content = theme.Name,
+                    Tag = theme.Id
+                };
+                ComboThemeSelector.Items.Add(item);
+                if (theme.Id.Equals(activeTheme.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    selectedItem = item;
+                }
+
+                // Swatch button inside Profiles -> Appearance & Theme Studio
+                var dot = new Ellipse
+                {
+                    Width = 10,
+                    Height = 10,
+                    Fill = new SolidColorBrush((WpfColor)WpfColorConverter.ConvertFromString(theme.Accent)),
+                    Margin = new Thickness(0, 0, 7, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                var lbl = new TextBlock
+                {
+                    Text = theme.Name,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    FontSize = 11.5
+                };
+                var sp = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+                sp.Children.Add(dot);
+                sp.Children.Add(lbl);
+
+                var btn = new System.Windows.Controls.Button
+                {
+                    Content = sp,
+                    Tag = theme.Id,
+                    Padding = new Thickness(10, 6, 10, 6),
+                    Margin = new Thickness(0, 0, 8, 8),
+                    ToolTip = theme.Tagline
+                };
+                btn.Click += OnThemeSwatchClick;
+                ThemeSwatchesPanel.Children.Add(btn);
+            }
+
+            ComboThemeSelector.SelectedItem = selectedItem ?? ComboThemeSelector.Items[0];
+        }
+    }
+
+    private void OnThemeComboSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (IsSuppressed) return;
+        if (ComboThemeSelector.SelectedItem is ComboBoxItem item && item.Tag is string themeId)
+        {
+            ApplyAndSaveTheme(themeId);
+        }
+    }
+
+    private void OnThemeSwatchClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button btn && btn.Tag is string themeId)
+        {
+            ApplyAndSaveTheme(themeId);
+        }
+    }
+
+    private void ApplyAndSaveTheme(string themeId)
+    {
+        var applied = ThemeManager.ApplyTheme(themeId);
+        _profiles.Settings.ThemeId = applied.Id;
+        LblActiveThemeTagline.Text = $"{applied.Name} — {applied.Tagline}";
+
+        using (SuppressEvents())
+        {
+            foreach (var obj in ComboThemeSelector.Items)
+            {
+                if (obj is ComboBoxItem ci && ci.Tag is string id &&
+                    id.Equals(applied.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    ComboThemeSelector.SelectedItem = ci;
+                    break;
+                }
+            }
+        }
+
+        ScheduleSaveSettings();
+        SetFooterNotice($"Theme switched to {applied.Name} ({applied.Tagline}).");
+    }
+
+    private void OnLaunchRustUiClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string? rustExe = GameBoosterService.FindCompanionBinary("NOXToolkitRust.exe");
+            if (string.IsNullOrEmpty(rustExe))
+            {
+                SetFooterNotice("NOXToolkitRust.exe not found in build folder.");
+                return;
+            }
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = rustExe,
+                UseShellExecute = true,
+                WorkingDirectory = System.IO.Path.GetDirectoryName(rustExe) ?? AppContext.BaseDirectory
+            });
+            SetFooterNotice("Launched Native Rust Mode UI (NOXToolkitRust.exe).");
+        }
+        catch (Exception ex)
+        {
+            SetFooterNotice($"Could not launch Rust UI: {ex.Message}");
+        }
     }
 
     public bool IsNetworkTabActive => ReferenceEquals(MainTabs.SelectedItem, TabNetwork);
@@ -278,6 +404,7 @@ public partial class MainWindow : Window
                 8 => NavPcCare,
                 9 => NavProfiles,
                 10 => NavToolbox,
+                11 => NavUpdates,
                 _ => null
             };
             if (target != null) target.IsChecked = true;
@@ -2976,7 +3103,9 @@ public partial class MainWindow : Window
     private void OnFlushDnsClick(object sender, RoutedEventArgs e)
     {
         bool ok = PcCleanerService.FlushDnsCache();
-        CleanStatusText.Text = ok ? "Windows DNS resolver cache flushed." : "DNS flush failed.";
+        string msg = ok ? "Windows DNS resolver cache flushed." : "DNS flush failed.";
+        NetActionStatusText.Text = msg;
+        FooterStatusText.Text = msg;
     }
 
     private void OnRefreshHealthClick(object sender, RoutedEventArgs e) => RefreshHealthUi();
@@ -3448,6 +3577,7 @@ public partial class MainWindow : Window
             ChkGbCloseRelaunchApps.IsChecked = cfg.CloseAndRelaunchSelectedApps;
             ChkGbAutoCloseHeavySwap.IsChecked = cfg.AutoCloseHeavySwapApps;
             ChkGbShutdownWsl.IsChecked = cfg.ShutdownWslWhileGaming;
+            ChkGbRustMode.IsChecked = cfg.ActivateRustModeInGame;
         }
 
         RefreshGameBoostListsUi();
@@ -3584,6 +3714,7 @@ public partial class MainWindow : Window
         cfg.CloseAndRelaunchSelectedApps = ChkGbCloseRelaunchApps.IsChecked == true;
         cfg.AutoCloseHeavySwapApps = ChkGbAutoCloseHeavySwap.IsChecked == true;
         cfg.ShutdownWslWhileGaming = ChkGbShutdownWsl.IsChecked == true;
+        cfg.ActivateRustModeInGame = ChkGbRustMode.IsChecked == true;
         _profiles.Save();
 
         if (!cfg.Enabled && _gameBooster.Status.IsBoosting)
@@ -4893,12 +5024,13 @@ public partial class MainWindow : Window
             ["OSD Layout"] = "Customize every line, metric, color, font, layout mode, and refresh rate of your in-game OSD overlay.",
             ["Game Booster"] = "Universal Auto Game Booster & Level-2 Gaming Focus — gives games maximum CPU/GPU/RAM priority and restores everything on exit.",
             ["Set My PC"] = "9 one-click PC mode presets (Gaming, Work, Programming, Movie, Battery, etc.) that configure Power, CPU %, Brightness & OSD.",
-            ["CPU Performance"] = "Lock CPU Max % (30%–100%), apply kernel Hard CPU Caps + Core Affinity, and configure the Bill2-style Auto CPU-Hog Guard.",
-            ["GPU Tuning"] = "Adjust GPU Core/Memory clock offsets, strict undervolt cap (≤ 975 mV), Power/Temp limits, and Custom Fan Curve.",
-            ["Display & Power"] = "Multi-Screen Display Studio (WMI + DDC/CI brightness, OLED/IPS modes, Day/Night schedule), Windows Power Plans, Hardware Health & Thermal Guard.",
-            ["PC Care"] = "RAM Care & SwapGuard (pagefile.sys), Per-Process RAM Caps, Dry-Run PC Cleaner, Safe Reversible Tweaks, Startup Apps & Bloatware removal.",
+            ["CPU Performance"] = "Lock CPU Max % (30%–100%), switch Windows Power Plans, configure Thermal Guard, apply kernel Hard CPU Caps + Core Affinity, and manage the Bill2-style Auto CPU-Hog Guard.",
+            ["GPU Tuning"] = "Adjust GPU Core/Memory clock offsets, strict undervolt cap (≤ 975 mV), Power/Temp limits, and Custom Fan Curve (with auto-restore on exit).",
+            ["Screens"] = "Multi-Screen Display Studio (WMI + DDC/CI brightness, OLED/IPS modes, RGB color balance, Display Profiles, and Day/Night Display Schedule).",
+            ["PC Care"] = "RAM Care & SwapGuard (pagefile.sys), Memory Maintenance, Hardware Health (Battery & Storage), Per-Process RAM Caps, Dry-Run PC Cleaner, Safe Reversible Tweaks, Startup Apps & Bloatware removal.",
             ["Profiles"] = "Save, activate, and auto-switch named OSD/Tuning/Display profiles per game or app, and export/import full .json config bundles.",
-            ["NOX Toolbox"] = "Modular on-demand PC Toolbox: Fast Disk Space Analyzer, 1-Click Winget Updater, Boot & Services Manager, and PowerToys-style Daily Utilities (0 MB when closed).",
+            ["NOX Toolbox"] = "Modular on-demand PC Toolbox: Fast Disk Space Analyzer, File & App Security Scanner, Boot & Services Manager, and PowerToys-style Daily Utilities (0 MB when closed).",
+            ["Updates"] = "1-Click Windows App Updater (Winget) and NOX Toolkit GitHub Releases Auto-Updater with SHA-256 verification.",
 
             // Dashboard & Benchmarks
             ["Game Booster →"] = "Jump to the Game Booster tab to customize automatic game detection, presets, and Level-2 Gaming Focus.",
@@ -5007,9 +5139,20 @@ public partial class MainWindow : Window
         if (root is System.Windows.Controls.Primitives.ButtonBase btn && btn.ToolTip is null)
         {
             string? text = btn.Content?.ToString()?.Trim();
-            if (!string.IsNullOrEmpty(text) && byContent.TryGetValue(text, out string? tip))
+            if (!string.IsNullOrEmpty(text))
             {
-                btn.ToolTip = tip;
+                if (byContent.TryGetValue(text, out string? tip))
+                {
+                    btn.ToolTip = tip;
+                }
+                else
+                {
+                    int sep = text.IndexOf("  ", StringComparison.Ordinal);
+                    if (sep >= 0 && byContent.TryGetValue(text[(sep + 2)..].Trim(), out string? strippedTip))
+                    {
+                        btn.ToolTip = strippedTip;
+                    }
+                }
             }
         }
 

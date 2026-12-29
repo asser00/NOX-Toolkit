@@ -30,4 +30,17 @@
     <ProjectReference Include="..\NOXtuner.Core\NOXtuner.Core.csproj" />
   </ItemGroup>
 
+  <!-- Unified Build: Automatically compile & bundle Native Rust NOXAgent.exe + NOXToolkitRust.exe alongside NOXToolkit.exe -->
+  <Target Name="BuildRustCompanionBinaries" AfterTargets="Build" Condition="'$(SkipRustBuild)' != 'true'">
+    <Exec Command="cargo build --release --manifest-path &quot;$(MSBuildProjectDirectory)\..\NOXAgent\Cargo.toml&quot;" IgnoreExitCode="true" />
+    <Exec Command="cargo build --release --manifest-path &quot;$(MSBuildProjectDirectory)\..\NOXToolkitRust\Cargo.toml&quot;" IgnoreExitCode="true" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\NOXAgent\target\release\NOXAgent.exe" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" Condition="Exists('$(MSBuildProjectDirectory)\..\NOXAgent\target\release\NOXAgent.exe')" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\NOXToolkitRust\target\release\NOXToolkitRust.exe" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" Condition="Exists('$(MSBuildProjectDirectory)\..\NOXToolkitRust\target\release\NOXToolkitRust.exe')" />
+  </Target>
+
+  <Target Name="PublishRustCompanionBinaries" AfterTargets="Publish" Condition="'$(SkipRustBuild)' != 'true'">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\NOXAgent\target\release\NOXAgent.exe" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" Condition="Exists('$(MSBuildProjectDirectory)\..\NOXAgent\target\release\NOXAgent.exe')" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\NOXToolkitRust\target\release\NOXToolkitRust.exe" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" Condition="Exists('$(MSBuildProjectDirectory)\..\NOXToolkitRust\target\release\NOXToolkitRust.exe')" />
+  </Target>
+
 </Project>

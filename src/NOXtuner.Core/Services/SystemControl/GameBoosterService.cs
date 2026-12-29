@@ -18,7 +18,8 @@ public sealed record GameBoostStatus(
     int FrozenAppsCount = 0,
     bool HeavyNoxSuspended = false,
     int ClosedAppsCount = 0,
-    double PrefetchedGameMb = 0)
+    double PrefetchedGameMb = 0,
+    bool RustModeActive = false)
 {
     public static GameBoostStatus Idle(bool enabled) => new(
         IsBoosting: false,
@@ -35,7 +36,8 @@ public sealed record GameBoostStatus(
         FrozenAppsCount: 0,
         HeavyNoxSuspended: false,
         ClosedAppsCount: 0,
-        PrefetchedGameMb: 0);
+        PrefetchedGameMb: 0,
+        RustModeActive: false);
 }
 
 /// <summary>
@@ -774,11 +776,11 @@ public sealed class GameBoosterService : IDisposable
                 var trim = MemoryOptimizerService.TrimBackgroundProcesses(excludeForegroundPid: gamePid, excludedProcessNames: excluded);
                 _lastFreedRamMb = Math.Max(trim.FreedMb, trim.ProcessDeltaMb);
 
-                // Swap-safe physical page combining + 2-pass standby purge (never dumps active game pages to swap)
-                var purge = SwapGuardService.RunSmartSwapPurge();
+                // Swap-safe aggressive physical page combining + file cache flush + 3-pass standby purge (protects active game)
+                var purge = SwapGuardService.RunSmartSwapPurge(gamePid, excluded);
                 if (purge.Succeeded)
                 {
-                    _lastFreedRamMb += purge.CombinedMb;
+                    _lastFreedRamMb += purge.CombinedMb + purge.StandbyFreedMb;
                 }
 
                 if (_lastFreedRamMb >= 1.0)
@@ -828,6 +830,17 @@ public sealed class GameBoosterService : IDisposable
             catch { }
         }
 
+        // 8. Auto-Activate Native Rust Mode (~6 MB NOXAgent engine + aggressive .NET UI heap compaction)
+        bool rustModeActive = false;
+        if (config.ActivateRustModeInGame)
+        {
+            rustModeActive = TryEngageRustMode();
+            if (rustModeActive)
+            {
+                notes.Add("Rust Mode Active");
+            }
+        }
+
         string detail = notes.Count > 0 ? string.Join("  •  ", notes) : "Focused";
         string modeTag = isManual ? "MANUAL BOOST" : "BOOSTING";
         _status = new GameBoostStatus(
@@ -843,12 +856,92 @@ public sealed class GameBoosterService : IDisposable
             FrozenAppsCount: focusRes.FrozenAppCount,
             HeavyNoxSuspended: config.SuspendHeavyNoxFeatures,
             ClosedAppsCount: focusRes.ClosedAppCount,
-            PrefetchedGameMb: prefetchedGameMb);
+            PrefetchedGameMb: prefetchedGameMb,
+            RustModeActive: rustModeActive);
+    }
+
+    private bool _launchedRustAgentByBoost;
+
+    public static string? FindCompanionBinary(string fileName)
+    {
+        string baseDir = AppContext.BaseDirectory;
+        string direct = Path.Combine(baseDir, fileName);
+        if (File.Exists(direct)) return direct;
+
+        // Dev-build fallback: walk up to repo root and check target/release
+        try
+        {
+            var dir = new DirectoryInfo(baseDir);
+            for (int i = 0; i < 6 && dir != null; i++)
+            {
+                string agentPath = Path.Combine(dir.FullName, "src", "NOXAgent", "target", "release", fileName);
+                if (File.Exists(agentPath)) return agentPath;
+                string rustUiPath = Path.Combine(dir.FullName, "src", "NOXToolkitRust", "target", "release", fileName);
+                if (File.Exists(rustUiPath)) return rustUiPath;
+                dir = dir.Parent;
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    private bool TryEngageRustMode()
+    {
+        try
+        {
+            string? agentExe = FindCompanionBinary("NOXAgent.exe");
+            bool alreadyRunning = Process.GetProcessesByName("NOXAgent").Length > 0;
+            if (!alreadyRunning && !string.IsNullOrEmpty(agentExe))
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = agentExe,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = Path.GetDirectoryName(agentExe) ?? AppContext.BaseDirectory
+                };
+                _ = Process.Start(psi);
+                _launchedRustAgentByBoost = true;
+            }
+
+            // Aggressively compact .NET managed heap & trim working set while Rust engine runs
+            MemoryOptimizerService.TrimSelfWorkingSet(aggressiveGc: true);
+            return alreadyRunning || _launchedRustAgentByBoost;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void TryDisengageRustMode()
+    {
+        if (!_launchedRustAgentByBoost) return;
+        _launchedRustAgentByBoost = false;
+        try
+        {
+            string? agentExe = FindCompanionBinary("NOXAgent.exe");
+            if (!string.IsNullOrEmpty(agentExe))
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = agentExe,
+                    Arguments = "--exit",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                using var p = Process.Start(psi);
+                p?.WaitForExit(1500);
+            }
+        }
+        catch { }
     }
 
     private void RestoreAllInternal(string reason, bool enabled, bool thermalGuardThrottled = false)
     {
-        // 0. Thaw frozen apps, relaunch closed heavy apps & restart any Windows services paused by Level-2 Gaming Focus
+        // 0. Disengage temporary Rust Mode agent & restore Level-2 Gaming Focus
+        TryDisengageRustMode();
         try { _ = _focusCoordinator.RestoreAll(); } catch { }
 
         // Restore NOX Toolkit's own priority back to Normal when leaving Gaming Mode

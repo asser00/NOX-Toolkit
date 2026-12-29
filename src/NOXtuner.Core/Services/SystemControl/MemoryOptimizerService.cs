@@ -57,13 +57,18 @@ public static class MemoryOptimizerService
 
     public static MemoryTrimResult TrimBackgroundProcesses(
         int excludeForegroundPid = 0,
-        ISet<string>? excludedProcessNames = null)
+        ISet<string>? excludedProcessNames = null,
+        bool aggressiveMultiPass = true)
     {
+        EnablePrivilege("SeDebugPrivilege");
+        EnablePrivilege("SeIncreaseQuotaPrivilege");
+
         double beforeSystemGb = ProcessMemoryReader.ReadSystemRam().UsedGb;
         int selfPid = Environment.ProcessId;
         int scanned = 0;
         int trimmed = 0;
         ulong totalDeltaBytes = 0;
+        var heavySecondPassPids = new List<int>();
 
         HashSet<string>? normalizedExcluded = null;
         if (excludedProcessNames != null && excludedProcessNames.Count > 0)
@@ -139,6 +144,12 @@ public static class MemoryOptimizerService
                             totalDeltaBytes += drop;
                         }
                     }
+
+                    // Queue heavy apps that still hold >= 16 MB for an aggressive 2nd trim pass
+                    if (aggressiveMultiPass && afterWs >= 16UL * 1024UL * 1024UL)
+                    {
+                        heavySecondPassPids.Add(pid);
+                    }
                 }
                 finally
                 {
@@ -152,6 +163,34 @@ public static class MemoryOptimizerService
             finally
             {
                 proc.Dispose();
+            }
+        }
+
+        // Aggressive 2nd pass on still-heavy background processes after a short settle
+        if (aggressiveMultiPass && heavySecondPassPids.Count > 0)
+        {
+            Thread.Sleep(25);
+            foreach (int pid in heavySecondPassPids)
+            {
+                IntPtr handle = OpenProcess(ProcessSetQuota | ProcessQueryLimitedInformation, false, (uint)pid);
+                if (handle == IntPtr.Zero) continue;
+                try
+                {
+                    ulong beforeWs = ReadWorkingSetBytes(handle);
+                    if (beforeWs < 8UL * 1024UL * 1024UL) continue;
+                    _ = EmptyWorkingSet(handle);
+                    _ = SetProcessWorkingSetSizeEx(handle, new IntPtr(-1), new IntPtr(-1), 0);
+                    ulong afterWs = ReadWorkingSetBytes(handle);
+                    if (beforeWs > afterWs)
+                    {
+                        totalDeltaBytes += beforeWs - afterWs;
+                    }
+                }
+                catch { }
+                finally
+                {
+                    _ = CloseHandle(handle);
+                }
             }
         }
 

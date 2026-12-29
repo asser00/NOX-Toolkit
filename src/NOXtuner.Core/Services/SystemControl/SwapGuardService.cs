@@ -67,6 +67,8 @@ public static class SwapGuardService
 {
     public const ulong DefaultMinFreePhysicalReserveBytes = 2560UL * 1024UL * 1024UL; // 2.5 GB
     public const ulong DefaultMaxPrefetchCapBytes = 4096UL * 1024UL * 1024UL;        // 4.0 GB per pass
+    public const ulong AggressiveMinFreePhysicalReserveBytes = 1536UL * 1024UL * 1024UL; // 1.5 GB aggressive game reserve
+    public const ulong AggressiveMaxPrefetchCapBytes = 6144UL * 1024UL * 1024UL;         // 6.0 GB aggressive game prefetch cap
     public const int MinFixedPagefileMb = 4096;
     public const int MaxFixedPagefileMb = 32768;
 
@@ -204,7 +206,8 @@ public static class SwapGuardService
     /// </summary>
     public static GamePrefetchResult TryPrefetchGameFromPagefile(
         int pid,
-        ulong minFreeReserveBytes = DefaultMinFreePhysicalReserveBytes)
+        ulong minFreeReserveBytes = AggressiveMinFreePhysicalReserveBytes,
+        ulong maxPrefetchCapBytes = AggressiveMaxPrefetchCapBytes)
     {
         if (pid <= 4 || pid == Environment.ProcessId)
         {
@@ -212,7 +215,7 @@ public static class SwapGuardService
         }
 
         var snap = ReadLiveSnapshot();
-        ulong budgetBytes = ComputeSafePrefetchBudgetBytes(snap.AvailablePhysicalBytes, minFreeReserveBytes);
+        ulong budgetBytes = ComputeSafePrefetchBudgetBytes(snap.AvailablePhysicalBytes, minFreeReserveBytes, maxPrefetchCapBytes);
         if (budgetBytes < 64UL * 1024UL * 1024UL)
         {
             return GamePrefetchResult.Skipped(
@@ -320,7 +323,7 @@ public static class SwapGuardService
             trimIdleWorkingSets: true,
             excludePid: excludePid,
             excludedProcessNames: excludedProcessNames,
-            flushFileCache: false,
+            flushFileCache: true,
             flushModifiedList: false,
             combineMemoryLists: true,
             purgeStandbyList: true);
@@ -389,17 +392,27 @@ public static class SwapGuardService
         {
             int modCmd = MemoryFlushModifiedList;
             modifiedFlushed = NtSetSystemInformation(SystemMemoryListInformation, ref modCmd, sizeof(int)) == 0;
+            // 2nd pass flushes newly dirtied pages after working-set trim
+            Thread.Sleep(25);
+            int modCmd2 = MemoryFlushModifiedList;
+            if (NtSetSystemInformation(SystemMemoryListInformation, ref modCmd2, sizeof(int)) == 0)
+            {
+                modifiedFlushed = true;
+            }
         }
 
         if (combineMemoryLists)
         {
-            var combineInfo = new MemoryCombineInformationEx();
-            if (NtSetSystemCombineInformation(
-                    SystemCombinePhysicalMemoryInformation,
-                    ref combineInfo,
-                    Marshal.SizeOf<MemoryCombineInformationEx>()) == 0)
+            for (int pass = 0; pass < 2; pass++)
             {
-                pagesCombined = combineInfo.PagesCombined.ToUInt64();
+                var combineInfo = new MemoryCombineInformationEx();
+                if (NtSetSystemCombineInformation(
+                        SystemCombinePhysicalMemoryInformation,
+                        ref combineInfo,
+                        Marshal.SizeOf<MemoryCombineInformationEx>()) == 0)
+                {
+                    pagesCombined += combineInfo.PagesCombined.ToUInt64();
+                }
             }
         }
 
@@ -414,11 +427,20 @@ public static class SwapGuardService
                 standbyPurged = true;
             }
 
-            // 2nd pass clears any pages moved to Standby by working-set trim / page combining / modified flush
-            int standbyCmd2 = MemoryPurgeStandbyList;
-            if (NtSetSystemInformation(SystemMemoryListInformation, ref standbyCmd2, sizeof(int)) == 0)
+            // Brief settle so Windows finishes moving trimmed/combined pages into Standby, then 2 more aggressive purge passes
+            Thread.Sleep(35);
+            for (int pass = 0; pass < 2; pass++)
             {
-                standbyPurged = true;
+                int standbyNext = MemoryPurgeStandbyList;
+                if (NtSetSystemInformation(SystemMemoryListInformation, ref standbyNext, sizeof(int)) == 0)
+                {
+                    standbyPurged = true;
+                }
+            }
+
+            if (flushFileCache)
+            {
+                MemoryOptimizerService.TrimSelfWorkingSet(aggressiveGc: true);
             }
         }
 

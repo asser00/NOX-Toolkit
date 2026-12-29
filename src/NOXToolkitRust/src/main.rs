@@ -1,0 +1,617 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod telemetry;
+mod themes;
+
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use telemetry::{config_dir, format_speed_si, run_command_line, TelemetryPoller};
+use themes::{resolve, NoxTheme, THEMES};
+
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NavTab {
+    Dashboard,
+    Network,
+    Cpu,
+    Gpu,
+    Screens,
+    PcCare,
+    Updates,
+    Themes,
+}
+
+const NAV_ITEMS: &[(NavTab, &str)] = &[
+    (NavTab::Dashboard, "Dashboard"),
+    (NavTab::Network, "Network"),
+    (NavTab::Cpu, "CPU Performance"),
+    (NavTab::Gpu, "GPU Tuning"),
+    (NavTab::Screens, "Screens"),
+    (NavTab::PcCare, "PC Care"),
+    (NavTab::Updates, "Updates"),
+    (NavTab::Themes, "Theme Studio"),
+];
+
+#[derive(Serialize, Deserialize)]
+struct RustUiPrefs {
+    theme_id: String,
+}
+
+impl Default for RustUiPrefs {
+    fn default() -> Self {
+        Self {
+            theme_id: "nox-ember".to_string(),
+        }
+    }
+}
+
+struct HitZone {
+    x1: i32,
+    y1: i32,
+    x2: i32,
+    y2: i32,
+    action: Action,
+}
+
+#[derive(Clone)]
+enum Action {
+    SwitchTab(NavTab),
+    SelectTheme(&'static str),
+    CycleTheme,
+    FlushDns,
+    ScanWinget,
+    OpenReleases,
+    SetBrightness(u32),
+}
+
+struct AppState {
+    tab: NavTab,
+    theme_id: String,
+    poller: TelemetryPoller,
+    status: String,
+    winget_summary: String,
+    power_plan_summary: String,
+    hits: Vec<HitZone>,
+    tick: u32,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<AppState>> = const { RefCell::new(None) };
+}
+
+fn load_prefs() -> RustUiPrefs {
+    let p = config_dir().join("rust_ui_theme.json");
+    std::fs::read_to_string(p)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_prefs(theme_id: &str) {
+    let dir = config_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let prefs = RustUiPrefs {
+        theme_id: theme_id.to_string(),
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&prefs) {
+        let _ = std::fs::write(dir.join("rust_ui_theme.json"), json);
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--self-check") {
+        let poller = TelemetryPoller::new();
+        println!("NOXToolkitRust v{APP_VERSION} Self-Check OK");
+        println!(
+            "  CPU: {}% | RAM: {:.1}/{:.1} GB ({}%) | GPU: {} ({})",
+            poller.snap.cpu_pct,
+            poller.snap.ram_used_gb,
+            poller.snap.ram_total_gb,
+            poller.snap.ram_pct,
+            poller.snap.gpu_name,
+            poller.snap.gpu_temp
+        );
+        println!("  Themes Available: {}", THEMES.len());
+        return;
+    }
+
+    #[cfg(windows)]
+    run_win32_app();
+}
+
+#[cfg(windows)]
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn apply_dwm_titlebar(hwnd: windows_sys::Win32::Foundation::HWND, is_light: bool) {
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    let use_dark: i32 = if is_light { 0 } else { 1 };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            20,
+            &use_dark as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn run_win32_app() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    let prefs = load_prefs();
+    let theme = resolve(&prefs.theme_id);
+    let init_state = AppState {
+        tab: NavTab::Dashboard,
+        theme_id: theme.id.to_string(),
+        poller: TelemetryPoller::new(),
+        status: format!("NOX Toolkit Native Rust v{APP_VERSION} — Theme: {}", theme.name),
+        winget_summary: "Click 'Scan Winget Updates' to check installed Windows apps.".to_string(),
+        power_plan_summary: run_command_line("powercfg", &["/getactivescheme"]),
+        hits: Vec::new(),
+        tick: 0,
+    };
+
+    STATE.with(|s| *s.borrow_mut() = Some(init_state));
+
+    let class_name = to_wide("NOXToolkitRustCockpitWindow");
+    let title = to_wide("NOX Toolkit — Native Rust Edition");
+
+    unsafe {
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: std::ptr::null_mut(),
+            hIcon: std::ptr::null_mut(),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            hbrBackground: std::ptr::null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+        };
+        RegisterClassW(&wc);
+
+        let hwnd = CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            1060,
+            680,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        if hwnd.is_null() {
+            return;
+        }
+
+        apply_dwm_titlebar(hwnd, theme.is_light);
+        SetTimer(hwnd, 1, 1000, None);
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn wnd_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    match msg {
+        WM_TIMER => {
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    st.tick = st.tick.wrapping_add(1);
+                    st.poller.poll();
+                    if st.tick % 4 == 0 {
+                        st.poller.poll_gpu();
+                    }
+                }
+            });
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let mut changed_theme_light: Option<bool> = None;
+
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    let action = st
+                        .hits
+                        .iter()
+                        .find(|h| x >= h.x1 && x <= h.x2 && y >= h.y1 && y <= h.y2)
+                        .map(|h| h.action.clone());
+
+                    if let Some(act) = action {
+                        match act {
+                            Action::SwitchTab(t) => st.tab = t,
+                            Action::SelectTheme(id) => {
+                                let t = resolve(id);
+                                st.theme_id = t.id.to_string();
+                                save_prefs(t.id);
+                                st.status = format!("Theme switched to {} — {}", t.name, t.tagline);
+                                changed_theme_light = Some(t.is_light);
+                            }
+                            Action::CycleTheme => {
+                                let idx = THEMES
+                                    .iter()
+                                    .position(|t| t.id == st.theme_id)
+                                    .unwrap_or(0);
+                                let next = &THEMES[(idx + 1) % THEMES.len()];
+                                st.theme_id = next.id.to_string();
+                                save_prefs(next.id);
+                                st.status = format!("Theme switched to {} — {}", next.name, next.tagline);
+                                changed_theme_light = Some(next.is_light);
+                            }
+                            Action::FlushDns => {
+                                st.status = run_command_line("ipconfig", &["/flushdns"]);
+                            }
+                            Action::ScanWinget => {
+                                st.winget_summary = run_command_line("winget", &["upgrade"]);
+                                st.status = "Winget app update scan completed.".to_string();
+                            }
+                            Action::OpenReleases => {
+                                let _ = run_command_line(
+                                    "cmd",
+                                    &["/C", "start", "https://github.com/asser00/NOX-Toolkit/releases"],
+                                );
+                                st.status = "Opened GitHub Releases in browser.".to_string();
+                            }
+                            Action::SetBrightness(pct) => {
+                                let cmd = format!(
+                                    "(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1,{pct})"
+                                );
+                                st.status = run_command_line("powershell", &["-NoProfile", "-Command", &cmd]);
+                            }
+                        }
+                    }
+                }
+            });
+
+            if let Some(is_light) = changed_theme_light {
+                apply_dwm_titlebar(hwnd, is_light);
+            }
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            paint_window(hwnd);
+            0
+        }
+        WM_DESTROY => {
+            KillTimer(hwnd, 1);
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(windows)]
+fn paint_window(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+    unsafe {
+        let mut ps: PAINTSTRUCT = std::mem::zeroed();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        let mut rc: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut rc);
+        let w = (rc.right - rc.left).max(1);
+        let h = (rc.bottom - rc.top).max(1);
+
+        let mem_dc = CreateCompatibleDC(hdc);
+        let bmp = CreateCompatibleBitmap(hdc, w, h);
+        let old_bmp = SelectObject(mem_dc, bmp);
+
+        let font_title = make_font(18, 700, "Segoe UI");
+        let font_body = make_font(15, 500, "Segoe UI");
+        let font_small = make_font(13, 600, "Segoe UI");
+        let font_mono = make_font(18, 700, "Consolas");
+
+        STATE.with(|cell| {
+            if let Some(st) = cell.borrow_mut().as_mut() {
+                st.hits.clear();
+                let theme = resolve(&st.theme_id);
+
+                // Background
+                fill_rect(mem_dc, 0, 0, w, h, theme.bg_deep);
+
+                // Header bar (height 56)
+                fill_rect(mem_dc, 0, 0, w, 56, theme.bg_card);
+                fill_rect(mem_dc, 0, 54, w, 56, theme.accent);
+
+                // NOX Emblem
+                round_box(mem_dc, 16, 13, 68, 42, theme.accent, theme.accent);
+                draw_text(mem_dc, font_title, 24, 18, 66, 40, 0x00FFFFFF, "NOX");
+                draw_text(mem_dc, font_title, 80, 17, 320, 42, theme.text_primary, "NOX TOOLKIT  [RUST]");
+                draw_text(mem_dc, font_small, 290, 21, w - 210, 40, theme.text_muted, &st.poller.snap.gpu_name);
+
+                // Header Theme Cycle Button
+                let tb_x1 = w - 190;
+                let tb_x2 = w - 16;
+                round_box(mem_dc, tb_x1, 13, tb_x2, 42, theme.accent_soft, theme.accent);
+                draw_text(
+                    mem_dc,
+                    font_small,
+                    tb_x1 + 10,
+                    20,
+                    tb_x2 - 8,
+                    38,
+                    theme.text_primary,
+                    &format!("Theme: {} >", theme.name),
+                );
+                st.hits.push(HitZone {
+                    x1: tb_x1,
+                    y1: 13,
+                    x2: tb_x2,
+                    y2: 42,
+                    action: Action::CycleTheme,
+                });
+
+                // Sidebar (width 200)
+                fill_rect(mem_dc, 0, 56, 200, h - 30, theme.bg_sidebar);
+                fill_rect(mem_dc, 199, 56, 200, h - 30, theme.border);
+
+                let mut ny = 72;
+                for (tab, label) in NAV_ITEMS {
+                    let active = st.tab == *tab;
+                    if active {
+                        round_box(mem_dc, 10, ny, 190, ny + 34, theme.accent_soft, theme.accent);
+                        fill_rect(mem_dc, 12, ny + 7, 16, ny + 27, theme.accent);
+                    }
+                    draw_text(
+                        mem_dc,
+                        font_body,
+                        24,
+                        ny + 8,
+                        184,
+                        ny + 30,
+                        if active { theme.text_primary } else { theme.text_muted },
+                        label,
+                    );
+                    st.hits.push(HitZone {
+                        x1: 10,
+                        y1: ny,
+                        x2: 190,
+                        y2: ny + 34,
+                        action: Action::SwitchTab(*tab),
+                    });
+                    ny += 40;
+                }
+
+                // Sidebar Mini Engine Card
+                round_box(mem_dc, 10, h - 110, 190, h - 40, theme.bg_card, theme.border);
+                draw_text(mem_dc, font_small, 20, h - 102, 182, h - 84, theme.accent, "NOX RUST ENGINE");
+                draw_text(
+                    mem_dc,
+                    font_small,
+                    20,
+                    h - 82,
+                    182,
+                    h - 64,
+                    theme.good,
+                    &format!("D: {}  U: {}", format_speed_si(st.poller.snap.down_bps), format_speed_si(st.poller.snap.up_bps)),
+                );
+                draw_text(
+                    mem_dc,
+                    font_small,
+                    20,
+                    h - 62,
+                    182,
+                    h - 44,
+                    theme.text_muted,
+                    &format!("RAM: {}%  CPU: {}%", st.poller.snap.ram_pct, st.poller.snap.cpu_pct),
+                );
+
+                // Content Area
+                let cx = 220;
+                let cw = (w - 240).max(300);
+                paint_tab_content(mem_dc, st, theme, cx, 74, cw, font_title, font_body, font_small, font_mono);
+
+                // Footer
+                fill_rect(mem_dc, 0, h - 30, w, h, theme.bg_card);
+                fill_rect(mem_dc, 0, h - 30, w, h - 29, theme.border);
+                draw_text(mem_dc, font_small, 14, h - 22, w - 220, h - 4, theme.text_muted, &st.status);
+                draw_text(mem_dc, font_small, w - 210, h - 22, w - 12, h - 4, theme.good, &st.poller.snap.agent_info);
+            }
+        });
+
+        BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+        SelectObject(mem_dc, old_bmp);
+        DeleteObject(bmp);
+        DeleteObject(font_title);
+        DeleteObject(font_body);
+        DeleteObject(font_small);
+        DeleteObject(font_mono);
+        DeleteDC(mem_dc);
+        EndPaint(hwnd, &ps);
+    }
+}
+
+#[cfg(windows)]
+fn paint_tab_content(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    st: &mut AppState,
+    theme: &NoxTheme,
+    x: i32,
+    y: i32,
+    w: i32,
+    font_title: windows_sys::Win32::Graphics::Gdi::HFONT,
+    font_body: windows_sys::Win32::Graphics::Gdi::HFONT,
+    font_small: windows_sys::Win32::Graphics::Gdi::HFONT,
+    font_mono: windows_sys::Win32::Graphics::Gdi::HFONT,
+) {
+    match st.tab {
+        NavTab::Dashboard => {
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "DASHBOARD — LIVE HARDWARE TELEMETRY");
+            let card_w = (w - 24) / 3;
+            let cy = y + 38;
+            round_box(hdc, x, cy, x + card_w, cy + 108, theme.bg_card, theme.border);
+            draw_text(hdc, font_small, x + 14, cy + 12, x + card_w - 10, cy + 32, theme.text_muted, "CPU LOAD");
+            draw_text(hdc, font_mono, x + 14, cy + 40, x + card_w - 10, cy + 70, theme.accent, &format!("{}%", st.poller.snap.cpu_pct));
+
+            let x2 = x + card_w + 12;
+            round_box(hdc, x2, cy, x2 + card_w, cy + 108, theme.bg_card, theme.border);
+            draw_text(hdc, font_small, x2 + 14, cy + 12, x2 + card_w - 10, cy + 32, theme.text_muted, "SYSTEM RAM");
+            draw_text(hdc, font_mono, x2 + 14, cy + 40, x2 + card_w - 10, cy + 70, theme.good, &format!("{:.1}/{:.1} GB", st.poller.snap.ram_used_gb, st.poller.snap.ram_total_gb));
+            draw_text(hdc, font_small, x2 + 14, cy + 76, x2 + card_w - 10, cy + 96, theme.text_muted, &format!("Swap: {}%", st.poller.snap.swap_pct));
+
+            let x3 = x2 + card_w + 12;
+            round_box(hdc, x3, cy, x + w, cy + 108, theme.bg_card, theme.border);
+            draw_text(hdc, font_small, x3 + 14, cy + 12, x + w - 10, cy + 32, theme.text_muted, "GPU TELEMETRY");
+            draw_text(hdc, font_mono, x3 + 14, cy + 40, x + w - 10, cy + 70, theme.warn, &st.poller.snap.gpu_temp);
+            draw_text(hdc, font_small, x3 + 14, cy + 76, x + w - 10, cy + 96, theme.text_muted, &format!("Load {} | {}", st.poller.snap.gpu_util, st.poller.snap.gpu_power));
+        }
+        NavTab::Network => {
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "NETWORK — LIVE TRAFFIC & DNS");
+            round_box(hdc, x, y + 38, x + w, y + 170, theme.bg_card, theme.border);
+            draw_text(hdc, font_mono, x + 16, y + 58, x + w - 16, y + 86, theme.good, &format!("Download: {}", format_speed_si(st.poller.snap.down_bps)));
+            draw_text(hdc, font_mono, x + 16, y + 92, x + w - 16, y + 120, theme.accent, &format!("Upload:   {}", format_speed_si(st.poller.snap.up_bps)));
+            round_box(hdc, x + 16, y + 128, x + 180, y + 158, theme.accent, theme.accent);
+            draw_text(hdc, font_small, x + 36, y + 135, x + 170, y + 154, 0x00FFFFFF, "Flush DNS Cache");
+            st.hits.push(HitZone { x1: x + 16, y1: y + 128, x2: x + 180, y2: y + 158, action: Action::FlushDns });
+        }
+        NavTab::Cpu => {
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "CPU PERFORMANCE & POWER PLAN");
+            round_box(hdc, x, y + 38, x + w, y + 170, theme.bg_card, theme.border);
+            draw_text(hdc, font_mono, x + 16, y + 58, x + w - 16, y + 86, theme.accent, &format!("Live CPU Usage: {}%", st.poller.snap.cpu_pct));
+            draw_text(hdc, font_body, x + 16, y + 96, x + w - 16, y + 150, theme.text_primary, &st.power_plan_summary);
+        }
+        NavTab::Gpu => {
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "GPU TUNING & SAFETY STATUS");
+            round_box(hdc, x, y + 38, x + w, y + 210, theme.bg_card, theme.border);
+            draw_text(hdc, font_body, x + 16, y + 54, x + w - 16, y + 78, theme.text_primary, &st.poller.snap.gpu_name);
+            draw_text(hdc, font_mono, x + 16, y + 86, x + w - 16, y + 114, theme.warn, &format!("Temp: {}   Load: {}", st.poller.snap.gpu_temp, st.poller.snap.gpu_util));
+            draw_text(hdc, font_mono, x + 16, y + 118, x + w - 16, y + 146, theme.good, &format!("VRAM: {}   Power: {}", st.poller.snap.gpu_vram, st.poller.snap.gpu_power));
+            draw_text(hdc, font_small, x + 16, y + 166, x + w - 16, y + 196, theme.text_muted, "Hardware Safety: Strict undervolt-only cap (<= 975 mV); overvolting blocked.");
+        }
+        NavTab::Screens => {
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "SCREENS — BRIGHTNESS PRESETS (SCREENS ONLY)");
+            round_box(hdc, x, y + 38, x + w, y + 150, theme.bg_card, theme.border);
+            draw_text(hdc, font_body, x + 16, y + 54, x + w - 16, y + 78, theme.text_muted, "Quick Internal Display Brightness Presets (WMI):");
+            let presets = [("Night 25%", 25), ("Work 55%", 55), ("Game 85%", 85), ("Max 100%", 100)];
+            for (i, (lbl, pct)) in presets.iter().enumerate() {
+                let bx = x + 16 + (i as i32) * 130;
+                round_box(hdc, bx, y + 92, bx + 116, y + 126, theme.bg_surface, theme.accent);
+                draw_text(hdc, font_small, bx + 18, y + 101, bx + 110, y + 120, theme.text_primary, lbl);
+                st.hits.push(HitZone { x1: bx, y1: y + 92, x2: bx + 116, y2: y + 126, action: Action::SetBrightness(*pct) });
+            }
+        }
+        NavTab::PcCare => {
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "PC CARE — MEMORY & SWAP HEALTH");
+            round_box(hdc, x, y + 38, x + w, y + 160, theme.bg_card, theme.border);
+            draw_text(hdc, font_mono, x + 16, y + 58, x + w - 16, y + 86, theme.good, &format!("Physical RAM: {:.1} / {:.1} GB ({}%)", st.poller.snap.ram_used_gb, st.poller.snap.ram_total_gb, st.poller.snap.ram_pct));
+            draw_text(hdc, font_mono, x + 16, y + 96, x + w - 16, y + 124, theme.warn, &format!("Pagefile / Swap Usage: {}%", st.poller.snap.swap_pct));
+        }
+        NavTab::Updates => {
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "UPDATES — WINGET & NOX RELEASES");
+            round_box(hdc, x, y + 38, x + w, y + 220, theme.bg_card, theme.border);
+            round_box(hdc, x + 16, y + 54, x + 196, y + 86, theme.accent, theme.accent);
+            draw_text(hdc, font_small, x + 32, y + 62, x + 190, y + 82, 0x00FFFFFF, "Scan Winget Updates");
+            st.hits.push(HitZone { x1: x + 16, y1: y + 54, x2: x + 196, y2: y + 86, action: Action::ScanWinget });
+
+            round_box(hdc, x + 210, y + 54, x + 410, y + 86, theme.bg_surface, theme.border);
+            draw_text(hdc, font_small, x + 226, y + 62, x + 404, y + 82, theme.text_primary, "Open GitHub Releases");
+            st.hits.push(HitZone { x1: x + 210, y1: y + 54, x2: x + 410, y2: y + 86, action: Action::OpenReleases });
+
+            draw_text(hdc, font_small, x + 16, y + 104, x + w - 16, y + 210, theme.text_muted, &st.winget_summary);
+        }
+        NavTab::Themes => {
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "THEME STUDIO — CLICK ANY THEME TO APPLY LIVE");
+            let mut ty = y + 40;
+            for t in THEMES {
+                let active = st.theme_id == t.id;
+                round_box(hdc, x, ty, x + w, ty + 54, theme.bg_card, if active { t.accent } else { theme.border });
+                round_box(hdc, x + 14, ty + 16, x + 36, ty + 38, t.accent, t.accent);
+                draw_text(hdc, font_body, x + 48, ty + 8, x + w - 110, ty + 30, theme.text_primary, t.name);
+                draw_text(hdc, font_small, x + 48, ty + 30, x + w - 110, ty + 48, theme.text_muted, t.tagline);
+                draw_text(hdc, font_small, x + w - 90, ty + 18, x + w - 14, ty + 38, if active { t.accent } else { theme.text_muted }, if active { "ACTIVE" } else { "APPLY" });
+                st.hits.push(HitZone { x1: x, y1: ty, x2: x + w, y2: ty + 54, action: Action::SelectTheme(t.id) });
+                ty += 64;
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn make_font(height: i32, weight: i32, face: &str) -> windows_sys::Win32::Graphics::Gdi::HFONT {
+    use windows_sys::Win32::Graphics::Gdi::CreateFontW;
+    let w = to_wide(face);
+    unsafe { CreateFontW(-height, 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, 5, 0, w.as_ptr()) }
+}
+
+#[cfg(windows)]
+fn fill_rect(hdc: windows_sys::Win32::Graphics::Gdi::HDC, x1: i32, y1: i32, x2: i32, y2: i32, color: u32) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect};
+    let rc = RECT { left: x1, top: y1, right: x2, bottom: y2 };
+    unsafe {
+        let br = CreateSolidBrush(color);
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+    }
+}
+
+#[cfg(windows)]
+fn round_box(hdc: windows_sys::Win32::Graphics::Gdi::HDC, x1: i32, y1: i32, x2: i32, y2: i32, fill: u32, stroke: u32) {
+    use windows_sys::Win32::Graphics::Gdi::{CreatePen, CreateSolidBrush, DeleteObject, RoundRect, SelectObject, PS_SOLID};
+    unsafe {
+        let br = CreateSolidBrush(fill);
+        let pen = CreatePen(PS_SOLID, 1, stroke);
+        let old_b = SelectObject(hdc, br);
+        let old_p = SelectObject(hdc, pen);
+        RoundRect(hdc, x1, y1, x2, y2, 12, 12);
+        SelectObject(hdc, old_b);
+        SelectObject(hdc, old_p);
+        DeleteObject(br);
+        DeleteObject(pen);
+    }
+}
+
+#[cfg(windows)]
+fn draw_text(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    font: windows_sys::Win32::Graphics::Gdi::HFONT,
+    x1: i32,
+    y1: i32,
+    x2: i32,
+    y2: i32,
+    color: u32,
+    text: &str,
+) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{DrawTextW, SelectObject, SetBkMode, SetTextColor, DT_LEFT, DT_WORDBREAK, TRANSPARENT};
+    let mut rc = RECT { left: x1, top: y1, right: x2, bottom: y2 };
+    let w = to_wide(text);
+    unsafe {
+        let old_f = SelectObject(hdc, font);
+        SetBkMode(hdc, TRANSPARENT as i32);
+        SetTextColor(hdc, color);
+        DrawTextW(hdc, w.as_ptr(), (w.len().saturating_sub(1)) as i32, &mut rc, DT_LEFT | DT_WORDBREAK);
+        SelectObject(hdc, old_f);
+    }
+}
