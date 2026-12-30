@@ -24,7 +24,9 @@ public sealed record OfflineThreatScanReport(
     IReadOnlyList<string> RiskFindings,
     int RiskScore,
     string Verdict,
-    string FormattedSummary);
+    string FormattedSummary,
+    string? MatchedSignatureFamily = null,
+    IReadOnlyList<YaraMatchResult>? YaraMatches = null);
 
 public sealed record DefenderScanResult(bool Ran, bool ThreatFound, string Summary);
 
@@ -72,7 +74,11 @@ public static class FileThreatScannerService
         ["AdjustTokenPrivileges"] = "Privilege escalation attempt"
     };
 
-    public static OfflineThreatScanReport AnalyzeFileOffline(string filePath, bool isSignedTrusted = false, string signatureSummary = "Not checked")
+    public static OfflineThreatScanReport AnalyzeFileOffline(
+        string filePath,
+        bool isSignedTrusted = false,
+        string signatureSummary = "Not checked",
+        string? signaturePackDir = null)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
         {
@@ -205,10 +211,23 @@ public static class FileThreatScannerService
             findings.Add($"References sensitive API(s): {string.Join(", ", suspiciousApis)}.");
         }
 
-        score = Math.Clamp(score, 0, 100);
-        string verdict = score switch
+        // Offline Multi-Engine Signature DB + YARA Rule Scan (100% local, zero internet)
+        var sigMatch = OfflineSignatureEngine.ScanBytesAndHash(fileBytes, sha256, signaturePackDir);
+        if (sigMatch.HashMatched)
         {
-            >= 65 => "HIGH RISK",
+            score += 85;
+            findings.Add($"SIGNATURE MATCH: Offline SHA-256 database flagged as '{sigMatch.MatchedHashFamily}'.");
+        }
+
+        foreach (var ym in sigMatch.YaraMatches)
+        {
+            score += ym.SeverityScore;
+            findings.Add($"YARA MATCH [{ym.RuleName}]: {ym.Description} ({string.Join(", ", ym.MatchedPatterns)}).");
+        }
+
+        score = Math.Clamp(score, 0, 100);
+        string verdict = (sigMatch.HashMatched || score >= 65) ? "HIGH RISK" : score switch
+        {
             >= 40 => "SUSPICIOUS",
             >= 20 => "LOW RISK (Review)",
             _ => "CLEAN"
@@ -219,6 +238,10 @@ public static class FileThreatScannerService
 
         var sb = new StringBuilder();
         sb.AppendLine($"  • Risk Verdict:        {verdict} (Score {score}/100)");
+        if (sigMatch.HashMatched)
+            sb.AppendLine($"  • Offline Hash DB:     MATCHED — {sigMatch.MatchedHashFamily}");
+        if (sigMatch.YaraMatches.Count > 0)
+            sb.AppendLine($"  • Offline YARA Rules:  {string.Join(", ", sigMatch.YaraMatches.Select(y => y.RuleName))}");
         sb.AppendLine($"  • SHA-256:             {sha256}");
         sb.AppendLine($"  • MD5:                 {md5}");
         sb.AppendLine($"  • PE Architecture:     {arch} · {fileSize / 1024.0:N1} KB · Max Entropy {maxEntropy:F2}/8.00");
@@ -238,7 +261,8 @@ public static class FileThreatScannerService
 
         return new OfflineThreatScanReport(
             filePath, fileSize, sha256, md5, arch, isSignedTrusted, signatureSummary,
-            Math.Round(maxEntropy, 2), sections, dllList, apiList, findings, score, verdict, sb.ToString().TrimEnd());
+            Math.Round(maxEntropy, 2), sections, dllList, apiList, findings, score, verdict, sb.ToString().TrimEnd(),
+            sigMatch.MatchedHashFamily, sigMatch.YaraMatches);
     }
 
     public static double ComputeShannonEntropy(ReadOnlySpan<byte> data)

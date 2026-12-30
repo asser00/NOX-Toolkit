@@ -2062,7 +2062,8 @@
 
                             <Border Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="14">
                                 <StackPanel>
-                                    <TextBlock Text="FILE &amp; APP SECURITY SCANNER (OFFLINE PE/DLL + DEFENDER + ONLINE HASH)" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8"/>
+                                    <TextBlock Text="FILE &amp; APP SECURITY SCANNER (OFFLINE PE/DLL + YARA + DEFENDER)" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,4"/>
+                                    <TextBlock x:Name="LblOfflinePackStatus" Text="Offline Pack: loading..." FontSize="10.8" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,8"/>
                                     <Grid Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -2073,11 +2074,13 @@
                                         <Button Grid.Column="2" Content="Browse..." Padding="9,4" FontSize="11" Click="OnToolboxBrowseScanFileClick"/>
                                     </Grid>
                                     <WrapPanel Margin="0,0,0,8">
-                                        <Button x:Name="BtnToolboxOfflineScan" Content="Offline PE/DLL Scan" Padding="9,4" FontSize="11" Style="{StaticResource AccentButton}" Margin="0,0,6,4" Click="OnToolboxOfflineScanFileClick" ToolTip="Reads PE headers, section entropy, imported DLLs, suspicious APIs &amp; SHA-256 completely offline."/>
+                                        <Button x:Name="BtnToolboxOfflineScan" Content="Offline PE/YARA Scan" Padding="9,4" FontSize="11" Style="{StaticResource AccentButton}" Margin="0,0,6,4" Click="OnToolboxOfflineScanFileClick" ToolTip="Reads PE headers, section entropy, imported DLLs, suspicious APIs, local SHA-256 signature DB &amp; YARA rules completely offline."/>
                                         <Button x:Name="BtnToolboxDefenderScan" Content="Defender Scan" Padding="9,4" FontSize="11" Margin="0,0,6,4" Click="OnToolboxDefenderScanFileClick" ToolTip="Runs Windows Defender CLI offline signature engine on this exact file."/>
-                                        <Button x:Name="BtnToolboxOnlineHash" Content="Online Hash (VT)" Padding="9,4" FontSize="11" Margin="0,0,0,4" Click="OnToolboxOnlineHashFileClick" ToolTip="Optional: queries MalwareBazaar &amp; opens VirusTotal by SHA-256 hash (never uploads files)."/>
+                                        <Button x:Name="BtnToolboxOnlineHash" Content="Online Hash (VT)" Padding="9,4" FontSize="11" Margin="0,0,6,4" Click="OnToolboxOnlineHashFileClick" ToolTip="Optional: queries MalwareBazaar &amp; opens VirusTotal by SHA-256 hash (never uploads files)."/>
+                                        <Button x:Name="BtnToolboxUpdateAvPack" Content="Update Offline Pack" Padding="9,4" FontSize="11" Margin="0,0,6,4" Click="OnToolboxUpdateAvPackClick" ToolTip="Optional: downloads the latest MalwareBazaar SHA-256 threat hashes into your local offline AV pack."/>
+                                        <Button Content="Import .yar / Hashes" Padding="9,4" FontSize="11" Margin="0,0,0,4" Click="OnToolboxImportAvPackClick" ToolTip="Import custom .yar/.yara rules or SHA-256 hash lists from disk for 100% offline scanning."/>
                                     </WrapPanel>
-                                    <TextBox x:Name="ToolboxSecurityResultBox" Height="130" IsReadOnly="True" Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderSubtle}" FontFamily="Consolas" FontSize="10.8" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Text="Select any .exe or .dll to run an offline PE/DLL static analysis or Windows Defender scan."/>
+                                    <TextBox x:Name="ToolboxSecurityResultBox" Height="130" IsReadOnly="True" Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderSubtle}" FontFamily="Consolas" FontSize="10.8" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Text="Select any .exe or .dll to run an offline PE/DLL + YARA signature scan or Windows Defender scan."/>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -2110,6 +2113,7 @@
                                     <WrapPanel Margin="0,0,0,8">
                                         <Button Content="Pin Active Window (2s)" Padding="9,4" FontSize="11.5" Margin="0,0,6,4" Click="OnToolboxPinWindowClick" ToolTip="Waits 2 seconds so you can click any window, then toggles Always-on-Top on it."/>
                                         <Button Content="Pick Screen Color (2s)" Padding="9,4" FontSize="11.5" Style="{StaticResource AccentButton}" Margin="0,0,6,4" Click="OnToolboxPickColorClick" ToolTip="Waits 2 seconds, samples the exact pixel under your mouse cursor, and copies its HEX code."/>
+                                        <Button x:Name="BtnToolboxOcrExtract" Content="Extract Text (OCR)" Padding="9,4" FontSize="11.5" Style="{StaticResource AccentButton}" Margin="0,0,6,4" Click="OnToolboxOcrExtractClick" ToolTip="Drag-select any region on screen and extract text with built-in Windows OCR (auto-copies to clipboard)."/>
                                         <Button Content="Save Clipboard" Padding="9,4" FontSize="11.5" Margin="0,0,6,4" Click="OnToolboxCaptureClipboardClick" ToolTip="Capture current clipboard text into your lightweight in-memory history."/>
                                         <Button Content="Clear Clips" Padding="9,4" FontSize="11.5" Margin="0,0,0,4" Click="OnToolboxClearClipboardClick" ToolTip="Clear unpinned items from clipboard history."/>
                                     </WrapPanel>

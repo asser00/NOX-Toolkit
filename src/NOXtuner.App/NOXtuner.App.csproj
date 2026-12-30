@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>4.2.0</Version>
-    <InformationalVersion>4.2.0 — Cockpit UI + 6 Live Themes, Reorganized 12-Tab Suite, Unified Rust Mode, Aggressive RAM &amp; Swap Cleaners</InformationalVersion>
+    <Version>4.3.0</Version>
+    <InformationalVersion>4.3.0 — Offline Multi-Engine AV &amp; YARA Packs, Universal AMD ADLX &amp; Intel IGCL GPU Tuning, Windows OCR Text Extractor</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

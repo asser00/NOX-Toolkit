@@ -929,18 +929,8 @@ public partial class App : System.Windows.Application
         _mainWindow?.SetOverlayToggleState(osd.OverlayVisible);
     }
 
-    private static IGpuTuningProvider CreateTuningProvider(NvmlNative sharedNvml)
-    {
-        var nvidia = new NvidiaGpuTuningProvider(sharedNvml);
-        if (nvidia.Capabilities.IsSupported)
-        {
-            return nvidia;
-        }
-        nvidia.Dispose();
-
-        var amd = new AmdAdlxTuningProvider();
-        return amd;
-    }
+    private static IGpuTuningProvider CreateTuningProvider(NvmlNative sharedNvml) =>
+        GpuTuningProviderFactory.CreateBest(sharedNvml);
 
     internal void ReleaseSingleInstanceForRestart()
     {

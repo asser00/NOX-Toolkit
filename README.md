@@ -1,6 +1,6 @@
 # NOX Toolkit
 
-[![Version](https://img.shields.io/badge/version-v4.2.0-ff6b2b.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v4.3.0-ff6b2b.svg)](CHANGELOG.md)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-38bdf8.svg)](#cross-platform-support-windows--macos--linux)
 [![.NET](https://img.shields.io/badge/.NET-10.0-512bd4.svg)](https://dotnet.microsoft.com/)

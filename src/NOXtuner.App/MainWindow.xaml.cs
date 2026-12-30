@@ -5427,6 +5427,18 @@ public partial class MainWindow : Window
         ChkFeaturePerAppNet.IsChecked = f.EnablePerAppNetworkEtw;
         ChkFeatureAutoUpdate.IsChecked = f.EnableAutoUpdateCheckOnStartup;
         ChkFeatureSelfTrim.IsChecked = f.EnableAutoSelfRamTrim;
+        RefreshOfflineAvPackLabel();
+    }
+
+    private void RefreshOfflineAvPackLabel()
+    {
+        try
+        {
+            var status = OfflineSignatureEngine.GetPackStatus();
+            if (LblOfflinePackStatus != null)
+                LblOfflinePackStatus.Text = status.Summary;
+        }
+        catch { }
     }
 
     private void OnFeatureManagerChanged(object sender, RoutedEventArgs e)
@@ -5599,6 +5611,93 @@ public partial class MainWindow : Window
         finally
         {
             if (IsLoaded) BtnToolboxOnlineHash.IsEnabled = true;
+        }
+    }
+
+    private async void OnToolboxUpdateAvPackClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            BtnToolboxUpdateAvPack.IsEnabled = false;
+            ToolboxSecurityResultBox.Text = "Downloading latest MalwareBazaar SHA-256 threat pack for offline scanning...";
+            var (ok, msg, status) = await OfflineSignatureEngine.DownloadLatestSignaturePackAsync();
+            if (!IsLoaded) return;
+            LblOfflinePackStatus.Text = status.Summary;
+            ToolboxSecurityResultBox.Text = msg;
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded) ToolboxSecurityResultBox.Text = $"Pack update error: {ex.Message}";
+        }
+        finally
+        {
+            if (IsLoaded) BtnToolboxUpdateAvPack.IsEnabled = true;
+        }
+    }
+
+    private void OnToolboxImportAvPackClick(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Import Offline YARA Rules (.yar/.yara) or SHA-256 Hash List (.txt)",
+            Filter = "YARA Rules & Hash Lists (*.yar;*.yara;*.txt)|*.yar;*.yara;*.txt|All Files (*.*)|*.*"
+        };
+        if (dlg.ShowDialog(this) != true) return;
+
+        var (_, msg, status) = OfflineSignatureEngine.ImportLocalPackFile(dlg.FileName);
+        LblOfflinePackStatus.Text = status.Summary;
+        ToolboxSecurityResultBox.Text = msg;
+    }
+
+    private async void OnToolboxOcrExtractClick(object sender, RoutedEventArgs e)
+    {
+        string? tempPng = null;
+        try
+        {
+            BtnToolboxOcrExtract.IsEnabled = false;
+            LblPickedColor.Text = "Drag a rectangle over any text on screen (Esc to cancel)...";
+
+            var prevState = WindowState;
+            WindowState = WindowState.Minimized;
+            await Task.Delay(180);
+
+            var snip = new ScreenSnipWindow();
+            bool? ok = snip.ShowDialog();
+
+            WindowState = prevState;
+            Activate();
+
+            if (ok != true || snip.SelectedPhysicalRect is not { } rect)
+            {
+                LblPickedColor.Text = "OCR text extraction canceled.";
+                return;
+            }
+
+            tempPng = ScreenSnipWindow.CaptureRegionToTempPng(rect);
+            LblPickedColor.Text = "Running built-in Windows OCR...";
+
+            var res = await ScreenOcrService.RecognizeImageFileAsync(tempPng);
+            if (!IsLoaded) return;
+
+            LblPickedColor.Text = res.StatusMessage;
+            if (res.Success && !string.IsNullOrWhiteSpace(res.ExtractedText))
+            {
+                try { System.Windows.Clipboard.SetText(res.ExtractedText); } catch { }
+                _clipboardHistory.Add(res.ExtractedText);
+                RefreshToolboxClipboardList();
+            }
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded) LblPickedColor.Text = $"OCR error: {ex.Message}";
+        }
+        finally
+        {
+            if (!string.IsNullOrWhiteSpace(tempPng))
+            {
+                try { File.Delete(tempPng); } catch { }
+            }
+            if (IsLoaded) BtnToolboxOcrExtract.IsEnabled = true;
         }
     }
 
