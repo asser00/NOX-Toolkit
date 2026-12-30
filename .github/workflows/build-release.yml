@@ -44,7 +44,7 @@ jobs:
       - name: Build 1-File Windows Setup Installer & Tiny Patch Installer (Inno Setup EXE)
         shell: pwsh
         run: |
-          $ver = if ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)') { $Matches[1] } else { "4.2.0" }
+          $ver = if ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)') { $Matches[1] } else { "4.3.0" }
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc).Source }
           & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\dist\NOXToolkit-Setup-Source-win-x64" "/DOutputDir=$PWD\dist" "installer\NOXToolkit.iss"
@@ -129,6 +129,7 @@ jobs:
     needs: [ windows-flagship, crossplatform-desktop ]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: release-artifacts
@@ -137,8 +138,22 @@ jobs:
         run: |
           cd release-artifacts
           sha256sum * > SHA256SUMS.txt
+      - name: Extract Formatted Release Notes from CHANGELOG.md
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          awk -v tag="## [${TAG}]" '
+            index($0, tag) == 1 { capture=1; next }
+            capture && /^---$/ { exit }
+            capture { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "Release ${TAG} — see [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/CHANGELOG.md) for full details." > release-notes.md
+          fi
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: "NOX Toolkit ${{ github.ref_name }}"
+          body_path: release-notes.md
+          generate_release_notes: false
           files: release-artifacts/*
