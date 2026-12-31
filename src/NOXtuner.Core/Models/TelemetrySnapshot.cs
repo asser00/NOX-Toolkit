@@ -79,13 +79,22 @@ public sealed record NetworkMetrics(
     public static NetworkMetrics Empty { get; } = new(-1, 0, false, 0, 0, 0, 0, "");
 }
 
+public sealed record StorageMetrics(
+    string DriveName,
+    double TempCelsius,
+    bool HasTempSensor)
+{
+    public static StorageMetrics Empty { get; } = new("SSD", 0, false);
+}
+
 public sealed record TelemetrySnapshot(
     DateTime TimestampUtc,
     FrameMetrics Frame,
     CpuMetrics Cpu,
     GpuMetrics Gpu,
     RamMetrics Ram,
-    NetworkMetrics? Network = null)
+    NetworkMetrics? Network = null,
+    StorageMetrics? Storage = null)
 {
     public static TelemetrySnapshot Empty { get; } = new(
         DateTime.MinValue,
@@ -93,5 +102,6 @@ public sealed record TelemetrySnapshot(
         CpuMetrics.Empty,
         GpuMetrics.Empty,
         RamMetrics.Empty,
-        NetworkMetrics.Empty);
+        NetworkMetrics.Empty,
+        StorageMetrics.Empty);
 }

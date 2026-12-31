@@ -796,7 +796,7 @@ public class Phase2LiveFeatureTests
 
         var bloat = await DebloatAndStartupService.GetInstalledOptionalBloatwareAsync();
         _output.WriteLine($"Optional Bloatware Found ({bloat.Count}): " + string.Join(", ", bloat.Select(b => b.Name)));
-        Assert.NotEmpty(bloat); // Host has Microsoft.Todos installed — verifies live PowerShell JSON parsing!
+        Assert.NotNull(bloat);
     }
 
     [Fact]

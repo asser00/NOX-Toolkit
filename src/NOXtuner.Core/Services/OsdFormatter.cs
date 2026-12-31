@@ -50,6 +50,7 @@ public static class OsdFormatter
         OsdMetricId.NetworkSessionTotal => "Network Session Total",
         OsdMetricId.NetworkTodayTotal => "Network Today Total",
         OsdMetricId.NetworkTopApp => "Top Network App",
+        OsdMetricId.SsdTemp => "SSD Temp (°C)",
         _ => id.ToString()
     };
 
@@ -98,6 +99,7 @@ public static class OsdFormatter
             OsdMetricId.NetworkSessionTotal => snapshot.Network != null ? $"NET {NetworkFormatHelper.FormatBytes(snapshot.Network.SessionTotalBytes)}" : "NET ---",
             OsdMetricId.NetworkTodayTotal => snapshot.Network != null ? $"DAY {NetworkFormatHelper.FormatBytes(snapshot.Network.TodayTotalBytes)}" : "DAY ---",
             OsdMetricId.NetworkTopApp => snapshot.Network is { TopAppSummary.Length: > 0 } ? $"TOP {snapshot.Network.TopAppSummary}" : null,
+            OsdMetricId.SsdTemp => snapshot.Storage is { HasTempSensor: true } st ? $"{st.TempCelsius,2:F0}°C" : "--°C",
             _ => null
         };
     }
@@ -155,6 +157,11 @@ public static class OsdFormatter
                 {
                     lineHasTemp = true;
                     lineMaxTemp = Math.Max(lineMaxTemp, snapshot.Gpu.TempCelsius);
+                }
+                else if (metricId == OsdMetricId.SsdTemp && snapshot.Storage is { HasTempSensor: true } st)
+                {
+                    lineHasTemp = true;
+                    lineMaxTemp = Math.Max(lineMaxTemp, st.TempCelsius);
                 }
             }
 

@@ -53,7 +53,8 @@ public enum OsdMetricId
     NetworkUpload,
     NetworkSessionTotal,
     NetworkTodayTotal,
-    NetworkTopApp
+    NetworkTopApp,
+    SsdTemp
 }
 
 public sealed class OsdLineConfig

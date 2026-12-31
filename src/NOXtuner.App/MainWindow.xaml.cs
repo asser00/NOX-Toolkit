@@ -538,6 +538,24 @@ public partial class MainWindow : Window
             DashProcNameText.Text = "Foreground: —";
         }
 
+        if (snapshot.Storage is { HasTempSensor: true } st)
+        {
+            DashSsdTempText.Text = $"{st.TempCelsius:F0} °C";
+            var color = st.TempCelsius >= 70.0
+                ? System.Windows.Media.Color.FromRgb(0xF8, 0x71, 0x71)
+                : st.TempCelsius >= 60.0
+                    ? System.Windows.Media.Color.FromRgb(0xFB, 0xBF, 0x24)
+                    : System.Windows.Media.Color.FromRgb(0x34, 0xD3, 0x99);
+            DashSsdTempText.Foreground = new System.Windows.Media.SolidColorBrush(color);
+            DashSsdNameText.Text = st.DriveName;
+        }
+        else
+        {
+            DashSsdTempText.Text = "-- °C";
+            DashSsdTempText.Foreground = (System.Windows.Media.Brush)FindResource("TextPrimary");
+            DashSsdNameText.Text = "Drive: —";
+        }
+
         UpdateDashboardGraph(snapshot.Frame.RecentFrameTimesMs);
 
         if (_tuningProvider.Capabilities.SupportsFanControl)

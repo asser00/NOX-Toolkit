@@ -161,8 +161,8 @@
                             </Border>
                         </UniformGrid>
 
-                        <!-- Memory Strip: System RAM / GPU VRAM / Process RAM -->
-                        <UniformGrid Columns="3" Margin="0,0,0,14">
+                        <!-- Memory & Storage Strip: System RAM / GPU VRAM / Process RAM / SSD Temp -->
+                        <UniformGrid Columns="4" Margin="0,0,0,14">
                             <Border Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="14,12" Margin="0,0,8,0">
                                 <StackPanel>
                                     <TextBlock Text="SYSTEM RAM" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}"/>
@@ -179,11 +179,19 @@
                                 </StackPanel>
                             </Border>
 
-                            <Border Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="14,12" Margin="8,0,0,0">
+                            <Border Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="14,12" Margin="4,0,4,0">
                                 <StackPanel>
                                     <TextBlock Text="ACTIVE PROCESS RAM" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}"/>
                                     <TextBlock x:Name="DashProcRamText" Text="--- MB" FontSize="20" FontWeight="Bold" FontFamily="Consolas" Foreground="{DynamicResource AccentBrush}" Margin="0,4,0,1"/>
                                     <TextBlock x:Name="DashProcNameText" Text="Foreground: —" FontSize="11" Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="14,12" Margin="8,0,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="SSD / NVME TEMP" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}"/>
+                                    <TextBlock x:Name="DashSsdTempText" Text="-- °C" FontSize="20" FontWeight="Bold" FontFamily="Consolas" Margin="0,4,0,1"/>
+                                    <TextBlock x:Name="DashSsdNameText" Text="Drive: —" FontSize="11" Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
                             </Border>
                         </UniformGrid>

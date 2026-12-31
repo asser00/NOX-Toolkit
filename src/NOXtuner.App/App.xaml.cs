@@ -495,6 +495,8 @@ public partial class App : System.Windows.Application
         bool tgThrottled = _thermalGuard.IsThrottled;
         bool needTopAppOsd = osd.OverlayVisible && !gamingUltraLean &&
             (osd.CustomLines?.Any(l => l?.Items?.Contains(OsdMetricId.NetworkTopApp) == true) == true);
+        bool needSsd = dashboardVisible || benchmarkActive ||
+            (osd.OverlayVisible && (osd.CustomLines?.Any(l => l?.Items?.Contains(OsdMetricId.SsdTemp) == true) == true));
         bool useBits = _profiles.Settings.Network.UseBitsPerSecond;
 
         var sampleTask = Task.Run(() =>
@@ -505,6 +507,7 @@ public partial class App : System.Windows.Application
             }
             var frame = _etw.GetLatestMetrics();
             var (cpu, gpu, ram) = _hardware.Sample(frame.TargetProcessId, frame.TargetProcessName, pollOptions);
+            var storage = needSsd ? _hardware.SampleStorage() : StorageMetrics.Empty;
             var pingNet = _ping?.GetLatest() ?? NetworkMetrics.Empty;
             var netSnap = _networkTraffic?.GetSnapshot() ?? NetworkSpeedSnapshot.Empty;
             string topApp = needTopAppOsd ? (_perAppNetwork?.GetTopActiveAppSummary(useBits) ?? string.Empty) : string.Empty;
@@ -516,7 +519,7 @@ public partial class App : System.Windows.Application
                 TodayTotalBytes = netSnap.TodayTotalBytes,
                 TopAppSummary = topApp
             };
-            var snap = new TelemetrySnapshot(DateTime.UtcNow, frame, cpu, gpu, ram, mergedNet);
+            var snap = new TelemetrySnapshot(DateTime.UtcNow, frame, cpu, gpu, ram, mergedNet, storage);
             var boostStatus = _gameBooster != null
                 ? _gameBooster.EvaluateTick(frame.TargetProcessId, frame.TargetProcessName, frame.Fps, gameBoostCfg, snap.TimestampUtc, tgThrottled)
                 : GameBoostStatus.Idle(false);

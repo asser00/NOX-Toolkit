@@ -21,6 +21,9 @@ public sealed class HardwareTelemetryService : IDisposable
     private readonly NvApiNative _nvapi;
     private readonly bool _ownsNvml;
     private readonly object _lock = new();
+    private readonly object _storageLock = new();
+    private DateTime _lastStorageSampleUtc = DateTime.MinValue;
+    private StorageMetrics _cachedStorage = StorageMetrics.Empty;
     private PerformanceCounter? _cpuUsageCounter;
     private PerformanceCounter? _cpuBaseFreqCounter;
     private PerformanceCounter? _cpuPerfPctCounter;
@@ -462,6 +465,35 @@ public sealed class HardwareTelemetryService : IDisposable
             var ram = new RamMetrics(ramUsedGb, ramTotalGb, procRamMb, foregroundProcessName ?? string.Empty);
 
             return (cpu, gpu, ram);
+        }
+    }
+
+    public StorageMetrics SampleStorage(TimeSpan? minInterval = null)
+    {
+        lock (_storageLock)
+        {
+            if (_disposed)
+            {
+                return StorageMetrics.Empty;
+            }
+
+            TimeSpan interval = minInterval ?? TimeSpan.FromSeconds(5);
+            if (_lastStorageSampleUtc != DateTime.MinValue && (DateTime.UtcNow - _lastStorageSampleUtc) < interval)
+            {
+                return _cachedStorage;
+            }
+
+            var smart = NOXtuner.Core.Services.Diagnostics.HardwareHealthService.ReadStorageSmart();
+            var hottest = smart
+                .Where(d => d.TempCelsius.HasValue)
+                .OrderByDescending(d => d.TempCelsius!.Value)
+                .FirstOrDefault();
+
+            _cachedStorage = hottest is not null && hottest.TempCelsius.HasValue
+                ? new StorageMetrics(hottest.DriveName, hottest.TempCelsius.Value, true)
+                : StorageMetrics.Empty;
+            _lastStorageSampleUtc = DateTime.UtcNow;
+            return _cachedStorage;
         }
     }
 

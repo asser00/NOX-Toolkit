@@ -1,4 +1,6 @@
 using System.Text;
+using NOXtuner.Core.Models;
+using NOXtuner.Core.Services;
 using NOXtuner.Core.Services.Security;
 using NOXtuner.Core.Services.Toolbox;
 using NOXtuner.Core.Services.Tuning;
@@ -135,5 +137,53 @@ public sealed class V430MilestoneTests
         string normalized = ScreenOcrService.NormalizeExtractedText(raw);
         Assert.Equal($"Hello{Environment.NewLine}NOX Toolkit v4.3.0{Environment.NewLine}Line 3", normalized);
         Assert.Equal(string.Empty, ScreenOcrService.NormalizeExtractedText("   \r\n  "));
+    }
+
+    [Fact]
+    public void OsdFormatter_FormatsSsdTempAndAppliesThermalColoring()
+    {
+        Assert.Equal("SSD Temp (°C)", OsdFormatter.GetMetricDisplayName(OsdMetricId.SsdTemp));
+
+        var cfg = new OsdConfig
+        {
+            EnableDynamicTempColors = true,
+            CustomLines =
+            [
+                new OsdLineConfig("SSD", "#FFFFFF", [OsdMetricId.SsdTemp])
+            ]
+        };
+
+        var snapWithSensor = TelemetrySnapshot.Empty with
+        {
+            Storage = new StorageMetrics("NVMe0", 54.0, true)
+        };
+        var rows = OsdFormatter.FormatRenderedRows(snapWithSensor, cfg);
+        Assert.Single(rows);
+        Assert.Contains("54°C", rows[0].Text);
+        Assert.Equal("#34D399", rows[0].ColorHex);
+
+        var snapHot = TelemetrySnapshot.Empty with
+        {
+            Cpu = CpuMetrics.Empty with { TempCelsius = 55.0, HasTempSensor = true },
+            Storage = new StorageMetrics("NVMe0", 85.0, true)
+        };
+        var hotCfg = new OsdConfig
+        {
+            EnableDynamicTempColors = true,
+            CustomLines =
+            [
+                new OsdLineConfig("TEMP", "#FFFFFF", [OsdMetricId.CpuTemp, OsdMetricId.SsdTemp])
+            ]
+        };
+        var hotRows = OsdFormatter.FormatRenderedRows(snapHot, hotCfg);
+        Assert.Single(hotRows);
+        Assert.Contains("85°C", hotRows[0].Text);
+        Assert.Equal("#F87171", hotRows[0].ColorHex);
+
+        var snapEmpty = TelemetrySnapshot.Empty;
+        var emptyRows = OsdFormatter.FormatRenderedRows(snapEmpty, cfg);
+        Assert.Single(emptyRows);
+        Assert.Contains("--°C", emptyRows[0].Text);
+        Assert.Equal("#FFFFFF", emptyRows[0].ColorHex);
     }
 }
