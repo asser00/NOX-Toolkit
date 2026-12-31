@@ -2,7 +2,7 @@
 ; Produces: NOXToolkit-Setup-win-x64.exe
 
 #ifndef AppVersion
-  #define AppVersion "2.7.2"
+  #define AppVersion "4.4.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\NOXToolkit-Windows-Flagship-win-x64"

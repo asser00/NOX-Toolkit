@@ -18,8 +18,8 @@
     <AssemblyName>NOXToolkit</AssemblyName>
     <AssemblyTitle>NOX Toolkit</AssemblyTitle>
     <Product>NOX Toolkit</Product>
-    <Version>4.3.0</Version>
-    <InformationalVersion>4.3.0 — Offline Multi-Engine AV &amp; YARA Packs, Universal AMD ADLX &amp; Intel IGCL GPU Tuning, Windows OCR Text Extractor</InformationalVersion>
+    <Version>4.4.0</Version>
+    <InformationalVersion>4.4.0 — Live SSD/NVMe Temp Telemetry, Stage 2 Native Rust NOXAgent (Tray, Hotkeys, Taskbar Speed, Auto-RAM Trim) &amp; Expanded NOXToolkitRust</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

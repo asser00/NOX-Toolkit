@@ -250,6 +250,21 @@
                                 <TextBlock x:Name="BenchCompareText" Text="Record two CSV runs, then pick Before &amp; After to see FPS, 1% Low, Temp &amp; Power deltas." FontFamily="Consolas" FontSize="11.5" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                             </StackPanel>
                         </Border>
+
+                        <!-- Razer Blade Control Card (auto-hidden when RazerBladeControl.exe is absent) -->
+                        <Border x:Name="DashRazerCard" Visibility="Collapsed" Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="16" Margin="0,14,0,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="RAZER BLADE 14 CONTROL" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextMuted}"/>
+                                    <TextBlock x:Name="DashRazerStatusText" Text="Checking RazerBladeControl status..." FontSize="12.5" Foreground="{DynamicResource TextPrimary}" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="Open Razer Control" Style="{StaticResource AccentButton}" Click="OnOpenRazerControlClick" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                            </Grid>
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>

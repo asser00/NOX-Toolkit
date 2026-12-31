@@ -45,7 +45,7 @@ jobs:
       - name: Build 1-File Windows Setup Installer & Tiny Patch Installer (Inno Setup EXE)
         shell: pwsh
         run: |
-          $ver = if ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)') { $Matches[1] } else { "4.3.0" }
+          $ver = if ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)') { $Matches[1] } else { "4.4.0" }
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc).Source }
           & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\dist\NOXToolkit-Setup-Source-win-x64" "/DOutputDir=$PWD\dist" "installer\NOXToolkit.iss"
@@ -99,7 +99,7 @@ jobs:
         shell: bash
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || VER="2.8.1"
+          [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || VER="4.4.0"
           chmod +x installer/package-macos-dmg.sh
           for MAC_RID in osx-arm64 osx-x64; do
             dotnet publish src/NOXtuner.Desktop/NOXtuner.Desktop.csproj -c Release -r "${MAC_RID}" --self-contained true -p:PublishSingleFile=true -o "dist/NOXToolkit-Desktop-${MAC_RID}"
@@ -111,7 +111,7 @@ jobs:
         shell: bash
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || VER="2.8.1"
+          [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || VER="4.4.0"
           chmod +x installer/package-linux-deb.sh
           ./installer/package-linux-deb.sh "dist/NOXToolkit-Desktop-${{ matrix.rid }}" "$VER" "dist/nox-toolkit_${VER}_amd64.deb"
           tar -czf "dist/NOXToolkit-Desktop-${{ matrix.rid }}.tar.gz" -C "dist/NOXToolkit-Desktop-${{ matrix.rid }}" .

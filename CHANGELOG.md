@@ -5,8 +5,31 @@ All notable changes to **NOX Toolkit** are documented here using [Semantic Versi
 Every release is tagged in Git (`vX.Y.Z`) so you can inspect diffs or roll back cleanly in one command:
 ```powershell
 .\scripts\Rollback-Version.ps1 -List
-.\scripts\Rollback-Version.ps1 -Version v4.3.0
+.\scripts\Rollback-Version.ps1 -Version v4.4.0
 ```
+
+---
+
+## [v4.4.0] — SSD/NVMe Temp Telemetry, Stage 2 Native Rust NOXAgent & Expanded NOXToolkitRust
+**2027-01-01** · Tag: `v4.4.0`
+
+### ✨ New Features
+- **Live SSD / NVMe Temperature Telemetry** (`HardwareTelemetryService`, Dashboard & `OsdFormatter`)
+  - Reads live NVMe / SATA drive temperatures for the Dashboard SSD card and anti-cheat-safe OSD (`{SsdTemp}`) with dynamic thermal coloring (`Green < 60°C`, `Amber 60–74°C`, `Red ≥ 75°C`).
+- **Stage 2 Native Rust `NOXAgent.exe` (`v4.4.0`)** (`tray_and_hotkeys.rs`, `taskbar_monitor.rs`, `memory.rs`)
+  - Native Win32 system tray icon (`Shell_NotifyIconW`) with live `↓ / ↑ / RAM%` tooltip and quick-action menu.
+  - Global Win32 hotkeys (`RegisterHotKey`): `Ctrl+Shift+O` (toggle native OSD), `Ctrl+Shift+M` (launch UI), `Ctrl+Shift+P` (Always-on-Top window pin).
+  - Native Win32 GDI taskbar speed monitor (`Shell_TrayWnd` / `TrayNotifyWnd` anchored) with Decimal SI `↑ / ↓`, `DAY`/`SES` totals, fullscreen game auto-hide, and `MB/s ↔ Mbps` toggle.
+  - 60-second cooldown Auto-RAM Trim (`EmptyWorkingSet`) with critical/protected process allowlist guards.
+- **Expanded Native Rust UI `NOXToolkitRust.exe` (`v4.4.0`)**
+  - Added **Game Booster**, **Swap & RAM**, and **OSD & Hotkeys** tabs (11 tabs total) plus live `agent_config.json` hot-reload controls (`#[serde(flatten)]` preserves unknown settings).
+- **Packaging, Distribution & Companion Controls**
+  - Added `winget` (`packaging/winget/NOXROV.NOXToolkit.yaml`) and Homebrew (`packaging/homebrew/nox-toolkit.rb`) manifests, automated `scripts/Update-PackageManifests.ps1`, and SignPath Foundation open-source code-signing guide (`packaging/DISTRIBUTION_AND_SIGNING.md`).
+  - Added an auto-detected **Razer Blade Control** companion card on the Dashboard that automatically stays hidden when `RazerBladeControl.exe` is not present.
+  - Bundled `NOXToolkitRust.exe` into `NOXToolkit-Patch.iss`.
+
+### 🛡️ Verification
+- Verified across `.NET` Windows (`NOXtuner.Tests`), Cross-Platform (`NOXtuner.CrossPlatform.Tests`), and native Rust (`NOXAgent` & `NOXToolkitRust`) test suites (`145 / 145` passing).
 
 ---
 

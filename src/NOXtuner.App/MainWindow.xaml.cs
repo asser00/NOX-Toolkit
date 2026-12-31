@@ -78,6 +78,8 @@ public partial class MainWindow : Window
     private readonly List<CpuTargetProcess> _forceTargetCache = [];
     private readonly List<(int Pid, string Name, double WorkingSetMb)> _gameBoostRunningCache = [];
     private readonly List<PerAppTrafficRow> _perAppNetCache = [];
+    private string? _razerControlExePath;
+    private bool _razerControlResolved;
     private readonly List<(string RemoteIp, string DisplayLine)> _remoteConnCache = [];
     private readonly List<NetworkPeriodRow> _netPeriodCache = [];
     private NetworkUsagePeriod _selectedNetPeriod = NetworkUsagePeriod.Hourly;
@@ -554,6 +556,43 @@ public partial class MainWindow : Window
             DashSsdTempText.Text = "-- °C";
             DashSsdTempText.Foreground = (System.Windows.Media.Brush)FindResource("TextPrimary");
             DashSsdNameText.Text = "Drive: —";
+        }
+
+        if (DashRazerStatusText != null && DashRazerCard != null)
+        {
+            if (!_razerControlResolved)
+            {
+                _razerControlExePath = FindRazerBladeControlExe();
+                _razerControlResolved = true;
+            }
+
+            var rbcProcs = Process.GetProcessesByName("RazerBladeControl");
+            try
+            {
+                if (rbcProcs.Length == 0 && string.IsNullOrEmpty(_razerControlExePath))
+                {
+                    DashRazerCard.Visibility = Visibility.Collapsed;
+                }
+                else
+                {
+                    DashRazerCard.Visibility = Visibility.Visible;
+                    if (rbcProcs.Length > 0)
+                    {
+                        double ramMb = rbcProcs[0].WorkingSet64 / (1024.0 * 1024.0);
+                        DashRazerStatusText.Text = $"Running (PID {rbcProcs[0].Id}, {ramMb:F1} MB RAM) — RGB, Fans, Wi-Fi & BIOS Control";
+                        DashRazerStatusText.Foreground = (System.Windows.Media.Brush)FindResource("GoodBrush");
+                    }
+                    else
+                    {
+                        DashRazerStatusText.Text = "Stopped — click 'Open Razer Control' to manage RGB, Fans, Wi-Fi & BIOS.";
+                        DashRazerStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var p in rbcProcs) p.Dispose();
+            }
         }
 
         UpdateDashboardGraph(snapshot.Frame.RecentFrameTimesMs);
@@ -1242,6 +1281,56 @@ public partial class MainWindow : Window
     }
 
     private void OnRefreshBenchmarksClick(object sender, RoutedEventArgs e) => RefreshBenchmarkListUi();
+
+    private static string? FindRazerBladeControlExe()
+    {
+        string[] candidates =
+        [
+            Environment.GetEnvironmentVariable("RAZER_BLADE_CONTROL_EXE") ?? string.Empty,
+            System.IO.Path.Combine(AppContext.BaseDirectory, "RazerBladeControl.exe"),
+            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RazerBladeControl", "RazerBladeControl.exe"),
+            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RazerBladeControl", "RazerBladeControl.exe"),
+            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "source", "RazerBladeControl", "bin", "Release", "net10.0-windows", "RazerBladeControl.exe"),
+        ];
+
+        foreach (string p in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(p) && File.Exists(p))
+            {
+                return p;
+            }
+        }
+
+        return null;
+    }
+
+    private void OnOpenRazerControlClick(object sender, RoutedEventArgs e)
+    {
+        var razerExe = _razerControlExePath ?? FindRazerBladeControlExe();
+        if (string.IsNullOrEmpty(razerExe) || !File.Exists(razerExe))
+        {
+            _razerControlExePath = null;
+            if (DashRazerCard != null)
+            {
+                DashRazerCard.Visibility = Visibility.Collapsed;
+            }
+            FooterStatusText.Text = "RazerBladeControl.exe was not found on this PC.";
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo(razerExe)
+            {
+                WorkingDirectory = System.IO.Path.GetDirectoryName(razerExe) ?? string.Empty,
+                UseShellExecute = true
+            });
+            FooterStatusText.Text = "Launched RazerBladeControl.exe.";
+        }
+        catch (Exception ex)
+        {
+            FooterStatusText.Text = "Failed to launch RazerBladeControl: " + ex.Message;
+        }
+    }
 
     private void RefreshBenchmarkListUi()
     {

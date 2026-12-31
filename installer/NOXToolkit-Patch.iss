@@ -3,7 +3,7 @@
 ; Updates an existing NOX Toolkit installation without re-downloading the .NET 10 runtime.
 
 #ifndef AppVersion
-  #define AppVersion "2.8.2"
+  #define AppVersion "4.4.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\NOXToolkit-Setup-Source-win-x64"
@@ -51,6 +51,7 @@ Source: "{#SourceDir}\NOXtuner.Core.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\NOXToolkit.deps.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\NOXToolkit.runtimeconfig.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\NOXAgent.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#SourceDir}\NOXToolkitRust.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Run]
 Filename: "{app}\NOXToolkit.exe"; Description: "Launch NOX Toolkit v{#AppVersion}"; Flags: nowait postinstall skipifsilent runascurrentuser
