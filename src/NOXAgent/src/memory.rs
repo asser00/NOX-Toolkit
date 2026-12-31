@@ -101,6 +101,92 @@ pub fn trim_self_working_set() {
     }
 }
 
+const CRITICAL_OR_PROTECTED_EXES: &[&str] = &[
+    "system",
+    "idle",
+    "registry",
+    "smss",
+    "csrss",
+    "wininit",
+    "services",
+    "lsass",
+    "dwm",
+    "audiodg",
+    "fontdrvhost",
+    "noxagent",
+    "noxtoolkit",
+    "noxtoolkitrust",
+];
+
+pub fn is_critical_or_protected_process(exe_name_lower: &str, protected_apps: &[String]) -> bool {
+    let trimmed = exe_name_lower.trim().to_ascii_lowercase();
+    let stem = trimmed.strip_suffix(".exe").unwrap_or(&trimmed);
+    if stem.is_empty() || CRITICAL_OR_PROTECTED_EXES.contains(&stem) {
+        return true;
+    }
+    protected_apps.iter().any(|p| {
+        let pl = p.trim().to_ascii_lowercase();
+        let ps = pl.strip_suffix(".exe").unwrap_or(&pl);
+        !ps.is_empty() && ps == stem
+    })
+}
+
+#[cfg(windows)]
+pub fn trim_background_working_sets(active_game_pid: Option<u32>, protected_apps: &[String]) -> usize {
+    use std::mem::{size_of, zeroed};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::ProcessStatus::EmptyWorkingSet;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+    };
+
+    let self_pid = std::process::id();
+    let mut trimmed = 0usize;
+
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return 0;
+        }
+
+        let mut pe: PROCESSENTRY32W = zeroed();
+        pe.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+
+        if Process32FirstW(snap, &mut pe) != 0 {
+            loop {
+                let pid = pe.th32ProcessID;
+                if pid > 4 && pid != self_pid && Some(pid) != active_game_pid {
+                    let len = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
+                    let exe_lower = String::from_utf16_lossy(&pe.szExeFile[..len]).to_ascii_lowercase();
+                    if !is_critical_or_protected_process(&exe_lower, protected_apps) {
+                        let h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                        if !h.is_null() {
+                            if EmptyWorkingSet(h) != 0 {
+                                trimmed += 1;
+                            }
+                            CloseHandle(h);
+                        }
+                    }
+                }
+                if Process32NextW(snap, &mut pe) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+    }
+
+    trimmed
+}
+
+#[cfg(not(windows))]
+pub fn trim_background_working_sets(_active_game_pid: Option<u32>, _protected_apps: &[String]) -> usize {
+    0
+}
+
 #[cfg(not(windows))]
 pub fn read_memory_telemetry() -> MemoryTelemetry {
     MemoryTelemetry::default()
@@ -125,5 +211,18 @@ mod tests {
         assert!(mem.ram_used_pct <= 100);
         let ws = self_working_set_mb();
         assert!(ws > 0.0 && ws < 100.0, "Expected tiny native Rust footprint, got {ws} MB");
+    }
+
+    #[test]
+    fn protects_critical_and_user_processes() {
+        let user = vec!["discord".to_string(), "obs64.exe".to_string()];
+        assert!(is_critical_or_protected_process("system", &user));
+        assert!(is_critical_or_protected_process("lsass.exe", &user));
+        assert!(is_critical_or_protected_process("noxagent.exe", &user));
+        assert!(is_critical_or_protected_process("noxtoolkit.exe", &user));
+        assert!(is_critical_or_protected_process("noxtoolkitrust.exe", &user));
+        assert!(is_critical_or_protected_process("discord.exe", &user));
+        assert!(is_critical_or_protected_process("obs64.exe", &user));
+        assert!(!is_critical_or_protected_process("chrome.exe", &user));
     }
 }

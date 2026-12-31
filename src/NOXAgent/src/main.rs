@@ -5,6 +5,8 @@ mod ipc;
 mod memory;
 mod network;
 mod osd;
+mod taskbar_monitor;
+mod tray_and_hotkeys;
 
 use config::{
     config_dir, format_bytes_si, format_speed_si, load_json_or_default, write_atomic_json,
@@ -12,9 +14,15 @@ use config::{
 };
 use cpu_hog::CpuHogGuard;
 use game_boost::GameBoostState;
-use memory::{read_memory_telemetry, self_working_set_mb, trim_self_working_set};
+use memory::{
+    read_memory_telemetry, self_working_set_mb, trim_background_working_sets,
+    trim_self_working_set,
+};
 use network::NetworkTracker;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tray_and_hotkeys::AgentLiveState;
 
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -82,17 +90,56 @@ fn main() {
         return;
     };
 
+    let no_tray = args.iter().any(|a| a == "--no-tray");
     let mut net = NetworkTracker::new(cfg_dir.clone());
     let mut booster = GameBoostState::new();
     let mut hog_guard = CpuHogGuard::new();
     let mut tick_count: u64 = 0;
+    let mut last_ram_trim_at: Option<Instant> = None;
 
     #[cfg(windows)]
     let exit_event = create_exit_event();
+    #[cfg(windows)]
+    let exit_event_raw = exit_event as usize;
+    #[cfg(not(windows))]
+    let exit_event_raw = 0usize;
+
+    let exit_flag = Arc::new(AtomicBool::new(false));
+    let live_state = Arc::new(Mutex::new(AgentLiveState {
+        use_bits_per_second: cfg.use_bits_per_second,
+        show_taskbar_monitor: cfg.show_taskbar_monitor,
+        show_taskbar_total_traffic: cfg.show_taskbar_total_traffic,
+        taskbar_total_show_session: cfg.taskbar_total_show_session,
+        hide_taskbar_while_gaming: cfg.hide_taskbar_while_gaming,
+        protected_apps: cfg.protected_apps.clone(),
+        ..Default::default()
+    }));
+
+    let tray_handle = if !no_tray {
+        Some(tray_and_hotkeys::spawn_tray_and_hotkeys(
+            Arc::clone(&live_state),
+            Arc::clone(&exit_flag),
+            exit_event_raw,
+        ))
+    } else {
+        None
+    };
+
+    let taskbar_handle = if !no_tray {
+        Some(taskbar_monitor::spawn_taskbar_monitor(
+            Arc::clone(&live_state),
+            Arc::clone(&exit_flag),
+        ))
+    } else {
+        None
+    };
 
     trim_self_working_set();
 
     loop {
+        if exit_flag.load(Ordering::Relaxed) {
+            break;
+        }
         #[cfg(windows)]
         if is_exit_signaled(exit_event) {
             break;
@@ -115,6 +162,34 @@ fn main() {
             &cfg.protected_apps,
         );
 
+        if cfg.auto_ram_trim_enabled && mem.ram_used_pct >= cfg.auto_ram_trim_threshold_pct {
+            let cooldown_ok = last_ram_trim_at
+                .map(|t| t.elapsed() >= Duration::from_secs(60))
+                .unwrap_or(true);
+            if cooldown_ok {
+                let _ = trim_background_working_sets(booster.active_game_pid, &cfg.protected_apps);
+                last_ram_trim_at = Some(Instant::now());
+            }
+        }
+
+        let today_total = net.stats.today_download_bytes + net.stats.today_upload_bytes;
+        let session_total = net.stats.session_download_bytes + net.stats.session_upload_bytes;
+
+        if let Ok(mut st) = live_state.lock() {
+            st.down_bytes_per_sec = sample.down_bytes_per_sec;
+            st.up_bytes_per_sec = sample.up_bytes_per_sec;
+            st.ram_used_pct = mem.ram_used_pct;
+            st.today_total_bytes = today_total;
+            st.session_total_bytes = session_total;
+            st.show_taskbar_monitor = cfg.show_taskbar_monitor;
+            st.show_taskbar_total_traffic = cfg.show_taskbar_total_traffic;
+            st.taskbar_total_show_session = cfg.taskbar_total_show_session;
+            st.hide_taskbar_while_gaming = cfg.hide_taskbar_while_gaming;
+            st.active_game = booster.active_game_name.clone();
+            st.active_game_pid = booster.active_game_pid;
+            st.protected_apps = cfg.protected_apps.clone();
+        }
+
         let snap = AgentStatusSnapshot {
             version: AGENT_VERSION.to_string(),
             pid: std::process::id(),
@@ -124,14 +199,23 @@ fn main() {
             pagefile_used_pct: mem.pagefile_used_pct,
             down_bytes_per_sec: sample.down_bytes_per_sec,
             up_bytes_per_sec: sample.up_bytes_per_sec,
-            today_total_bytes: net.stats.today_download_bytes + net.stats.today_upload_bytes,
-            session_total_bytes: net.stats.session_download_bytes + net.stats.session_upload_bytes,
+            today_total_bytes: today_total,
+            session_total_bytes: session_total,
             active_game: booster.active_game_name.clone(),
             throttled_hog_count: hog_guard.throttled_count(),
         };
         let _ = write_atomic_json(&status_path, &snap);
 
         std::thread::sleep(Duration::from_secs(1));
+    }
+
+    exit_flag.store(true, Ordering::SeqCst);
+    tray_and_hotkeys::cleanup_osd_child();
+    if let Some(h) = tray_handle {
+        let _ = h.join();
+    }
+    if let Some(h) = taskbar_handle {
+        let _ = h.join();
     }
 
     net.save();
