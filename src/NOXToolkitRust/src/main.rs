@@ -5,7 +5,10 @@ mod themes;
 
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use telemetry::{config_dir, format_speed_si, run_command_line, TelemetryPoller};
+use telemetry::{
+    config_dir, format_speed_si, launch_sibling_exe, load_agent_config, run_command_line,
+    save_agent_config, trim_background_ram_now, AgentConfigLite, TelemetryPoller,
+};
 use themes::{resolve, NoxTheme, THEMES};
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -14,6 +17,9 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 enum NavTab {
     Dashboard,
     Network,
+    GameBooster,
+    SwapGuard,
+    OsdHotkeys,
     Cpu,
     Gpu,
     Screens,
@@ -25,6 +31,9 @@ enum NavTab {
 const NAV_ITEMS: &[(NavTab, &str)] = &[
     (NavTab::Dashboard, "Dashboard"),
     (NavTab::Network, "Network"),
+    (NavTab::GameBooster, "Game Booster"),
+    (NavTab::SwapGuard, "Swap & RAM"),
+    (NavTab::OsdHotkeys, "OSD & Hotkeys"),
     (NavTab::Cpu, "CPU Performance"),
     (NavTab::Gpu, "GPU Tuning"),
     (NavTab::Screens, "Screens"),
@@ -63,12 +72,23 @@ enum Action {
     ScanWinget,
     OpenReleases,
     SetBrightness(u32),
+    ToggleAutoBoost,
+    ToggleCpuHogGuard,
+    ToggleTaskbarMonitor,
+    ToggleAutoRamTrim,
+    StartNoxAgent,
+    StopNoxAgent,
+    OpenDotnetUi,
+    TrimRamNow,
+    LaunchNativeOsd,
+    PinForegroundWindow,
 }
 
 struct AppState {
     tab: NavTab,
     theme_id: String,
     poller: TelemetryPoller,
+    agent_cfg: AgentConfigLite,
     status: String,
     winget_summary: String,
     power_plan_summary: String,
@@ -150,6 +170,7 @@ fn run_win32_app() {
         tab: NavTab::Dashboard,
         theme_id: theme.id.to_string(),
         poller: TelemetryPoller::new(),
+        agent_cfg: load_agent_config(),
         status: format!("NOX Toolkit Native Rust v{APP_VERSION} — Theme: {}", theme.name),
         winget_summary: "Click 'Scan Winget Updates' to check installed Windows apps.".to_string(),
         power_plan_summary: run_command_line("powercfg", &["/getactivescheme"]),
@@ -245,7 +266,10 @@ unsafe extern "system" fn wnd_proc(
 
                     if let Some(act) = action {
                         match act {
-                            Action::SwitchTab(t) => st.tab = t,
+                            Action::SwitchTab(t) => {
+                                st.tab = t;
+                                st.agent_cfg = load_agent_config();
+                            }
                             Action::SelectTheme(id) => {
                                 let t = resolve(id);
                                 st.theme_id = t.id.to_string();
@@ -283,6 +307,78 @@ unsafe extern "system" fn wnd_proc(
                                     "(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1,{pct})"
                                 );
                                 st.status = run_command_line("powershell", &["-NoProfile", "-Command", &cmd]);
+                            }
+                            Action::ToggleAutoBoost => {
+                                st.agent_cfg.auto_boost_games = !st.agent_cfg.auto_boost_games;
+                                let _ = save_agent_config(&st.agent_cfg);
+                                st.status = format!(
+                                    "Auto Game Boost: {} (syncs to NOXAgent within 5s)",
+                                    if st.agent_cfg.auto_boost_games { "ON" } else { "OFF" }
+                                );
+                            }
+                            Action::ToggleCpuHogGuard => {
+                                st.agent_cfg.cpu_hog_guard_enabled = !st.agent_cfg.cpu_hog_guard_enabled;
+                                let _ = save_agent_config(&st.agent_cfg);
+                                st.status = format!(
+                                    "CPU-Hog Guard: {} (syncs to NOXAgent within 5s)",
+                                    if st.agent_cfg.cpu_hog_guard_enabled { "ON" } else { "OFF" }
+                                );
+                            }
+                            Action::ToggleTaskbarMonitor => {
+                                st.agent_cfg.show_taskbar_monitor = !st.agent_cfg.show_taskbar_monitor;
+                                let _ = save_agent_config(&st.agent_cfg);
+                                st.status = format!(
+                                    "Taskbar Speed Monitor: {} (syncs to NOXAgent within 5s)",
+                                    if st.agent_cfg.show_taskbar_monitor { "ON" } else { "OFF" }
+                                );
+                            }
+                            Action::ToggleAutoRamTrim => {
+                                st.agent_cfg.auto_ram_trim_enabled = !st.agent_cfg.auto_ram_trim_enabled;
+                                let _ = save_agent_config(&st.agent_cfg);
+                                st.status = format!(
+                                    "Auto-RAM Trim (>= {}%): {}",
+                                    st.agent_cfg.auto_ram_trim_threshold_pct,
+                                    if st.agent_cfg.auto_ram_trim_enabled { "ON" } else { "OFF" }
+                                );
+                            }
+                            Action::StartNoxAgent => {
+                                st.status = if launch_sibling_exe("NOXAgent.exe", &[]) {
+                                    "Started NOXAgent.exe in system tray.".to_string()
+                                } else {
+                                    "NOXAgent.exe not found beside NOXToolkitRust.exe.".to_string()
+                                };
+                            }
+                            Action::StopNoxAgent => {
+                                st.status = if launch_sibling_exe("NOXAgent.exe", &["--exit"]) {
+                                    "Signaled NOXAgent.exe to exit cleanly.".to_string()
+                                } else {
+                                    "NOXAgent.exe not found beside NOXToolkitRust.exe.".to_string()
+                                };
+                            }
+                            Action::OpenDotnetUi => {
+                                st.status = if launch_sibling_exe("NOXToolkit.exe", &[]) {
+                                    "Launched full .NET NOXToolkit UI.".to_string()
+                                } else {
+                                    "NOXToolkit.exe not found beside NOXToolkitRust.exe.".to_string()
+                                };
+                            }
+                            Action::TrimRamNow => {
+                                let count = trim_background_ram_now();
+                                st.status = format!("Trimmed background working sets on {count} processes.");
+                            }
+                            Action::LaunchNativeOsd => {
+                                st.status = if launch_sibling_exe("NOXAgent.exe", &["--osd"]) {
+                                    "Launched Native Rust Click-Through OSD.".to_string()
+                                } else {
+                                    "NOXAgent.exe not found beside NOXToolkitRust.exe.".to_string()
+                                };
+                            }
+                            Action::PinForegroundWindow => {
+                                st.status = if launch_sibling_exe("NOXAgent.exe", &["--pin-window"]) {
+                                    "Triggered Always-on-Top window pin.".to_string()
+                                } else {
+                                    "NOXAgent.exe not found beside NOXToolkitRust.exe.".to_string()
+                                };
                             }
                         }
                     }
@@ -376,20 +472,20 @@ fn paint_window(hwnd: windows_sys::Win32::Foundation::HWND) {
                 fill_rect(mem_dc, 0, 56, 200, h - 30, theme.bg_sidebar);
                 fill_rect(mem_dc, 199, 56, 200, h - 30, theme.border);
 
-                let mut ny = 72;
+                let mut ny = 66;
                 for (tab, label) in NAV_ITEMS {
                     let active = st.tab == *tab;
                     if active {
-                        round_box(mem_dc, 10, ny, 190, ny + 34, theme.accent_soft, theme.accent);
-                        fill_rect(mem_dc, 12, ny + 7, 16, ny + 27, theme.accent);
+                        round_box(mem_dc, 10, ny, 190, ny + 32, theme.accent_soft, theme.accent);
+                        fill_rect(mem_dc, 12, ny + 6, 16, ny + 26, theme.accent);
                     }
                     draw_text(
                         mem_dc,
                         font_body,
                         24,
-                        ny + 8,
+                        ny + 7,
                         184,
-                        ny + 30,
+                        ny + 28,
                         if active { theme.text_primary } else { theme.text_muted },
                         label,
                     );
@@ -397,10 +493,10 @@ fn paint_window(hwnd: windows_sys::Win32::Foundation::HWND) {
                         x1: 10,
                         y1: ny,
                         x2: 190,
-                        y2: ny + 34,
+                        y2: ny + 32,
                         action: Action::SwitchTab(*tab),
                     });
-                    ny += 40;
+                    ny += 36;
                 }
 
                 // Sidebar Mini Engine Card
@@ -494,6 +590,140 @@ fn paint_tab_content(
             round_box(hdc, x + 16, y + 128, x + 180, y + 158, theme.accent, theme.accent);
             draw_text(hdc, font_small, x + 36, y + 135, x + 170, y + 154, 0x00FFFFFF, "Flush DNS Cache");
             st.hits.push(HitZone { x1: x + 16, y1: y + 128, x2: x + 180, y2: y + 158, action: Action::FlushDns });
+        }
+        NavTab::GameBooster => {
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "GAME BOOSTER & NOXAGENT CONTROL");
+            round_box(hdc, x, y + 38, x + w, y + 156, theme.bg_card, theme.border);
+            let agent_lbl = if st.poller.snap.agent_running { "ONLINE" } else { "STOPPED" };
+            let game_lbl = st.poller.snap.active_game.as_deref().unwrap_or("Watching (No active game)");
+            draw_text(
+                hdc,
+                font_mono,
+                x + 16,
+                y + 52,
+                x + w - 16,
+                y + 80,
+                if st.poller.snap.agent_running { theme.good } else { theme.warn },
+                &format!("NOXAgent: {agent_lbl}   |   Active Game: {game_lbl}"),
+            );
+            draw_text(
+                hdc,
+                font_small,
+                x + 16,
+                y + 84,
+                x + w - 16,
+                y + 104,
+                theme.text_muted,
+                &format!("CPU-Hog Guard throttled processes: {}", st.poller.snap.throttled_hogs),
+            );
+
+            round_box(hdc, x + 16, y + 112, x + 176, y + 144, theme.accent, theme.accent);
+            draw_text(hdc, font_small, x + 36, y + 120, x + 170, y + 138, 0x00FFFFFF, "Start NOXAgent");
+            st.hits.push(HitZone { x1: x + 16, y1: y + 112, x2: x + 176, y2: y + 144, action: Action::StartNoxAgent });
+
+            round_box(hdc, x + 190, y + 112, x + 350, y + 144, theme.bg_surface, theme.border);
+            draw_text(hdc, font_small, x + 214, y + 120, x + 344, y + 138, theme.text_primary, "Stop NOXAgent");
+            st.hits.push(HitZone { x1: x + 190, y1: y + 112, x2: x + 350, y2: y + 144, action: Action::StopNoxAgent });
+
+            round_box(hdc, x + 364, y + 112, x + 556, y + 144, theme.bg_surface, theme.accent);
+            draw_text(hdc, font_small, x + 382, y + 120, x + 550, y + 138, theme.text_primary, "Open Full .NET UI");
+            st.hits.push(HitZone { x1: x + 364, y1: y + 112, x2: x + 556, y2: y + 144, action: Action::OpenDotnetUi });
+
+            round_box(hdc, x, y + 172, x + w, y + 320, theme.bg_card, theme.border);
+            draw_text(hdc, font_small, x + 16, y + 184, x + w - 16, y + 204, theme.text_muted, "LIVE AGENT POLICIES (HOT-RELOADS INTO NOXAGENT IN 5s)");
+            let toggles = [
+                ("Auto Game Boost", st.agent_cfg.auto_boost_games, Action::ToggleAutoBoost),
+                ("Bill2 CPU-Hog Guard", st.agent_cfg.cpu_hog_guard_enabled, Action::ToggleCpuHogGuard),
+                ("Taskbar Speed Monitor", st.agent_cfg.show_taskbar_monitor, Action::ToggleTaskbarMonitor),
+            ];
+            for (idx, (lbl, on, act)) in toggles.into_iter().enumerate() {
+                let by = y + 212 + (idx as i32) * 34;
+                let border = if on { theme.good } else { theme.border };
+                round_box(hdc, x + 16, by, x + 340, by + 28, theme.bg_surface, border);
+                draw_text(
+                    hdc,
+                    font_small,
+                    x + 28,
+                    by + 6,
+                    x + 332,
+                    by + 24,
+                    if on { theme.good } else { theme.text_muted },
+                    &format!("{lbl}: {}", if on { "ON" } else { "OFF" }),
+                );
+                st.hits.push(HitZone { x1: x + 16, y1: by, x2: x + 340, y2: by + 28, action: act });
+            }
+        }
+        NavTab::SwapGuard => {
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "SWAPGUARD & MEMORY RECLAIM");
+            round_box(hdc, x, y + 38, x + w, y + 220, theme.bg_card, theme.border);
+            draw_text(
+                hdc,
+                font_mono,
+                x + 16,
+                y + 54,
+                x + w - 16,
+                y + 82,
+                theme.good,
+                &format!("Physical RAM: {:.1} / {:.1} GB ({}%)", st.poller.snap.ram_used_gb, st.poller.snap.ram_total_gb, st.poller.snap.ram_pct),
+            );
+            draw_text(
+                hdc,
+                font_mono,
+                x + 16,
+                y + 88,
+                x + w - 16,
+                y + 116,
+                theme.warn,
+                &format!("Total Commit: {}%   |   Pagefile / Swap: {}%", st.poller.snap.commit_pct, st.poller.snap.swap_pct),
+            );
+
+            round_box(hdc, x + 16, y + 132, x + 260, y + 166, theme.accent, theme.accent);
+            draw_text(hdc, font_small, x + 30, y + 141, x + 250, y + 160, 0x00FFFFFF, "Trim Background RAM Now");
+            st.hits.push(HitZone { x1: x + 16, y1: y + 132, x2: x + 260, y2: y + 166, action: Action::TrimRamNow });
+
+            let auto_on = st.agent_cfg.auto_ram_trim_enabled;
+            round_box(
+                hdc,
+                x + 276,
+                y + 132,
+                x + 560,
+                y + 166,
+                theme.bg_surface,
+                if auto_on { theme.good } else { theme.border },
+            );
+            draw_text(
+                hdc,
+                font_small,
+                x + 290,
+                y + 141,
+                x + 550,
+                y + 160,
+                if auto_on { theme.good } else { theme.text_primary },
+                &format!(
+                    "Auto-RAM Trim (>= {}%): {}",
+                    st.agent_cfg.auto_ram_trim_threshold_pct,
+                    if auto_on { "ON" } else { "OFF" }
+                ),
+            );
+            st.hits.push(HitZone { x1: x + 276, y1: y + 132, x2: x + 560, y2: y + 166, action: Action::ToggleAutoRamTrim });
+            draw_text(hdc, font_small, x + 16, y + 184, x + w - 16, y + 206, theme.text_muted, "Critical OS, anti-cheat, and active game processes are always skipped.");
+        }
+        NavTab::OsdHotkeys => {
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "NATIVE RUST OSD & GLOBAL HOTKEYS");
+            round_box(hdc, x, y + 38, x + w, y + 250, theme.bg_card, theme.border);
+
+            round_box(hdc, x + 16, y + 56, x + 250, y + 90, theme.accent, theme.accent);
+            draw_text(hdc, font_small, x + 30, y + 65, x + 244, y + 84, 0x00FFFFFF, "Launch Native Rust OSD");
+            st.hits.push(HitZone { x1: x + 16, y1: y + 56, x2: x + 250, y2: y + 90, action: Action::LaunchNativeOsd });
+
+            round_box(hdc, x + 266, y + 56, x + 500, y + 90, theme.bg_surface, theme.accent);
+            draw_text(hdc, font_small, x + 284, y + 65, x + 492, y + 84, theme.text_primary, "Pin Foreground Window");
+            st.hits.push(HitZone { x1: x + 266, y1: y + 56, x2: x + 500, y2: y + 90, action: Action::PinForegroundWindow });
+
+            draw_text(hdc, font_small, x + 16, y + 112, x + w - 16, y + 132, theme.text_muted, "NOXAGENT GLOBAL HOTKEYS (ACTIVE WHILE RUNNING IN TRAY):");
+            draw_text(hdc, font_mono, x + 16, y + 140, x + w - 16, y + 168, theme.good, "Ctrl + Shift + O   Toggle Native Click-Through OSD");
+            draw_text(hdc, font_mono, x + 16, y + 172, x + w - 16, y + 200, theme.accent, "Ctrl + Shift + M   Open NOX Toolkit UI");
+            draw_text(hdc, font_mono, x + 16, y + 204, x + w - 16, y + 232, theme.warn, "Ctrl + Shift + P   Pin / Unpin Foreground Window");
         }
         NavTab::Cpu => {
             draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "CPU PERFORMANCE & POWER PLAN");
