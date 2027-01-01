@@ -6,7 +6,7 @@ Publisher: NOXROV (asser00)
 PublisherUrl: https://github.com/asser00/NOX-Toolkit
 PackageName: NOX Toolkit
 PackageUrl: https://github.com/asser00/NOX-Toolkit
-License: GPL-3.0-or-later
+License: PolyForm-Strict-1.0.0
 LicenseUrl: https://github.com/asser00/NOX-Toolkit/blob/main/LICENSE
 ShortDescription: Anti-cheat-safe OSD, Universal Game Booster, Network Forensics, SwapGuard, Native Rust NOXAgent & Modular PC Toolbox.
 ReleaseNotesUrl: https://github.com/asser00/NOX-Toolkit/releases/tag/v4.4.0

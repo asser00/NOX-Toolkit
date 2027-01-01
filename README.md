@@ -1,7 +1,7 @@
 # NOX Toolkit
 
 [![Version](https://img.shields.io/badge/version-v4.4.0-ff6b2b.svg)](CHANGELOG.md)
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![License: PolyForm Strict 1.0.0](https://img.shields.io/badge/License-PolyForm%20Strict%201.0.0-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-38bdf8.svg)](#cross-platform--native-rust-architecture)
 [![.NET](https://img.shields.io/badge/.NET-10.0-512bd4.svg)](https://dotnet.microsoft.com/)
 [![Rust](https://img.shields.io/badge/Rust-NOXAgent%20%2B%20UI-dea584.svg)](src/NOXAgent)
@@ -9,7 +9,7 @@
 <img width="1126" height="740" alt="image" src="https://github.com/user-attachments/assets/d8382e84-110a-43c1-9b0c-ad015cc8ec27" />
 
 
-**NOX Toolkit** is a free, open-source, **anti-cheat-safe**, all-in-one **System Performance, Hardware Monitoring, In-Game OSD, Game Booster, Network Forensic Inspector, SwapGuard, Multi-Vendor GPU Tuner, Offline AV/YARA Security Scanner & Native Rust Utility Suite**.
+**NOX Toolkit** is a free, source-available, **anti-cheat-safe**, all-in-one **System Performance, Hardware Monitoring, In-Game OSD, Game Booster, Network Forensic Inspector, SwapGuard, Multi-Vendor GPU Tuner, Offline AV/YARA Security Scanner & Native Rust Utility Suite**.
 
 Designed to replace **RivaTuner / RTSS, TrafficMonitor, AppNetworkCounter, SwapGuard, McRamCleaner, and McGameFocus** in one ultra-lightweight desktop application — with **zero game DLL injection**, **strict hardware safety guards**, and **native 1-file installers for Windows, macOS, and Linux**.
 
@@ -205,6 +205,8 @@ Every release is tagged in Git (`v2.1.0` → `v4.4.0`). See [CHANGELOG.md](CHANG
 
 ## License
 
-**NOX Toolkit** is open-source software licensed under the **[GNU General Public License v3.0 (GPL-3.0-or-later)](LICENSE)**.
+**NOX Toolkit** is source-available software licensed under the **[PolyForm Strict License 1.0.0](LICENSE)**.
 
-You are free to use, study, modify, and share NOX Toolkit — and any distributed modifications must remain open-source under GPLv3.
+- **Permitted**: Read the source code, study/learn from how it works, and compile or run it for your own personal use.
+- **Not Permitted**: Redistributing, republishing, rebranding, or commercially distributing the source code or compiled binaries without prior written permission from **NOXROV (`asser00`)**.
+- *Note*: Earlier tagged releases (`v2.7.0`–`v4.4.0`) remain under their original GNU GPLv3 license.

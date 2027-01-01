@@ -49,15 +49,14 @@ pwsh -File scripts/Update-PackageManifests.ps1 -Version 4.3.0
 
 ---
 
-## 3. Free Open-Source Code Signing via SignPath Foundation
+## 3. Windows Code Signing (Azure Trusted Signing / OV-EV Certificate)
 
-Unsigned Windows installers trigger **Windows Defender SmartScreen** warnings until reputation builds or an EV/trusted code-signing certificate is attached. Because **NOX Toolkit** is open-source under **GNU GPLv3**, it qualifies for free code signing through **SignPath Foundation** (`https://signpath.org/`):
+Unsigned Windows installers trigger **Windows Defender SmartScreen** warnings until reputation builds or a trusted code-signing certificate is attached.
 
-1. **Apply**: Submit `https://github.com/asser00/NOX-Toolkit` (`GPL-3.0-or-later`) at https://about.signpath.io/product/open-source.
-2. **Configure SignPath Project**:
-   - Link the GitHub repo and define a Signing Policy approving `.github/workflows/build-release.yml` on `main` / `v*` tags.
-   - Store `SIGNPATH_API_TOKEN` and `SIGNPATH_PROJECT_SLUG` in GitHub Repository Secrets.
-3. **Hook Into GitHub Actions**:
-   - Upload `NOXToolkit.exe`, `NOXAgent.exe`, `NOXToolkitRust.exe`, `NOXToolkit-Setup-win-x64.exe`, and `NOXToolkit-Patch-v*-win-x64.exe` as unsigned build artifacts.
-   - Invoke `signpath/github-action-submit-signing-request@v1` before the `release` job generates `SHA256SUMS.txt`.
-   - Signed binaries signed by a trusted CA clear SmartScreen immediately and preserve reproducible SHA-256 verification for `AutoUpdateService`.
+> [!NOTE]
+> Starting after `v4.4.0`, NOX Toolkit moved to the source-available **PolyForm Strict 1.0.0** license (read, learn, and personal use only; no redistribution/publishing). Because SignPath Foundation's free tier requires an OSI-approved open-source license, sign future releases using **Microsoft Azure Trusted Signing** or an **OV / EV Code Signing Certificate** in GitHub Actions:
+
+1. **Provision Signing Identity**: Set up an **Azure Trusted Signing** account (or upload your EV/OV `.pfx` certificate + password to GitHub Encrypted Secrets).
+2. **Hook Into GitHub Actions (`.github/workflows/build-release.yml`)**:
+   - Sign `NOXToolkit.exe`, `NOXAgent.exe`, `NOXToolkitRust.exe`, `NOXToolkit-Setup-win-x64.exe`, and `NOXToolkit-Patch-v*-win-x64.exe` before generating `SHA256SUMS.txt`.
+   - Signed binaries clear Windows SmartScreen immediately and preserve exact SHA-256 verification for `AutoUpdateService`.

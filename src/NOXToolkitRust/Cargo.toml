@@ -3,7 +3,7 @@ name = "nox_toolkit_rust"
 version = "4.4.0"
 edition = "2021"
 description = "NOX Toolkit Native Rust Desktop Edition — Pure Win32 GDI Cockpit UI, 6 Live Themes (~5 MB RAM)"
-license = "GPL-3.0-or-later"
+license-file = "../../LICENSE"
 
 [[bin]]
 name = "NOXToolkitRust"
