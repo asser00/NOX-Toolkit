@@ -45,4 +45,36 @@ public sealed class Stage7CrossPlatformParityTests
         Assert.Equal("1.1.1.1:443", macConns[0].RemoteEndpoint);
         Assert.Equal("ESTABLISHED", macConns[0].State);
     }
+
+    [Fact]
+    public void ParseWindowsNetstatOutput_ParsesTcpRowsCleanly()
+    {
+        string netstat = """
+            Active Connections
+
+              Proto  Local Address          Foreign Address        State           PID
+              TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1120
+              TCP    192.168.1.10:55210     140.82.112.4:443       ESTABLISHED     4242
+            """;
+
+        var rows = CrossPlatformSystemControls.ParseWindowsNetstatOutput(netstat);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal("140.82.112.4:443", rows[1].RemoteEndpoint);
+        Assert.Equal("ESTABLISHED", rows[1].State);
+        Assert.Equal("PID 4242", rows[1].ProcessInfo);
+        Assert.Equal("140.82.112.4", CrossPlatformSystemControls.ExtractIpAddress(rows[1].RemoteEndpoint));
+    }
+
+    [Fact]
+    public void ExecuteBlockIp_RejectsInvalidAndLoopbackIps()
+    {
+        var invalid = CrossPlatformSystemControls.ExecuteBlockIp("not-an-ip; calc");
+        Assert.False(invalid.Success);
+
+        var loopback = CrossPlatformSystemControls.ExecuteBlockIp("127.0.0.1");
+        Assert.False(loopback.Success);
+
+        var anyAddr = CrossPlatformSystemControls.ExecuteBlockIp("0.0.0.0");
+        Assert.False(anyAddr.Success);
+    }
 }

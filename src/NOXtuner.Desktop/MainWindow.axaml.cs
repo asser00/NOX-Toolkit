@@ -13,6 +13,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _timer;
     private readonly List<CrossPlatformProcessItem> _procCache = [];
     private readonly List<CrossPlatformPeriodBucket> _periodCache = [];
+    private readonly List<CrossPlatformConnection> _connCache = [];
     private CrossPlatformPeriodMode _periodMode = CrossPlatformPeriodMode.Hourly;
     private bool _sortBySwap;
 
@@ -20,6 +21,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         OsBadgeText.Text = SystemPlatformProvider.GetOsDisplayName();
+        BackendSummaryText.Text = CrossPlatformSystemControls.GetBackendCapabilitiesSummary();
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _timer.Tick += (_, _) => TickSample();
@@ -34,6 +36,7 @@ public partial class MainWindow : Window
         TickSample();
         RefreshProcesses();
         RefreshPeriodHistory();
+        RefreshConnections();
     }
 
     private void TickSample()
@@ -104,6 +107,7 @@ public partial class MainWindow : Window
         TickSample();
         RefreshProcesses();
         RefreshPeriodHistory();
+        RefreshConnections();
     }
 
     private void OnPeriodModeClick(object? sender, RoutedEventArgs e)
@@ -147,5 +151,60 @@ public partial class MainWindow : Window
         var res = SystemPlatformProvider.SafeEndProcess(p.Pid, p.Name);
         ProcessStatusText.Text = res.Message;
         RefreshProcesses();
+    }
+
+    private void RefreshConnections()
+    {
+        Task.Run(() => CrossPlatformSystemControls.GetActiveConnections(50)).ContinueWith(t =>
+        {
+            if (t.IsFaulted) return;
+            var rows = t.Result;
+            Dispatcher.UIThread.Post(() =>
+            {
+                _connCache.Clear();
+                _connCache.AddRange(rows);
+                ConnectionsListBox.ItemsSource = rows
+                    .Select(c => $"{c.Protocol,-4} | {c.State,-11} | {c.ProcessInfo,-20} | {c.LocalEndpoint} -> {c.RemoteEndpoint}")
+                    .ToList();
+                FirewallStatusText.Text = $"Loaded {rows.Count} active connections.";
+            });
+        });
+    }
+
+    private void OnRefreshConnectionsClick(object? sender, RoutedEventArgs e) => RefreshConnections();
+
+    private void OnConnectionSelected(object? sender, SelectionChangedEventArgs e)
+    {
+        int idx = ConnectionsListBox.SelectedIndex;
+        if (idx < 0 || idx >= _connCache.Count) return;
+        string? ip = CrossPlatformSystemControls.ExtractIpAddress(_connCache[idx].RemoteEndpoint);
+        if (!string.IsNullOrEmpty(ip))
+        {
+            BlockIpTextBox.Text = ip;
+        }
+    }
+
+    private void OnBlockIpClick(object? sender, RoutedEventArgs e)
+    {
+        string ip = BlockIpTextBox.Text ?? string.Empty;
+        Task.Run(() => CrossPlatformSystemControls.ExecuteBlockIp(ip)).ContinueWith(t =>
+        {
+            if (t.IsFaulted) return;
+            var res = t.Result;
+            Dispatcher.UIThread.Post(() => FirewallStatusText.Text = res.Message);
+        });
+    }
+
+    private void OnBrightnessPresetClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is string tag && int.TryParse(tag, out int pct))
+        {
+            Task.Run(() => CrossPlatformSystemControls.ExecuteBrightness(pct)).ContinueWith(t =>
+            {
+                if (t.IsFaulted) return;
+                var res = t.Result;
+                Dispatcher.UIThread.Post(() => DisplayStatusText.Text = res.Message);
+            });
+        }
     }
 }
