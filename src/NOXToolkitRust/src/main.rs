@@ -1,8 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod forensics;
 mod telemetry;
 mod themes;
 
+use forensics::{
+    apply_gamma_preset, block_remote_ip, clear_nox_firewall_blocks, extract_ip_from_endpoint,
+    list_active_tcp_connections, query_hardware_health, quick_scan_startup_and_temp,
+    scan_nox_binaries_self_test, GammaPreset, TcpConnectionRow,
+};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use telemetry::{
@@ -24,6 +30,7 @@ enum NavTab {
     Gpu,
     Screens,
     PcCare,
+    Security,
     Updates,
     Themes,
 }
@@ -38,6 +45,7 @@ const NAV_ITEMS: &[(NavTab, &str)] = &[
     (NavTab::Gpu, "GPU Tuning"),
     (NavTab::Screens, "Screens"),
     (NavTab::PcCare, "PC Care"),
+    (NavTab::Security, "Security AV"),
     (NavTab::Updates, "Updates"),
     (NavTab::Themes, "Theme Studio"),
 ];
@@ -82,6 +90,13 @@ enum Action {
     TrimRamNow,
     LaunchNativeOsd,
     PinForegroundWindow,
+    RefreshConnections,
+    BlockIp(String),
+    ClearFirewallBlocks,
+    ApplyGamma(GammaPreset),
+    RefreshHealth,
+    QuickScanSecurity,
+    ScanSelfBinaries,
 }
 
 struct AppState {
@@ -92,6 +107,9 @@ struct AppState {
     status: String,
     winget_summary: String,
     power_plan_summary: String,
+    connections: Vec<TcpConnectionRow>,
+    health_summary: String,
+    scan_summary: String,
     hits: Vec<HitZone>,
     tick: u32,
 }
@@ -174,6 +192,9 @@ fn run_win32_app() {
         status: format!("NOX Toolkit Native Rust v{APP_VERSION} — Theme: {}", theme.name),
         winget_summary: "Click 'Scan Winget Updates' to check installed Windows apps.".to_string(),
         power_plan_summary: run_command_line("powercfg", &["/getactivescheme"]),
+        connections: Vec::new(),
+        health_summary: "Click 'Refresh Health' to inspect battery & SSD SMART counters.".to_string(),
+        scan_summary: "Click 'Quick Scan Startup & Temp' or 'Scan NOX Binaries' to run offline SHA-256 + YARA checks.".to_string(),
         hits: Vec::new(),
         tick: 0,
     };
@@ -269,6 +290,9 @@ unsafe extern "system" fn wnd_proc(
                             Action::SwitchTab(t) => {
                                 st.tab = t;
                                 st.agent_cfg = load_agent_config();
+                                if t == NavTab::Network && st.connections.is_empty() {
+                                    st.connections = list_active_tcp_connections(7);
+                                }
                             }
                             Action::SelectTheme(id) => {
                                 let t = resolve(id);
@@ -380,6 +404,31 @@ unsafe extern "system" fn wnd_proc(
                                     "NOXAgent.exe not found beside NOXToolkitRust.exe.".to_string()
                                 };
                             }
+                            Action::RefreshConnections => {
+                                st.connections = list_active_tcp_connections(7);
+                                st.status = format!("Refreshed {} active TCP connections.", st.connections.len());
+                            }
+                            Action::BlockIp(ip) => {
+                                st.status = block_remote_ip(&ip);
+                            }
+                            Action::ClearFirewallBlocks => {
+                                st.status = clear_nox_firewall_blocks();
+                            }
+                            Action::ApplyGamma(preset) => {
+                                st.status = apply_gamma_preset(preset);
+                            }
+                            Action::RefreshHealth => {
+                                st.health_summary = query_hardware_health();
+                                st.status = "Refreshed battery & SMART disk health telemetry.".to_string();
+                            }
+                            Action::QuickScanSecurity => {
+                                st.scan_summary = quick_scan_startup_and_temp();
+                                st.status = "Completed offline Startup/Temp SHA-256 + YARA scan.".to_string();
+                            }
+                            Action::ScanSelfBinaries => {
+                                st.scan_summary = scan_nox_binaries_self_test();
+                                st.status = "Scanned local NOX Rust binaries.".to_string();
+                            }
                         }
                     }
                 }
@@ -472,20 +521,20 @@ fn paint_window(hwnd: windows_sys::Win32::Foundation::HWND) {
                 fill_rect(mem_dc, 0, 56, 200, h - 30, theme.bg_sidebar);
                 fill_rect(mem_dc, 199, 56, 200, h - 30, theme.border);
 
-                let mut ny = 66;
+                let mut ny = 64;
                 for (tab, label) in NAV_ITEMS {
                     let active = st.tab == *tab;
                     if active {
-                        round_box(mem_dc, 10, ny, 190, ny + 32, theme.accent_soft, theme.accent);
-                        fill_rect(mem_dc, 12, ny + 6, 16, ny + 26, theme.accent);
+                        round_box(mem_dc, 10, ny, 190, ny + 29, theme.accent_soft, theme.accent);
+                        fill_rect(mem_dc, 12, ny + 5, 16, ny + 24, theme.accent);
                     }
                     draw_text(
                         mem_dc,
                         font_body,
                         24,
-                        ny + 7,
+                        ny + 5,
                         184,
-                        ny + 28,
+                        ny + 25,
                         if active { theme.text_primary } else { theme.text_muted },
                         label,
                     );
@@ -493,10 +542,10 @@ fn paint_window(hwnd: windows_sys::Win32::Foundation::HWND) {
                         x1: 10,
                         y1: ny,
                         x2: 190,
-                        y2: ny + 32,
+                        y2: ny + 29,
                         action: Action::SwitchTab(*tab),
                     });
-                    ny += 36;
+                    ny += 33;
                 }
 
                 // Sidebar Mini Engine Card
@@ -583,13 +632,47 @@ fn paint_tab_content(
             draw_text(hdc, font_small, x3 + 14, cy + 76, x + w - 10, cy + 96, theme.text_muted, &format!("Load {} | {}", st.poller.snap.gpu_util, st.poller.snap.gpu_power));
         }
         NavTab::Network => {
-            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "NETWORK — LIVE TRAFFIC & DNS");
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "NETWORK — LIVE TRAFFIC & TCP FORENSICS");
             round_box(hdc, x, y + 38, x + w, y + 170, theme.bg_card, theme.border);
-            draw_text(hdc, font_mono, x + 16, y + 58, x + w - 16, y + 86, theme.good, &format!("Download: {}", format_speed_si(st.poller.snap.down_bps)));
-            draw_text(hdc, font_mono, x + 16, y + 92, x + w - 16, y + 120, theme.accent, &format!("Upload:   {}", format_speed_si(st.poller.snap.up_bps)));
-            round_box(hdc, x + 16, y + 128, x + 180, y + 158, theme.accent, theme.accent);
-            draw_text(hdc, font_small, x + 36, y + 135, x + 170, y + 154, 0x00FFFFFF, "Flush DNS Cache");
-            st.hits.push(HitZone { x1: x + 16, y1: y + 128, x2: x + 180, y2: y + 158, action: Action::FlushDns });
+            draw_text(hdc, font_mono, x + 16, y + 54, x + w - 16, y + 82, theme.good, &format!("Download: {}", format_speed_si(st.poller.snap.down_bps)));
+            draw_text(hdc, font_mono, x + 16, y + 86, x + w - 16, y + 114, theme.accent, &format!("Upload:   {}", format_speed_si(st.poller.snap.up_bps)));
+
+            round_box(hdc, x + 16, y + 124, x + 180, y + 156, theme.accent, theme.accent);
+            draw_text(hdc, font_small, x + 36, y + 132, x + 172, y + 152, 0x00FFFFFF, "Flush DNS Cache");
+            st.hits.push(HitZone { x1: x + 16, y1: y + 124, x2: x + 180, y2: y + 156, action: Action::FlushDns });
+
+            round_box(hdc, x + 194, y + 124, x + 372, y + 156, theme.bg_surface, theme.accent);
+            draw_text(hdc, font_small, x + 212, y + 132, x + 366, y + 152, theme.text_primary, "Refresh Connections");
+            st.hits.push(HitZone { x1: x + 194, y1: y + 124, x2: x + 372, y2: y + 156, action: Action::RefreshConnections });
+
+            round_box(hdc, x + 386, y + 124, x + 556, y + 156, theme.bg_surface, theme.border);
+            draw_text(hdc, font_small, x + 404, y + 132, x + 548, y + 152, theme.text_primary, "Clear NOX Blocks");
+            st.hits.push(HitZone { x1: x + 386, y1: y + 124, x2: x + 556, y2: y + 156, action: Action::ClearFirewallBlocks });
+
+            round_box(hdc, x, y + 184, x + w, y + 448, theme.bg_card, theme.border);
+            draw_text(hdc, font_small, x + 16, y + 196, x + w - 16, y + 216, theme.text_muted, "ACTIVE ESTABLISHED TCP CONNECTIONS (1-CLICK FIREWALL BLOCK)");
+            if st.connections.is_empty() {
+                draw_text(hdc, font_body, x + 16, y + 230, x + w - 16, y + 258, theme.text_muted, "No external established TCP sockets found. Click 'Refresh Connections'.");
+            } else {
+                for (idx, row) in st.connections.iter().take(7).enumerate() {
+                    let ry = y + 224 + (idx as i32) * 30;
+                    draw_text(
+                        hdc,
+                        font_small,
+                        x + 16,
+                        ry + 4,
+                        x + w - 120,
+                        ry + 24,
+                        theme.text_primary,
+                        &format!("{} ({}) -> {}", row.process, row.pid, row.remote),
+                    );
+                    if let Some(ip) = extract_ip_from_endpoint(&row.remote) {
+                        round_box(hdc, x + w - 106, ry, x + w - 16, ry + 24, theme.bg_surface, theme.warn);
+                        draw_text(hdc, font_small, x + w - 92, ry + 4, x + w - 22, ry + 22, theme.warn, "Block IP");
+                        st.hits.push(HitZone { x1: x + w - 106, y1: ry, x2: x + w - 16, y2: ry + 24, action: Action::BlockIp(ip) });
+                    }
+                }
+            }
         }
         NavTab::GameBooster => {
             draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "GAME BOOSTER & NOXAGENT CONTROL");
@@ -740,7 +823,7 @@ fn paint_tab_content(
             draw_text(hdc, font_small, x + 16, y + 166, x + w - 16, y + 196, theme.text_muted, "Hardware Safety: Strict undervolt-only cap (<= 975 mV); overvolting blocked.");
         }
         NavTab::Screens => {
-            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "SCREENS — BRIGHTNESS PRESETS (SCREENS ONLY)");
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "SCREENS — BRIGHTNESS & DISPLAY STUDIO GAMMA");
             round_box(hdc, x, y + 38, x + w, y + 150, theme.bg_card, theme.border);
             draw_text(hdc, font_body, x + 16, y + 54, x + w - 16, y + 78, theme.text_muted, "Quick Internal Display Brightness Presets (WMI):");
             let presets = [("Night 25%", 25), ("Work 55%", 55), ("Game 85%", 85), ("Max 100%", 100)];
@@ -750,12 +833,46 @@ fn paint_tab_content(
                 draw_text(hdc, font_small, bx + 18, y + 101, bx + 110, y + 120, theme.text_primary, lbl);
                 st.hits.push(HitZone { x1: bx, y1: y + 92, x2: bx + 116, y2: y + 126, action: Action::SetBrightness(*pct) });
             }
+
+            round_box(hdc, x, y + 166, x + w, y + 286, theme.bg_card, theme.border);
+            draw_text(hdc, font_body, x + 16, y + 182, x + w - 16, y + 206, theme.text_muted, "Display Studio Hardware Gamma Ramp Presets (SetDeviceGammaRamp):");
+            let gamma_presets = [
+                ("Neutral", GammaPreset::Neutral),
+                ("Night Warm", GammaPreset::NightWarm),
+                ("OLED Contrast", GammaPreset::OledContrast),
+            ];
+            for (i, (lbl, preset)) in gamma_presets.into_iter().enumerate() {
+                let bx = x + 16 + (i as i32) * 168;
+                round_box(hdc, bx, y + 220, bx + 152, y + 256, theme.bg_surface, theme.good);
+                draw_text(hdc, font_small, bx + 18, y + 229, bx + 146, y + 248, theme.text_primary, lbl);
+                st.hits.push(HitZone { x1: bx, y1: y + 220, x2: bx + 152, y2: y + 256, action: Action::ApplyGamma(preset) });
+            }
         }
         NavTab::PcCare => {
-            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "PC CARE — MEMORY & SWAP HEALTH");
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "PC CARE — MEMORY, BATTERY & SSD SMART HEALTH");
             round_box(hdc, x, y + 38, x + w, y + 160, theme.bg_card, theme.border);
             draw_text(hdc, font_mono, x + 16, y + 58, x + w - 16, y + 86, theme.good, &format!("Physical RAM: {:.1} / {:.1} GB ({}%)", st.poller.snap.ram_used_gb, st.poller.snap.ram_total_gb, st.poller.snap.ram_pct));
             draw_text(hdc, font_mono, x + 16, y + 96, x + w - 16, y + 124, theme.warn, &format!("Pagefile / Swap Usage: {}%", st.poller.snap.swap_pct));
+
+            round_box(hdc, x, y + 176, x + w, y + 390, theme.bg_card, theme.border);
+            round_box(hdc, x + 16, y + 192, x + 186, y + 226, theme.accent, theme.accent);
+            draw_text(hdc, font_small, x + 40, y + 201, x + 178, y + 220, 0x00FFFFFF, "Refresh Health");
+            st.hits.push(HitZone { x1: x + 16, y1: y + 192, x2: x + 186, y2: y + 226, action: Action::RefreshHealth });
+            draw_text(hdc, font_small, x + 16, y + 242, x + w - 16, y + 380, theme.text_primary, &st.health_summary);
+        }
+        NavTab::Security => {
+            draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "OFFLINE AV & YARA SECURITY SCANNER");
+            round_box(hdc, x, y + 38, x + w, y + 360, theme.bg_card, theme.border);
+
+            round_box(hdc, x + 16, y + 56, x + 256, y + 90, theme.accent, theme.accent);
+            draw_text(hdc, font_small, x + 30, y + 65, x + 248, y + 84, 0x00FFFFFF, "Quick Scan Startup & Temp");
+            st.hits.push(HitZone { x1: x + 16, y1: y + 56, x2: x + 256, y2: y + 90, action: Action::QuickScanSecurity });
+
+            round_box(hdc, x + 272, y + 56, x + 472, y + 90, theme.bg_surface, theme.good);
+            draw_text(hdc, font_small, x + 294, y + 65, x + 464, y + 84, theme.text_primary, "Scan NOX Binaries");
+            st.hits.push(HitZone { x1: x + 272, y1: y + 56, x2: x + 472, y2: y + 90, action: Action::ScanSelfBinaries });
+
+            draw_text(hdc, font_small, x + 16, y + 110, x + w - 16, y + 346, theme.text_primary, &st.scan_summary);
         }
         NavTab::Updates => {
             draw_text(hdc, font_title, x, y, x + w, y + 26, theme.accent, "UPDATES — WINGET & NOX RELEASES");
